@@ -1,0 +1,30 @@
+{
+  "botId": "pot",
+  "personaFile": "persona.local.json",
+  "windowMs": 3000,
+  "maxBatch": 25,
+  "maxWaitMs": 15000,
+  "profileRefresh": { "hours": 6, "mergeSeconds": 60, "cooldownMinutes": 30, "dailyCalls": 8, "retentionDays": 7, "recentDays": 7 },
+  "drawing": { "maxWaiting": 5, "cooldownSeconds": 60 },
+  "imageCache": { "maxMiB": 256, "hours": 168, "maxFiles": 2048 },
+  "gateContextTokens": 256000,
+  "mainContextTokens": 256000,
+  "recentMessages": 10,
+  "maxContextChars": 6000,
+  "timeoutMs": 30000,
+  "outputRetries": 1,
+  "profiles": {
+    "openai": {
+      "interest": { "provider": "openai", "model": "gpt-6.1-terra", "reasoning": "low", "maxTokens": 256 },
+      "main": { "provider": "openai", "model": "gpt-6.3-astra", "reasoning": "low", "maxTokens": 1024 },
+      "rag": { "provider": "openai", "model": "gpt-6-luna", "reasoning": "none", "maxTokens": 256 },
+      "memory": { "provider": "openai", "model": "gpt-6.1-terra", "reasoning": "low", "maxTokens": 512 }
+    },
+    "deepseek": {
+      "interest": { "provider": "deepseek", "model": "deepseek-flash", "reasoning": "none", "maxTokens": 96 },
+      "main": { "provider": "deepseek", "model": "deepseek-flash", "reasoning": "none", "maxTokens": 256 },
+      "rag": { "provider": "deepseek", "model": "deepseek-flash", "reasoning": "none", "maxTokens": 96 },
+      "memory": { "provider": "deepseek", "model": "deepseek-flash", "reasoning": "none", "maxTokens": 128 }
+    }
+  }
+}

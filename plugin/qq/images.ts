@@ -1,0 +1,51 @@
+import https from 'node:https';
+import { imageLimit, imageType } from '../../bridge/image-file.js';
+import { qqAgent } from '../../network/qq.js';
+
+export interface QQImage { id: string; url: string; size?: number }
+
+export function imageUrl(input: string) {
+  if (!input || input.length > 8192) throw new Error('IMAGE_URL');
+  const url = new URL(input.startsWith('//') ? 'https:' + input : input);
+  const allowed = ['qq.com', 'qq.com.cn', 'qpic.cn', 'qlogo.cn'].some(suffix => url.hostname.endsWith('.' + suffix));
+  if (!allowed || url.protocol !== 'https:' || url.port || url.username || url.password || url.hash) {
+    throw new Error('IMAGE_URL');
+  }
+  return url;
+}
+
+// Use the same explicit proxy policy as QQ. Neither bot tokens nor cookies go to the CDN.
+export async function downloadImage(source: QQImage, signal: AbortSignal) {
+  if ((source.size ?? 0) > imageLimit) throw new Error('IMAGE_SIZE');
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(12000)]);
+  let url = imageUrl(source.url);
+  for (let redirect = 0; redirect <= 2; redirect++) {
+    deadline.throwIfAborted();
+    const current = url;
+    const res = await new Promise<import('node:http').IncomingMessage>((resolve, reject) => {
+      const req = https.get(current, { agent: qqAgent(current.href), signal: deadline,
+        headers: { 'Accept-Encoding': 'identity' } }, resolve);
+      req.on('error', reject);
+    });
+    if (res.headers.location && [301, 302, 303, 307, 308].includes(res.statusCode ?? 0)) {
+      res.destroy();
+      url = imageUrl(new URL(res.headers.location, current).href);
+      continue;
+    }
+    if (res.statusCode !== 200 || Number(res.headers['content-length']) > imageLimit) {
+      res.destroy();
+      throw new Error('IMAGE_HTTP');
+    }
+    let size = 0;
+    const chunks: Buffer[] = [];
+    for await (const chunk of res) {
+      size += chunk.length;
+      if (size > imageLimit) throw new Error('IMAGE_SIZE');
+      chunks.push(chunk);
+    }
+    const bytes = Buffer.concat(chunks, size);
+    if (!imageType(bytes)) throw new Error('IMAGE_FORMAT');
+    return bytes;
+  }
+  throw new Error('IMAGE_REDIRECT');
+}

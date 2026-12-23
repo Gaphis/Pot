@@ -1,0 +1,834 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {existsSync,mkdtempSync,readFileSync,rmSync,statSync} from 'node:fs';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {setImmediate as tick} from 'node:timers/promises';
+import {GroupProfiles,sourceKey,hash} from '../../bin/admin/profile-store.js';
+import {refreshTarget} from '../../bin/admin/profiles.js';
+import {memberKey} from '../../bin/admin/members.js';
+import {loadConfig} from '../../bin/harness/config.js';
+import {applyProfile,emptyProfile} from '../../bin/harness/profile.js';
+import {ModelRouter} from '../../bin/harness/models.js';
+import {Controller} from '../../bin/admin/controller.js';
+import {translate,QQGateway} from '../../bin/plugin/qq/gateway.js';
+const root=fileURLToPath(new URL('../../',import.meta.url));
+const config=loadConfig(root+'config/harness.json');
+const group='qq:123:group:G';
+const now=Date.now(), six=6*3600000;
+const uid='member-A';
+const key=memberKey(group,uid);
+const input=(id,text='我喜欢手冲咖啡',userId=uid,groupId=group)=>({id:String(id),text,groupId,userId,attachments:[],timestamp:now});
+const fact=(source='s1',excerpt='我喜欢手冲咖啡')=>({kind:'interest',topic:'咖啡',text:'喜欢手冲咖啡',evidence:[{source,excerpt}]});
+const result=(facts=[fact()],summary=[0],retired=[])=>JSON.stringify({schemaVersion:1,facts,summary,retired});
+function dir(t) {
+  const d=mkdtempSync(root+'tmp/profile-test-');
+  t.after(()=>rmSync(d,{recursive:true,force:true}));
+  return d;
+}
+
+test('6 hour cursors and evidence are scoped by account, group and member, survive restart and handle correction',t=>{
+  const base=dir(t), b='qq:123:group:B';
+  let store=new GroupProfiles(base,group,6,7);
+  const other=new GroupProfiles(base,b,6,7);
+  t.after(()=>{store.close();other.close();});
+  assert.equal(store.append(input(1),undefined,now),true);
+  assert.equal(store.append(input(1),undefined,now),false);
+  store.append(input(1,'duplicate','B'),undefined,now);
+  store.append(input(2,'另一个人的消息','B'),undefined,now);
+  other.append(input(1,'elsewhere',uid,b),undefined,now);
+  assert.equal(store.due(now+six-1),undefined);
+  assert.equal(store.due(now+six).time,now+six);
+  const w=store.prepare(key,now+six);
+  assert.equal(JSON.parse(w.input).stats.messages,1);
+  assert.doesNotMatch(w.input,/elsewhere|另一个人|member-A/);
+  store.append(input(3,'我现在改喝中烘了'),undefined,now+six);
+  assert.equal(store.commit(w,result(),now+six),'published');
+  assert.equal(store.commit(w,result(),now+six),'stale');
+  assert.equal(store.detail(key).pending,1);
+  assert.equal(store.detail(key).cursor,1);
+  assert.equal(store.detail(key).due,now+2*six);
+  assert.match(store.read(uid,1,''),/手冲咖啡/);
+  assert.equal(other.read(uid,1,''),undefined);
+  assert.equal(other.request(key,'manual',now),false);
+  const file=join(base,'groups',hash(group),'members',key+'.md');
+  assert.equal(readFileSync(file,'utf8'),store.detail(key).markdown);
+  assert.equal(statSync(file).mode&0o077,0);
+  store.close();rmSync(file);
+  store=new GroupProfiles(base,group,6,7);
+  assert.ok(existsSync(file));
+  const update=store.prepare(key,now+2*six);
+  assert.deepEqual(JSON.parse(update.input).utterances,[{source:'s1',text:'我现在改喝中烘了'}]);
+  const fact2={...fact('s1','改喝中烘'),text:'改喝中烘'};
+  const correction={ref:'C01',reason:'corrected',evidence:{source:'s1',excerpt:'改喝中烘'}};
+  assert.throws(()=>store.commit(update,result([fact2]),now+2*six),{code:'PROFILE_INVALID'});
+  assert.equal(store.detail(key).cursor,1);
+  store.commit(update,result([fact2],[0],[correction]),now+2*six);
+  assert.equal(store.detail(key).revision,2);
+  assert.doesNotMatch(readFileSync(file,'utf8'),/手冲/);
+  assert.equal(store.revise(key,1,'C02','stale'),false);
+  assert.equal(store.revise(key,2,'C02','用户纠正'),true);
+  assert.match(store.read(uid,1,''),/用户纠正/);
+  assert.equal(store.revise(key,3,'C02'),true);
+  assert.equal(store.read(uid,1,''),undefined);
+  assert.equal(store.remove(key,4),true);
+  assert.equal(existsSync(file),false);
+  assert.equal(other.detail(memberKey(b,uid)).pending,1);
+});
+
+test('a multi-part refresh is resumable and atomic, excludes forwards, rejects fabricated or cross-batch citations',t=>{
+  const base=dir(t);
+  let s=new GroupProfiles(base,group,6,7);
+  t.after(()=>s.close());
+  for(let i=0;i<31;i++)s.append(input(i),undefined,now);
+  s.append({...input('forward','〔合并转发〕'),embedded:[{text:'bogus',path:'1',kind:'message'}]},undefined,now);
+  const w=s.prepare(key,now+six);
+  assert.equal(w.events.length,25);
+  assert.equal(w.draft.stats.forwardOnly,1);
+  assert.doesNotMatch(w.input,/bogus/);
+  assert.throws(()=>applyProfile(emptyProfile(),w.events,result([fact('s26')])));
+  assert.throws(()=>applyProfile(emptyProfile(),w.events,result([fact('s1','另一个人')])));
+  assert.equal(s.commit(w,result(),now+six),'partial');
+  assert.equal(s.detail(key).revision,0);
+  s.close();s=new GroupProfiles(base,group,6,7);
+  const part=s.prepare(key,now+six);
+  assert.equal(part.events.length,6);
+  assert.equal(part.events[0].seq,26);
+  assert.equal(s.commit(part,result([{keep:'C01'}]),now+six),'published');
+  assert.equal(s.detail(key).cursor,32);
+  assert.equal(s.request(key,'manual',now+six),false);
+  s.append(input(99),undefined,now+six);
+  const old=s.prepare(key,now+six);
+  s.withdraw('0');
+  assert.equal(s.read(uid,1,''),undefined);
+  assert.equal(s.commit(old,result(),now+six),'stale');
+});
+
+test('only current trusted outer owner/admin role can issue a refresh command for a single verified target',()=>{
+  const m=input(1,'更新我的画像');
+  for(const role of ['admin','owner']){
+    assert.equal(refreshTarget(m,{role}),uid);
+    assert.equal(refreshTarget(input(2,'刷新画像 <@U2>'),{role,targets:['U2']}),'U2');
+    assert.equal(refreshTarget(input(2,'更新我的画像'),{role,targets:['U2']}),undefined);
+    assert.equal(refreshTarget(input(2,'刷新画像 <@all>'),{role,ambiguousTarget:true}),undefined);
+    assert.equal(refreshTarget(input(2,'刷新画像'),{role,targets:['a','b']}),undefined);
+    assert.equal(refreshTarget({...m,embedded:[{}]},{role}),undefined);
+    assert.equal(refreshTarget({...m,groupId:'qq:123:friend:A'},{role}),undefined);
+  }
+  for(const role of ['member',undefined,'other'])assert.equal(refreshTarget(m,{role}),undefined);
+});
+
+const inspectSet={source:1, images:'all', intent:'character'};
+async function instance(t,opts={}) {
+  const base=dir(t),requests=[],sent=[];
+  const provider={async complete(req){
+    const data=req.role==='vision'?req.content:JSON.parse(req.content);
+    requests.push({role:req.role,data,image:req.imageSha256});
+    if(opts.respond){const answer=await opts.respond(req,data);if(answer)return answer;}
+    if(req.role==='interest') {
+      const id=data.triggerIds?.at(-1) ?? data.triggers?.at(-1)?.id;
+      return {text:JSON.stringify({reply:true,needRag:false,reason:'直接请求',imageQuery:opts.choices?.[id]})};
+    }
+    if(req.role==='memory')return {text:result()};
+    if(req.role==='main')return {text:'{"text":"ok"}'};
+    if(req.role==='vision')return {text:'原图',samples:1};
+    if(req.role==='detail')return {text:'{"status":"candidate","label":"示例角色","basis":"游戏标题可见"}'};
+    throw Error('unexpected call');
+  }};
+  const conf={...config,profileRefresh:{...config.profileRefresh,...opts.settings}};
+  const models=new ModelRouter(conf,'deepseek',{deepseek:provider});
+  let hooks;
+  t.mock.method(QQGateway.prototype,'start',async function(){hooks=this.hooks;hooks.online('Test');});
+  t.mock.method(QQGateway.prototype,'send',async reply=>{
+    sent.push(reply);
+    return opts.receipt?.(reply);
+  });
+  const cache=opts.images?.(base,models);
+  const panel=new Controller(conf,join(base,'admin.local.json'),models,true,'ws://127.0.0.1:6700',false,cache,true,opts.web,opts.draw);
+  t.after(async()=>{await panel.disconnect();cache?.close();});
+  await panel.action('qq-connect',{appId:'123',appSecret:'test-only-fixture'});
+  function push(id,content,extra={},kind='GROUP_AT_MESSAGE_CREATE',room='G'){
+    const frame=translate('123',kind,{id:String(id),timestamp:new Date().toISOString(),author:{member_openid:uid,member_role:'member'},
+      content,group_openid:room,...extra});
+    assert.ok(frame);
+    hooks.receive(frame.peer,frame.message,frame.images,frame.sender);
+  }
+  async function mode(read,reply,id='G',kind='group'){await panel.action('qq-mode',{kind,id,appId:'123',read,reply});}
+  push('discover','pre-consent');
+  return {panel,base,requests,sent,push,mode,cache,models};
+}
+
+test('read-only groups update profiles and suppress all messages, unauthorized commands and duplicate refreshes',async t=>{
+  const {panel,mode,push,sent,requests}=await instance(t);
+  await mode(true,false);
+  push(1,'我喜欢手冲咖啡');
+  await panel.live.flush();
+  push(2,'更新我的画像');
+  push(3,'更新我的画像',{author:{member_openid:uid}});
+  await tick();
+  assert.equal(requests.filter(r=>r.role==='memory').length,0);
+  const admin={author:{member_openid:'moderator',member_role:'admin'},mentions:[{member_openid:uid}]};
+  push(4,'刷新画像 <@member-A>',admin);
+  push(4,'刷新画像 <@member-A>',admin);
+  await tick();await panel.live.flush();
+  assert.deepEqual(requests.map(r=>r.role),['interest','memory']);
+  assert.equal(sent.length,0);
+  const d=panel.snapshot().dialogues[0];
+  assert.equal(d.profiles.length,1);
+  assert.equal(d.profiles[0].revision,1);
+  assert.match(panel.profileDetail({group:d.key,key}).markdown,/咖啡/);
+  await mode(true,true);
+  push(5,'想问个问题');
+  await panel.live.flush();
+  assert.equal(sent.length,1);
+  assert.match(requests.at(-1).data.profile,/手冲/);
+  await mode(false,true);
+  const before=panel.snapshot().counts.received;
+  push(6,'不能读取');
+  await panel.live.flush();
+  assert.equal(panel.snapshot().counts.received,before);
+  assert.equal(panel.snapshot().dialogues[0].profiles.length,0);
+  await assert.rejects(panel.action('profile-refresh',{group:d.key,key}));
+  await mode(true,false);
+  const v=panel.snapshot().dialogues[0].profiles[0];
+  assert.equal(v.pending,1);
+});
+
+test('automatic hints are scoped to each actual speaker, merged, budgeted and never launch on control messages',async t=>{
+  const {panel,push,mode,requests,sent}=await instance(t,{settings:{dailyCalls:1},respond:async(req)=>{
+    if(req.role==='interest')return {text:'{"reply":false,"needRag":false,"profileHints":[0,0,8]}'};
+  }});
+  await mode(true,false);
+  push(1,'我喜欢手冲咖啡',{},'GROUP_MESSAGE_CREATE');
+  push(2,'另一个人',{author:{member_openid:'B'}},'GROUP_MESSAGE_CREATE');
+  await panel.live.flush();
+  let a=panel.snapshot().dialogues[0].profiles;
+  assert.deepEqual(a.find(x=>x.key===key).requested,['hint']);
+  assert.deepEqual(a.find(x=>x.key!==key).requested,[]);
+  panel.profiles.tick(Date.now()+65000);
+  await panel.live.flush();
+  assert.equal(requests.filter(r=>r.role==='memory').length,1);
+  assert.equal(panel.snapshot().profileRefresh.calls,1);
+  const b=memberKey(group,'B');
+  await panel.action('profile-refresh',{group:hash(group),key:b});
+  await tick();await panel.live.flush();
+  assert.equal(requests.filter(r=>r.role==='memory').length,1);
+  assert.equal(panel.snapshot().dialogues[0].profiles.find(x=>x.key===b).pending,1);
+  assert.equal(sent.length,0);
+});
+
+test('permissions persist across restart and remain separate for private and group conversations',async t=>{
+  const {panel,base,mode,push,sent,models}=await instance(t);
+  await mode(true,false);
+  push(1,'hello');
+  push('dm0','dm',{author:{user_openid:'G'}},'C2C_MESSAGE_CREATE');
+  await mode(true,true,'G','friend');
+  push('dm1','private',{author:{user_openid:'G'}},'C2C_MESSAGE_CREATE');
+  await panel.live.flush();
+  assert.equal(sent.length,1);
+  assert.equal(sent[0].groupId,'qq:123:friend:G');
+  await panel.disconnect();
+  const restored=new Controller(config,join(base,'admin.local.json'),models,true,'ws://127.0.0.1:6700',false,undefined,true);
+  await restored.action('qq-connect',{appId:'123',appSecret:'test-only-fixture'});
+  try{
+    const ds=restored.snapshot().dialogues;
+    assert.equal(ds.length,2);
+    assert.equal(ds.find(d=>d.kind==='group').reply,false);
+    assert.equal(ds.find(d=>d.kind==='friend').reply,true);
+    assert.notEqual(ds[0].profiles[0].key,ds[1].profiles[0].key);
+  }finally{await restored.disconnect();}
+});
+
+import { ImageCache } from '../../bin/admin/images.js';
+function images(base,models) {
+  const bytes=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64');
+  return new ImageCache(join(base,'files'),config.imageCache,models,async()=>bytes);
+}
+const picture={url:'https://multimedia.nt.qq.com.cn/download?rkey=private',content_type:'image/png'};
+const scene=(...ext)=>({message_scene:{ext:[...ext,'auth_token=private']}});
+test('direct @ overtakes an ordinary picture, resolves ref_msg_idx and reuses same-question detailed vision',async t=>{
+  const {panel,requests,push,mode,cache}=await instance(t,{images,choices:{
+    ask:{...inspectSet,position:'right'},ask2:{...inspectSet,position:'right'},
+    ask3:{...inspectSet,position:'left'},ask4:inspectSet,
+  }});
+  await mode(true,true);
+  push('photo','',{...scene('msg_idx=A=='),attachments:[picture]},'GROUP_MESSAGE_CREATE');
+  push('ask','右边的角色是谁？',{...scene('ref_msg_idx=A=='),message_type:103});
+  await panel.live.flush();
+  assert.deepEqual(requests.map(r=>r.role),['vision','interest','detail','main','interest','main']);
+  assert.equal(requests[0].image,requests[2].image);
+  assert.equal(requests[2].data.position,'right');
+  assert.equal(requests[3].data.imageDetail.label,'示例角色');
+  assert.equal(requests[3].data.messages.at(-1).replyToId,'photo');
+  assert.doesNotMatch(JSON.stringify(requests),/auth_token|private|A==|rkey/);
+  push('ask2','右边的角色是谁？',{...scene('ref_msg_idx=other'),message_type:103,msg_elements:[{msg_idx:'A==',content:'[图片]'}]});
+  await panel.live.flush();
+  assert.equal(cache.snapshot().detailHits,1);
+  assert.equal(requests.filter(r=>r.role==='detail').length,1);
+  push('ask3','左边的是谁？',scene('ref_msg_idx=A=='));
+  await panel.live.flush();
+  assert.equal(requests.filter(r=>r.role==='detail').length,2);
+  assert.equal(panel.snapshot().usage.session.rows.find(r=>r.role==='detail').calls,2);
+  push('ask4','图中是谁？',scene('ref_msg_idx=not-in-this-room'));
+  await panel.live.flush();
+  assert.equal(requests.at(-1).data.imageDetail.status,'missing');
+  assert.equal(requests.filter(r=>r.role==='detail').length,2);
+});
+test('gate skips and read-only conversation never run a detailed lookup; no cross-room index fallback',async t=>{
+  const {panel,requests,push,mode,sent}=await instance(t,{images,choices:{1:inspectSet,3:inspectSet,4:'clarify'}});
+  await mode(true,false);
+  push(1,'这是谁？',{...scene('msg_idx=privateIndex'),attachments:[picture]});
+  await panel.live.flush();
+  assert.deepEqual(requests.map(r=>r.role),['vision','interest']);
+  assert.equal(sent.length,0);
+  push(2,'discover',{},undefined,'other');
+  await mode(true,true,'other');
+  push(3,'图中是谁？',scene('ref_msg_idx=privateIndex'),undefined,'other');
+  await panel.live.flush();
+  assert.equal(requests.at(-1).data.imageDetail.status,'missing');
+  assert.equal(requests.filter(r=>r.role==='detail').length,0);
+  push(4,'这张图是什么？',{attachments:[picture,picture]},undefined,'other');
+  await panel.live.flush();
+  assert.equal(requests.at(-1).data.imageDetail.status,'ambiguous');
+  assert.equal(requests.filter(r=>r.role==='detail').length,0);
+});
+test('quoted attachment and explicit summaries both work, no vision call when gate declines',async t=>{
+  const {panel,requests,push,mode}=await instance(t,{images,choices:{2:inspectSet},respond:async(req,data)=>{
+    if(req.role==='interest' && data.triggerIds.includes('1'))return {text:'{"reply":false,"needRag":false}'};
+  }});
+  await mode(true,true);
+  const quote={message_type:103,msg_elements:[{msg_idx:'missing',attachments:[picture]}]};
+  push('1','不用回，图里写了什么？',quote);
+  await panel.live.flush();
+  assert.deepEqual(requests.map(r=>r.role),['vision','interest']);
+  push('2','请详细介绍这张图片',quote);
+  await panel.live.flush();
+  assert.equal(requests.filter(r=>r.role==='detail').length,1);
+  assert.equal(requests.at(-1).data.imageDetail.path,'1');
+  assert.equal(requests.at(-1).data.imageDetail.status,'candidate');
+});
+
+test('stopping read during an in-flight update cancels publication; disabled and duplicate commands cannot reactivate it',async t=>{
+  const started=Promise.withResolvers(),resume=Promise.withResolvers();
+  const {panel,requests,push,mode}=await instance(t,{respond:async req=>{
+    if(req.role==='memory'){started.resolve();await resume.promise;}
+  }});
+  await mode(true,false);
+  push(1,'我喜欢手冲咖啡');
+  await panel.live.flush();
+  await panel.action('profile-refresh',{group:hash(group),key});
+  await tick(); // Keep the test loop alive until the unref'd worker kick.
+  await started.promise;
+  await mode(false,false);
+  resume.resolve();
+  await panel.live.flush();
+  await mode(true,false);
+  const d=panel.profileDetail({group:hash(group),key});
+  assert.equal(d.revision,0);
+  assert.equal(d.pending,1);
+  assert.equal(requests.filter(r=>r.role==='memory').length,1);
+});
+
+test('switching a room from read-only to replies keeps its main history free of observed traffic', async t => {
+  const {panel, push, mode, requests, sent} = await instance(t);
+  const turn = async (id, text) => {
+    push(id, text);
+    await panel.live.flush();
+  };
+  await mode(true, false);
+  await turn(1, '只读一');
+  assert.equal(panel.snapshot().mainContexts.length, 0);
+  await mode(true, true);
+  await turn(2, '第一问');
+  await mode(true, false);
+  await turn(3, '只读二');
+  await mode(true, true);
+  await turn(4, '追问');
+  assert.deepEqual(sent.map(r => r.replyToId), ['2', '4']);
+  const data = role => requests.filter(r => r.role === role).at(-1).data;
+  const texts = role => data(role).messages.map(m => m.text);
+  assert.deepEqual(texts('interest'), ['只读一', '第一问', '只读二', '追问']);
+  assert.deepEqual(texts('main'), ['第一问', 'ok', '追问']);
+  assert.deepEqual(data('main').triggerIds, ['4']);
+  assert.equal(panel.snapshot().mainContexts[0].messages, 3);
+  await mode(false, false);
+  assert.equal(panel.snapshot().gateContexts.length, 0);
+  assert.equal(panel.snapshot().mainContexts.length, 0);
+  await mode(true, true);
+  await turn(5, '重新开启');
+  assert.deepEqual(texts('interest'), ['重新开启']);
+  assert.deepEqual(texts('main'), ['重新开启']);
+});
+
+test('only a targeted image finding reaches the current main prompt when the original was skipped', async t => {
+  const {panel, push, mode, requests} = await instance(t, {images, choices:{quote:inspectSet}, respond: async (req, data) => {
+    if (req.role === 'interest' && data.triggerIds.includes('photo')) {
+      return {text: '{"reply":false,"needRag":false}'};
+    }
+  }});
+  await mode(true, true);
+  push('photo', '无关闲聊', {...scene('msg_idx=origin'), attachments:[picture]}, 'GROUP_MESSAGE_CREATE');
+  await panel.live.flush();
+  push('quote', '查查来源', {message_type:103, msg_elements:[{msg_idx:'origin'}]});
+  await panel.live.flush();
+  push('next', '另一个问题');
+  await panel.live.flush();
+  const mains = requests.filter(r => r.role === 'main').map(r => r.data);
+  assert.equal(mains.length, 2);
+  assert.equal(mains[0].imageDetail.status, 'candidate');
+  assert.equal(mains[1].imageDetail, undefined);
+  assert.equal(requests.filter(r => r.role === 'detail').length, 1);
+  assert.doesNotMatch(JSON.stringify(mains), /无关闲聊|auth_token|rkey/);
+  assert.deepEqual(mains[1].messages.map(m => m.text), ['查查来源', 'ok', '另一个问题']);
+});
+
+test('local profile edits enforce the revision and deleting a profile leaves no stored facts', async t => {
+  const {panel, push, mode, sent} = await instance(t);
+  const target = {group:hash(group), key};
+  await mode(true, false);
+  push(1, '我喜欢手冲咖啡');
+  await panel.live.flush();
+  await panel.action('profile-refresh', target);
+  await tick();
+  await panel.live.flush();
+  const first = panel.profileDetail(target);
+  assert.equal(first.revision, 1);
+  const change = {...target, revision:first.revision, ref:first.facts[0].ref};
+  await panel.action('profile-edit', {...change, text:'偏好中烘'});
+  await assert.rejects(panel.action('profile-edit', change));
+  const second = panel.profileDetail(target);
+  assert.match(second.markdown, /偏好中烘/);
+  assert.doesNotMatch(second.markdown, /手冲咖啡/);
+  await panel.action('profile-edit', {...change, revision:second.revision});
+  const third = panel.profileDetail(target);
+  assert.equal(third.facts.length, 0);
+  await panel.action('profile-delete', {...target, revision:third.revision});
+  assert.throws(() => panel.profileDetail(target));
+  assert.equal(panel.snapshot().dialogues[0].profiles.length, 0);
+  assert.equal(sent.length, 0);
+});
+
+function albumImages(base,models) {
+  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64');
+  return new ImageCache(join(base,'files'),config.imageCache,models,async source=>{
+    const id = new URL(source.url).searchParams.get('n');
+    if (id==='missing') throw Error('expired');
+    return Buffer.concat([png,Buffer.from(id === 'copy' ? '1' : id)]);
+  });
+}
+const album = numbers => ({message_type:103,msg_elements:[{attachments:numbers.map(n=>({
+  ...picture, url:picture.url+'&n='+n
+}))}]});
+const albumResponse = (req,data) => {
+  if (req.role==='detail' && Array.isArray(req.imageSha256)) {
+    const items=Array.from({length:data.count},(_,i)=>({index:i+1,status:'candidate',label:'角色'+(i+1),basis:'特征'+i}));
+    return {text:JSON.stringify({items:items.reverse()})};
+  }
+};
+test('one five-image quote is inspected as a single ordered set for all observed role questions',async t=>{
+  const {panel,push,mode,requests,sent,cache}=await instance(t,{images:albumImages,choices:{1:inspectSet,2:inspectSet,3:inspectSet,4:inspectSet},respond:albumResponse});
+  await mode(true,true);
+  const quote=album([1,2,3,4,5]);
+  push(1,'这里面是什么角色',quote,'GROUP_MESSAGE_CREATE');
+  await panel.live.flush();
+  push(2,'<@123> 这里面都是什么角色',quote);
+  await panel.live.flush();
+  push(3,'<@123> 这里面都是什么角色',quote);
+  await panel.live.flush();
+  push(4,'<@123> 这是什么角色',quote);
+  await panel.live.flush();
+  const check=panel.snapshot().entries.live.filter(e=>e.check);
+  assert.match(check[2].text,/复用结果/);
+  assert.match(check[3].text,/模型核对 5 张/);
+  assert.equal(check[3].check.items[4].label,'角色5');
+  const gate=requests.filter(r=>r.role==='interest').at(-1);
+  assert.deepEqual(gate.data.imageOptions,[{source:1,from:'quote',messageId:'4',count:5}]);
+  const details=requests.filter(r=>r.role==='detail');
+  const originals=requests.filter(r=>r.role==='vision').map(r=>r.image);
+  assert.equal(originals.length,5);
+  assert.equal(details.length,3);
+  assert.equal(cache.snapshot().detailHits,1);
+  assert.equal(sent.length,4);
+  for(const r of details){
+    assert.deepEqual(r.image,originals);
+    assert.equal(r.data.count,5);
+    assert.doesNotMatch(JSON.stringify(r.data),/123|rkey|private|http/);
+  }
+  for(const {data} of requests.filter(r=>r.role==='main')){
+    assert.equal(data.imageDetail.status,'album');
+    assert.deepEqual(data.imageDetail.items.map(x=>x.label),['角色1','角色2','角色3','角色4','角色5']);
+    assert.ok(data.imageDetail.items.every((x,i)=>x.index===i+1 && x.path==='1'));
+  }
+  assert.ok(requests.filter(r=>r.role==='interest').every(r=>!JSON.stringify(r.data).includes('角色1')));
+});
+
+test('album details respect a selected index, missing files, duplicate bytes, cache boundaries and read-only mode',async t=>{
+  const {panel,push,mode,requests,cache}=await instance(t,{images:albumImages,
+    choices:{1:inspectSet,2:{...inspectSet,images:[3]},3:'clarify',4:inspectSet,6:inspectSet,7:inspectSet},
+    respond:albumResponse});
+  await mode(true,true);
+  const quote=album([1,'missing',3,'copy']);
+  push(1,'分别是什么角色？',quote);
+  await panel.live.flush();
+  const calls=()=>requests.filter(r=>r.role==='detail');
+  assert.equal(calls()[0].image.length,2);
+  const results=requests.at(-1).data.imageDetail.items;
+  assert.deepEqual(results.map(x=>x.index),[1,2,3,4]);
+  assert.equal(results[1].status,'missing');
+  assert.equal(results[0].label,results[3].label);
+  assert.notEqual(results[2].label,results[3].label);
+  push(2,'第三张是什么角色？',quote);
+  await panel.live.flush();
+  assert.equal(calls()[1].image,calls()[0].image[1]);
+  assert.equal(requests.at(-1).data.imageDetail.status,'candidate');
+  push(3,'这张是什么角色？',quote);
+  await panel.live.flush();
+  assert.equal(requests.at(-1).data.imageDetail.status,'ambiguous');
+  push(4,'都是什么角色',album([1,2,3,4,5,6,7,8,9]));
+  await panel.live.flush();
+  assert.equal(requests.at(-1).data.imageDetail.status,'unavailable');
+  assert.equal(calls().length,2);
+  push(5,'discover',{},undefined,'G2');
+  await mode(true,false,'G2');
+  push(6,'分别是什么角色？',quote,undefined,'G2');
+  await panel.live.flush();
+  assert.equal(calls().length,2);
+  await mode(true,true,'G2');
+  push(7,'分别是什么角色？',quote,undefined,'G2');
+  await panel.live.flush();
+  assert.equal(calls().length,3);
+  assert.equal(cache.snapshot().detailHits,0);
+});
+
+test('bad album numbering cannot attribute one candidate to a different image',async t=>{
+  const {panel,push,mode,requests}=await instance(t,{images:albumImages,choices:{1:inspectSet},respond:req=>{
+    if(req.role==='detail'){
+      const row={index:1,status:'candidate',label:'错误编号',basis:'未核实'};
+      return {text:JSON.stringify({items:[row,row]})};
+    }
+  }});
+  await mode(true,true);
+  push(1,'都是什么角色？',album([1,2]));
+  await panel.live.flush();
+  assert.equal(requests.at(-1).data.imageDetail.status,'unavailable');
+  assert.doesNotMatch(JSON.stringify(requests.at(-1).data),/错误编号/);
+});
+
+test('active groups resolve their QQ name once, separately from private IDs, model input and permissions',async t=>{
+  const lookups=[];
+  t.mock.method(QQGateway.prototype,'groupName',async id=>{
+    lookups.push(id);
+    return '同名小组';
+  });
+  const {panel,push,mode,requests}=await instance(t);
+  await mode(true,true);
+  push(1,'发现',{},undefined,'G2');
+  await mode(true,false,'G2');
+  push('dm','发现',{author:{user_openid:'G'}},'C2C_MESSAGE_CREATE');
+  await mode(true,false,'G','friend');
+  push(2,'你好');
+  push(3,'在吗',{},undefined,'G2');
+  await panel.live.flush();
+  const dialogs=panel.snapshot().dialogues;
+  assert.deepEqual(lookups,['G','G2']);
+  assert.equal(dialogs.filter(d=>d.name==='同名小组').length,2);
+  assert.equal(dialogs.find(d=>d.kind==='friend').name,undefined);
+  assert.notEqual(dialogs[0].key,dialogs[1].key);
+  assert.doesNotMatch(JSON.stringify(requests),/同名小组/);
+});
+
+test('quoted forward questions can cover an album, independent text with stickers does not ask which picture',async t=>{
+  const {panel,push,mode,requests}=await instance(t,{images:albumImages,choices:{1:inspectSet,2:null},respond:albumResponse});
+  await mode(true,true);
+  push(1,'这是什么东西<@123>',album([1,2]));
+  await panel.live.flush();
+  assert.equal(requests.at(-1).data.imageDetail.status,'album');
+  push(2,'〔表情包〕后面还有战力吗，该怎么打？',{attachments:album([3,4]).msg_elements[0].attachments},'GROUP_MESSAGE_CREATE');
+  await panel.live.flush();
+  assert.equal(requests.at(-1).data.imageDetail,undefined);
+  assert.equal(requests.filter(r=>r.role==='detail').length,1);
+});
+
+test('quoting a sent bot message resolves the original album and selects its only post, without leaking the receipt',async t=>{
+  const {references}=await import('../../bin/plugin/qq/references.js');
+  let n=0;
+  const {panel,push,mode,requests}=await instance(t,{
+    images:albumImages,choices:{source:inspectSet,'follow-up':{...inspectSet,images:[2],intent:'text'}},receipt:reply=>({id:'answer-'+reply.replyToId,
+      reference:references([], 'delivered-'+reply.replyToId).parent}),
+    respond:(req,data)=>{
+      if (req.role==='vision')return {text:['排行榜','社交平台帖子，作者在 X 写了一段说明','表情包'][n++]};
+      if(req.role==='detail')return albumResponse(req,data);
+    },
+  });
+  await mode(true,true);
+  push('source','这是什么东西',album([1,2,3]));
+  await panel.live.flush();
+  const originals=requests.filter(r=>r.role==='vision').map(r=>r.image);
+  const quote={message_type:103,msg_elements:[{msg_idx:'delivered-source',content:'ok'}]};
+  push('follow-up','里面不是有个作者的x的说明吗',quote);
+  await panel.live.flush();
+  const main=requests.at(-1).data;
+  assert.ok(main.messages.at(-2).isSelf);
+  assert.ok(main.messages.at(-2).id.startsWith('#'));
+  assert.equal(main.messages.at(-1).replyToId,main.messages.at(-2).id);
+  assert.equal(main.imageDetail.status,'candidate');
+  assert.equal(requests.filter(r=>r.role==='detail').at(-1).image,originals[1]);
+  assert.doesNotMatch(JSON.stringify(requests),/delivered-source|quoteSourceId/);
+  push('discover','新群',{},undefined,'other');
+  await mode(true,true,'other');
+  push('follow-up','里面不是有个作者的x的说明吗',quote,undefined,'other');
+  await panel.live.flush();
+  assert.equal(requests.at(-1).data.imageDetail.status,'missing');
+  assert.equal(requests.filter(r=>r.role==='detail').length,2);
+});
+
+test('invalid Main responses record the failing stage and never reach QQ or the next main prompt',async t=>{
+  const bad=['not-json','not-json','{"text":"partial","unexpected":1}','{"text":"partial","unexpected":1}'];
+  const {panel,push,mode,requests,sent}=await instance(t,{respond:req=>{
+    if(req.role==='main' && bad.length)return {text:bad.shift()};
+  }});
+  await mode(true,true);
+  for(let i=1;i<=3;i++){push(i,'问'+i);await panel.live.flush();}
+  const errors=panel.snapshot().entries.live.filter(e=>e.type==='error').map(e=>e.text);
+  assert.match(errors[0],/INVALID_MAIN_JSON/);
+  assert.match(errors[1],/INVALID_MAIN_SCHEMA/);
+  const main=panel.snapshot().usage.session.rows.find(r=>r.role==='main');
+  assert.equal(main.failed,4);
+  assert.equal(main.retries,2);
+  assert.equal(main.calls,5);
+  assert.doesNotMatch(JSON.stringify(errors),/partial|not-json/);
+  assert.doesNotMatch(JSON.stringify(requests.at(-1).data),/partial|not-json/);
+  assert.equal(sent.length,1);
+});
+
+test('only the model selects image inspection, same wording can skip, clarify or select a subset',async t=>{
+  const choices={
+    1:null,2:'clarify',3:{source:1,images:[4,2],intent:'text'},
+    4:{source:1,images:[1,8]},5:{source:2,images:'all'},
+    6:{source:1,images:[1,1]},7:inspectSet,8:{source:1,images:[1],url:'https://example.org'},
+  };
+  const {panel,push,mode,requests}=await instance(t,{images:albumImages,choices,respond:albumResponse});
+  await mode(true,true);
+  for(let i=1;i<=9;i++){
+    push(i,i===7?'帮忙看看':'这是什么角色',album([1,2,3,4,5]));
+    await panel.live.flush();
+  }
+  const detail=requests.filter(r=>r.role==='detail');
+  assert.deepEqual(detail.map(r=>r.image.length),[2,5]);
+  const main=requests.filter(r=>r.role==='main');
+  assert.deepEqual(main.map(r=>r.data.imageDetail?.status),
+    [undefined,'ambiguous','album','unavailable','unavailable','unavailable','album','unavailable',undefined]);
+  assert.deepEqual(main[2].data.imageDetail.items.map(x=>x.index),[2,4]);
+  assert.ok(main.every(r=>!r.data.imageOptions));
+  assert.equal(panel.snapshot().images.detailCalls,2);
+});
+
+test('a model may choose a specific recent source, without guessing through a broken reference',async t=>{
+  const {panel,push,mode,requests}=await instance(t,{images:albumImages,choices:{
+    3:{source:2,images:[1]},4:inspectSet
+  }});
+  await mode(true,true);
+  push(1,'首条',album([1]));
+  await panel.live.flush();
+  push(2,'另一条',album([2]));
+  await panel.live.flush();
+  push(3,'之前那个');
+  await panel.live.flush();
+  const opts=requests.filter(r=>r.role==='interest').at(-1).data.imageOptions;
+  assert.deepEqual(opts.map(o=>[o.from,o.messageId]),[['recent','2'],['recent','1']]);
+  assert.equal(requests.filter(r=>r.role==='detail')[0].image,requests.filter(r=>r.role==='vision')[0].image);
+  push(4,'之前那个',scene('ref_msg_idx=unmatched'));
+  await panel.live.flush();
+  assert.equal(requests.at(-1).data.imageDetail.status,'missing');
+  assert.equal(requests.filter(r=>r.role==='detail').length,1);
+});
+
+test('web search is model-directed, independent of local RAG and forbidden for read-only or skipped turns',async t=>{
+  const {WebLookup}=await import('../../bin/harness/web.js');
+  const queries=[];
+  const web=new WebLookup({async search(q){
+    queries.push(q);
+    return [{title:'Example',url:'https://example.org/release',summary:'search-only-evidence'}];
+  }});
+  const {panel,push,mode,requests,sent}=await instance(t,{web,respond:(req,data)=>{
+    if(req.role==='interest')return {text:JSON.stringify({reply:data.triggerIds[0]!=='2',needRag:false,
+      webQuery:data.triggerIds[0]==='4'?null:'A public fact'})};
+  }});
+  await mode(true,false);
+  push(1,'查一下');
+  await panel.live.flush();
+  await mode(true,true);
+  for (const i of [2,3,4]){
+    push(i,i===3?'现在呢':'查一下');
+    await panel.live.flush();
+  }
+  assert.deepEqual(queries,['A public fact']);
+  assert.equal(sent.length,2);
+  const mains=requests.filter(x=>x.role==='main');
+  assert.equal(mains[0].data.web.sources[0].summary,'search-only-evidence');
+  assert.equal(mains[1].data.web,undefined);
+  assert.doesNotMatch(JSON.stringify(mains[1]),/search-only-evidence/);
+  assert.equal(panel.snapshot().webSearch.found,1);
+  const report=panel.snapshot().entries.live.find(e=>e.search).search;
+  assert.equal(report.links[0].url,'https://example.org/release');
+  assert.equal(report.links[0].summary,undefined);
+});
+
+test('a failed evidence check retries the frozen profile slice and publishes only one revision',async t=>{
+  let attempts=0;
+  const {panel,push,mode,requests,sent}=await instance(t,{respond:req=>{
+    if(req.role==='memory' && ++attempts===1) return {text:result([fact('s1','引文不存在')])};
+  }});
+  await mode(true,false);
+  push(1,'我喜欢手冲咖啡');
+  await panel.live.flush();
+  const target={group:hash(group),key};
+  await panel.action('profile-refresh',target);
+  await tick();await panel.live.flush();
+  const calls=requests.filter(r=>r.role==='memory');
+  assert.equal(calls.length,2);
+  assert.deepEqual(calls[0].data.utterances,calls[1].data.utterances);
+  assert.doesNotMatch(JSON.stringify(calls[1].data),/引文不存在/);
+  assert.equal(panel.snapshot().profileRefresh.calls,2);
+  const row=panel.snapshot().usage.session.rows.find(r=>r.role==='memory');
+  assert.deepEqual([row.calls,row.failed,row.retries],[2,1,1]);
+  const info=panel.profileDetail(target);
+  assert.equal(info.revision,1);
+  assert.equal(info.pending,0);
+  assert.equal(sent.length,0);
+});
+
+test('profile output retries do not bypass the daily allowance or consume unverified messages',async t=>{
+  const {panel,push,mode,requests}=await instance(t,{settings:{dailyCalls:1},respond:req=>{
+    if(req.role==='memory')return {text:'not JSON'};
+  }});
+  await mode(true,false);
+  push(1,'我喜欢手冲咖啡');
+  await panel.live.flush();
+  const target={group:hash(group),key};
+  await panel.action('profile-refresh',target);
+  await tick();await panel.live.flush();
+  assert.equal(requests.filter(r=>r.role==='memory').length,1);
+  assert.equal(panel.snapshot().profileRefresh.calls,1);
+  assert.match(panel.snapshot().profileRefresh.warning,/额度/);
+  assert.equal(panel.profileDetail(target).pending,1);
+  assert.equal(panel.profileDetail(target).revision,0);
+});
+
+test('QQ commands are local, deduplicated, excluded from profiles and never sent in read-only mode',async t=>{
+  const {panel,mode,push,requests,sent,cache}=await instance(t,{images});
+  await mode(true,false);
+  push(1,'/status');
+  push(2,'/draw private-prompt',{attachments:[picture]});
+  await panel.live.flush();
+  assert.equal(sent.length,0);
+  await mode(true,true);
+  push(1,'/status');
+  push(3,'<@123> /model',{attachments:[picture]});
+  push(4,'/draw 更新我的画像 private-prompt',{},'GROUP_MESSAGE_CREATE');
+  push(5,'/status');
+  await panel.live.flush();
+  assert.deepEqual(sent.map(r=>r.replyToId),['3','4','5']);
+  assert.match(sent[0].segments[0].text,/deepseek-flash/);
+  assert.match(sent[1].segments[0].text,/未配置/);
+  assert.ok(panel.snapshot().entries.live.some(x=>x.text.includes('超级门控')));
+  assert.doesNotMatch(JSON.stringify(panel.snapshot().entries),/private-prompt/);
+  assert.deepEqual(panel.snapshot().dialogues[0].profiles,[]);
+  assert.equal(panel.snapshot().gateContexts.length+panel.snapshot().mainContexts.length,0);
+  assert.equal(cache.snapshot().recognized,0);
+  assert.equal(panel.snapshot().usage.session.calls,0);
+  await mode(false,false);
+  push(6,'/status');
+  await panel.live.flush();
+  assert.equal(sent.length,3);
+  assert.equal(requests.length,0);
+});
+
+test('manual draw token binds once, follows the OpenID from DM to groups, never authorizes a namesake and survives restart',async t=>{
+  const draws=[];
+  const provider={async generate(r){
+    draws.push(r);return Buffer.from('89504e470d0a1a0a00000000','hex');
+  }};
+  const {panel,push,mode,requests,sent,base}=await instance(t,{
+    draw:{codex:provider,endpoints:new Map([['alpha',provider],['model-2',provider]])},
+  });
+  const token='test-authorize-a91';
+  const auth='/draw auth '+token;
+  const other={author:{member_openid:'other',username:'same label'}};
+  const me={author:{member_openid:uid,username:'same label'}};
+  const priv={author:{user_openid:uid}};
+  const dm=(id,text)=>push(id,text,priv,'C2C_MESSAGE_CREATE');
+  await panel.action('draw-token-add',{token});
+  await assert.rejects(panel.action('draw-token-add',{token}));
+  assert.equal(panel.snapshot().drawTokens.rows.length,1);
+  await mode(true,false);
+  push(1,auth,other);
+  await panel.live.flush();
+  assert.equal(panel.snapshot().drawTokens.rows[0].bound,null);
+  assert.equal(sent.length,0);
+  await mode(true,true);
+  push(2,'/draw ordinary sketch',other);
+  push(3,'/draw #alpha unavailable',other);
+  push(4,'/draw auth invalid');
+  push(5,'/draw auth');
+  push(6,'/draw auth x y');
+  dm(10,'discover');
+  await mode(true,true,uid,'friend');
+  dm(11,auth);
+  dm(12,auth);
+  push(13,auth,other);
+  push(14,'/draw #alpha oil paint\nmore details',me);
+  push(15,'/draw #beta test',other);
+  push(16,'discover',me,undefined,'B');
+  await mode(true,true,'B');
+  push(17,'<@123> /draw #model-2 森林',me,undefined,'B');
+  await panel.live.flush();
+  assert.deepEqual(sent.filter(r=>r.sequence!==2).map(r=>r.replyToId),['2','3','11','14','15','17']);
+  assert.deepEqual(sent.filter(r=>r.sequence===2).map(r=>r.replyToId).sort(),['14','17','2']);
+  assert.equal(sent[2].segments[0].text,'注册成功');
+  assert.match(sent[1].segments[0].text,/需要先注册/);
+  assert.match(sent[4].segments[0].text,/需要先注册/);
+  assert.deepEqual(draws.map(d=>[d.model,d.prompt]),[[undefined,'ordinary sketch'],['alpha','oil paint\nmore details'],['model-2','森林']]);
+  const info=panel.snapshot();
+  assert.ok(info.drawTokens.rows[0].bound);
+  const {drawOwner}=await import('../../bin/harness/drawings.js');
+  const {idFor}=await import('../../bin/admin/members.js');
+  const binding=info.drawTokens.rows[0];
+  assert.equal(binding.userId,idFor(drawOwner({groupId:group,userId:uid})));
+  assert.equal(binding.userId,idFor(drawOwner({groupId:'qq:123:friend:'+uid,userId:uid})));
+  for(const field of ['scope','member','owner']) assert.ok(!(field in binding));
+  assert.ok(info.dialogues.every(d=>d.profiles.length===0));
+  assert.deepEqual(requests.map(r=>r.role),['main','main']);
+  assert.ok(!JSON.stringify([info,draws,sent,requests]).includes(token));
+  await panel.disconnect();
+  assert.ok(!readFileSync(join(base,'memory','draw-tokens.sqlite')).includes(token));
+  const {DrawTokens}=await import('../../bin/admin/draw-tokens.js');
+  const reopened=new DrawTokens(join(base,'memory'));
+  try{
+    const access=(userId,groupId)=>reopened.forUser({groupId,userId},()=>{});
+    assert.equal(access(uid,group).registered(),true);
+    assert.equal(reopened.snapshot().rows[0].userId,binding.userId);
+    assert.equal(access(uid,'qq:999:group:G').registered(),false);
+    assert.equal(access(uid,'ob11:123:group:G').registered(),false);
+    assert.equal(access('other',group).register(token),false);
+    assert.equal(reopened.revoke(info.drawTokens.rows[0].id),true);
+    assert.equal(access(uid,group).registered(),false);
+    assert.equal(access('other',group).register(token),false);
+    assert.equal(reopened.add(token),false);
+  }finally{reopened.close();}
+});
+
+test('a draw auth request and its quotations do not leak into command output, chat context or frozen profile text',async t=>{
+  const {panel,push,mode,requests,sent}=await instance(t);
+  await mode(true,true);
+  const secret='draw-private-test-991';
+  push(1,'/draw auth '+secret);
+  await panel.live.flush();
+  assert.equal(sent.length,0);
+  assert.equal(requests.length,0);
+  push(2,'quoted command',{message_type:103,msg_elements:[{content:'/draw auth '+secret}]});
+  push(3,'演示中 /draw auth '+secret);
+  await panel.live.flush();
+  const batch=panel.profiles.store(group).prepare(key,Date.now());
+  assert.ok(!JSON.stringify([requests,sent,panel.snapshot(),batch]).includes(secret));
+});

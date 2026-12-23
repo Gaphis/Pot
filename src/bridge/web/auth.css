@@ -1,0 +1,97 @@
+:root{font:14px/1.6 system-ui,"Microsoft YaHei",sans-serif;color:#193634;background:white;--green:#086d59;--sub:#526e70;--border:#dce6e6}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{display:grid;grid-template-columns:33% minmax(0,1fr);margin:0;height:100dvh}
+aside,main{min-width:0;min-height:0}
+aside{background:#f5f8f8;border-right:1px solid var(--border);display:flex;flex-direction:column;gap:11px;padding:18px 14px 0}
+label,.title{font-weight:650}
+input,button,select,a{font:inherit;color:inherit;background:white;border:1px solid #cddcda;border-radius:9px;padding:9px 12px;min-width:0;max-width:100%}
+button,a{cursor:pointer;font-weight:550}
+button:hover,a:hover{color:var(--green);border-color:#70b8a9;background:#ecf8f5}
+button:disabled,input:disabled,select:disabled{opacity:.55;cursor:default}
+button:focus-visible,input:focus,select:focus,a:focus-visible{outline:3px solid #97d5c8;outline-offset:1px}
+#count,code,footer,small,p{color:var(--sub);font-size:13px}
+#count{margin-left:6px}
+#filters{display:grid;grid-template-columns:1fr 1fr 1.4fr 1.25fr;gap:2px;padding:3px;background:#e4ebeb;border-radius:9px}
+#filters button{font-size:12px;background:transparent;padding:5px 0;border:none;border-radius:7px;white-space:nowrap}
+#filters [aria-pressed=true]{background:white;color:var(--green);box-shadow:0 1px 4px #19363417}
+#providers{overflow:auto;flex:1;padding-bottom:12px}
+#providers button{width:100%;display:block;text-align:left;border-color:transparent;background:transparent;padding:9px 11px;margin:0 0 4px;overflow-wrap:anywhere}
+#providers button:hover{background:white}
+#providers button[aria-current=true]{background:#e0f3ed;border-color:#b6dfd3;color:#09684e}
+small{display:block;font-size:12px;font-weight:400}
+main{overflow:auto;padding:20px 26px}
+p,code,h1,footer,label,small{overflow-wrap:anywhere}
+p{margin:10px 0}
+h1{font-size:23px;letter-spacing:-.4px;line-height:1.3;margin:0}
+header,.title{display:flex;align-items:center;justify-content:space-between;gap:8px}
+#badge{background:#f0f3f4;border-radius:6px;color:#516366;padding:3px 9px;flex:none;font-size:12px}
+#badge.on{background:#dbf3e9;color:#09674f}
+#current{background:#f4f8f8;padding:9px 12px;margin:0 0 18px;border-radius:9px;display:flex;gap:8px;align-items:center;justify-content:space-between;color:var(--sub);font-size:13px;overflow-wrap:anywhere}
+#sync{padding:4px 8px;flex:none;font-size:12px}
+#actions,.buttons{display:flex;gap:9px;flex-wrap:wrap;margin-top:19px}
+.primary,a{color:white;background:var(--green);border-color:var(--green)}
+.primary:hover,a:hover{background:#075341;color:white}
+a{text-decoration:none;display:inline-block}
+#logout,.error{color:#9d3921}
+#choose,#login,footer{border-top:1px solid var(--border);padding-top:17px;margin-top:22px}
+#refresh,#cancel{font-size:13px;padding:5px 9px}
+input,select{width:100%}
+select,#challenge input{margin:9px 0 0}
+#notice a,#challenge button,#cancel{margin-top:10px}
+#copyLink,#openWindows,#manualLink{margin-top:10px}
+#openWindows{margin-right:8px}
+#challenge{margin-top:12px}
+#challenge button{display:block;white-space:normal;text-align:left}
+#notice strong{display:block;letter-spacing:4px;font:700 26px monospace;margin:13px 0}
+#message:not(:empty){background:#edf8f4;color:var(--green);padding:10px 14px;border-radius:9px}
+#message.error:not(:empty){background:#fff4ed;color:#9d3921}
+footer{font-size:12px}
+@media(max-width:770px){
+  body{display:flex;flex-direction:column}
+  aside{padding:10px 14px;height:210px;flex:none;gap:6px;border-right:0;border-bottom:1px solid var(--border)}
+  aside label{display:none}
+  #providers{padding-bottom:0}
+  #providers button{display:flex;align-items:center;justify-content:space-between;gap:5px;padding:6px 9px;font-size:13px;margin-bottom:2px}
+  #providers small{font-size:11px;flex:none}
+  main{padding:14px 16px;flex:1}
+  #current{margin-bottom:14px}
+  #actions,.buttons{margin-top:12px}
+  h1{font-size:20px}
+  button{font-size:13px;padding:8px 10px}
+  body.signing aside{display:none}
+}
+body{grid-template-rows:auto minmax(0,1fr)}
+nav{display:flex;gap:18px;grid-column:1/-1;padding:0 20px;border-bottom:1px solid var(--border)}
+nav button{padding:11px 2px 9px;border:0;border-bottom:3px solid transparent;border-radius:0;color:var(--sub)}
+nav button[aria-pressed=true]{color:var(--green);border-color:var(--green);font-weight:700}
+#agents{grid-column:1/-1;min-height:0;min-width:0;display:flex;flex-direction:column;flex:1}
+.agentIntro{padding:13px 22px;background:#f5f9f8;overflow-wrap:anywhere}
+.agentIntro p{margin:2px 0 0}
+#agentRows{overflow:auto;flex:1;padding:0 22px}
+.levelLabel{display:block;margin-top:12px}
+.agentRow,.agentColumns{display:grid;grid-template-columns:1fr 1.12fr 1.65fr .95fr;align-items:center;gap:10px}
+.agentColumns{padding:8px 22px 5px;color:var(--sub);font-size:12px;font-weight:600;border-bottom:1px solid var(--border)}
+.agentRow{padding:6px 0;border-bottom:1px solid #edf1f1}
+.agentRow label{line-height:1.45}
+.agentRow small{font-weight:400;font-size:12px}
+.agentRow select{font-size:13px;margin:0;padding:7px}
+.agentRow select:disabled{opacity:1;background:#f4f7f7;color:#536b69;border-color:transparent}
+.agentRow.invalid small{color:#a34020}
+.resolvedAgent,.mobileLevel{display:none}
+.agentActions{padding:12px 22px;border-top:1px solid var(--border);display:flex;gap:9px;align-items:center;justify-content:flex-end}
+#agentNote{margin-right:auto;color:var(--sub);font-size:13px;overflow-wrap:anywhere}
+#agentNote.error{color:#9d3921}
+@media(max-width:760px){
+  nav{gap:14px;padding:0 12px}
+  .agentIntro,.agentActions{padding:10px 14px}
+  #agentRows{padding:0 14px}
+  .agentColumns{display:none}
+  .agentRow{grid-template-columns:1fr 1.2fr;gap:6px}
+  .agentRow label{grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;gap:8px}
+  .agentRow .mobileLevel{grid-column:1;display:block;font-size:12px;color:var(--sub);font-weight:500}
+  .agentRow select{font-size:12px;padding:7px 3px}
+  .agentRow .resolvedAgent{display:block;grid-column:1/-1;line-height:1.3}
+  .agentActions{flex-wrap:wrap;gap:6px}
+  #agentNote{width:100%}
+}

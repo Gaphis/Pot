@@ -1,0 +1,231 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { BridgeError, maxFrameBytes, type TokenUsage } from '../bridge/protocol.js';
+import type { Message, Trigger } from './contracts.js';
+
+import { boundedText, digestHistory, type Compaction, type GateSummary } from './gate-summary.js';
+
+// Allow room for the JSONL envelope and any escaped model name.
+const frameBytes = maxFrameBytes - 4096;
+const threshold = 0.9;
+const overhead = 128;
+function prefix(summary?: GateSummary) {
+  return summary ? '{"historySummary":' + JSON.stringify(summary) + ',"messages":[' : '{"messages":[';
+}
+
+function escapedBytes(value: string) {
+  return Buffer.byteLength(JSON.stringify(value)) - 2;
+}
+
+export function shortId(value: string, group: string) {
+  if (value.length <= 12) return value;
+  return '#' + createHash('sha256').update(JSON.stringify([group, value])).digest('base64url').slice(0, 12);
+}
+
+function encode(message: Message, seq: number, text = message.text, minimal = false) {
+  const ref = (id: string) => shortId(id, message.groupId);
+  const json = JSON.stringify({
+    id: ref(message.id), userId: minimal ? undefined : ref(message.userId),
+    senderName: minimal ? undefined : message.senderName,
+    timestamp: minimal ? undefined : Math.floor(message.timestamp / 1000),
+    isSelf: message.isSelf || undefined,
+    unresolvedQuote: message.unresolvedQuote,
+    replyToId: !minimal && message.replyToId ? ref(message.replyToId) : undefined,
+    embedded: minimal ? undefined : message.embedded,
+    clipped: message.clipped || (minimal && message.embedded ? true : undefined),
+    attachments: !minimal && message.attachments.length
+      ? message.attachments.filter((a, i) => i < 3 || a.description || a.path).map(a => ({
+        kind: a.kind, id: ref(a.id), description: a.description, quoted: a.quoted, path:a.path,
+      })) : undefined,
+    text,
+  });
+  return { seq, json, bytes: Buffer.byteLength(json) + 1, wire: escapedBytes(json) + 1 };
+}
+
+type Row = ReturnType<typeof encode>;
+type Checkpoint = { first: number; last: number; tokens: number };
+
+// Only used when the current triggers alone exceed the remaining budget. Keep valid JSON
+// and all trigger IDs, clipping text at Unicode boundaries, never the serialized object.
+function fit(message: Message, seq: number, budget: number): Row {
+  let row = encode(message, seq, '');
+  const minimal = row.bytes > budget;
+  if (minimal) row = encode(message, seq, '', true);
+  if (row.bytes > budget) throw new BridgeError('CONTEXT_LIMIT', 'Gate trigger metadata exceeds the token budget.');
+  let lo = 0, hi = Math.min(message.text.length, budget);
+  while (lo < hi) {
+    const n = Math.ceil((lo + hi) / 2);
+    const text = message.text.slice(0, n).replace(/[\uD800-\uDBFF]$/, '');
+    const next = encode(message, seq, text, minimal);
+    if (next.bytes > budget) hi = n - 1;
+    else { row = next; lo = n; }
+  }
+  return row;
+}
+
+/** One ordered timeline per conversation. Only the final selector changes between batches. */
+export class GateHistory {
+  // Session identity follows the lifetime of this conversation/role timeline.
+  // It never encodes a group id, user id or prompt, and survives compaction.
+  readonly cacheSessionId=randomUUID();
+  readonly compactSessionId=randomUUID();
+  private latestArrival = 0;
+  private readonly overtaken = new WeakSet<Message>();
+  constructor(private readonly mode:'interest'|'main'='interest') {}
+
+  // A delayed batch must not read an already-processed, later @ turn.
+  admit(batch:Message[], arrival:number) {
+    if(arrival<this.latestArrival)this.overtaken.add(batch[0]!);
+    this.latestArrival=Math.max(this.latestArrival,arrival);
+    for(const m of batch)this.append(m);
+  }
+
+  private readonly records = new WeakMap<Message, Row>();
+  private rows: Row[] = [];
+  private seq = 0;
+  private wire = 0;
+  private checkpoint?: Checkpoint;
+  private summary?: GateSummary;
+  private compactions = 0;
+  private refined = 0;
+  private clips = 0;
+  private latest = 0;
+  private lastInput?: number;
+  private lastMessages = 0;
+
+  append(message: Message) {
+    const row = encode(message, ++this.seq);
+    this.records.set(message, row);
+    this.rows.push(row);
+    this.wire += row.wire;
+    this.boundPending();
+  }
+
+  // At most one contiguous raw suffix follows the digest. Even under admission
+  // pressure retain an extractive summary; pending triggers still own their originals.
+  private boundPending() {
+    if (this.wire <= frameBytes) return;
+    let n = 0, remaining = this.wire;
+    while (n < this.rows.length - 1 && remaining > frameBytes/2) remaining -= this.rows[n++]!.wire;
+    if (n) this.fold(n,4096);
+  }
+
+  private fold(n:number, maxBytes:number) {
+    const retired = this.rows.splice(0,n);
+    const result = digestHistory(this.summary,retired,maxBytes,this.mode==='main');
+    this.summary = result.summary;
+    this.checkpoint = undefined;
+    this.compactions++;
+    this.wire = this.rows.reduce((sum,row) => sum + row.wire,0);
+    return result;
+  }
+
+  // Resolve an attachment at its original arrival position. A priority @ may have
+  // already seen the placeholder, so its measured prefix cannot be reused unchanged.
+  refresh(message: Message) {
+    const previous = this.records.get(message);
+    if (!previous) return;
+    const row = encode(message, previous.seq);
+    if(row.json===previous.json)return;
+    this.records.set(message, row);
+    const index = previous.seq - (this.rows[0]?.seq ?? Infinity);
+    if (this.rows[index] !== previous) return;
+    this.rows[index] = row;
+    this.wire += row.wire - previous.wire;
+    if (this.checkpoint && row.seq <= this.checkpoint.last) this.checkpoint = undefined;
+    this.boundPending();
+  }
+
+  stats() {
+    return {
+      messages:this.lastMessages, retained:this.rows.length, inputTokens:this.lastInput,
+      compactions:this.compactions, summarized:this.summary?.covered ?? 0,
+      refined:this.refined, clippedBatches:this.clips,
+    };
+  }
+
+  prepare(system: string, kind: Trigger, triggers: Message[], limit: number, output: number, supplemental?:object) {
+    const selected = triggers.map(m => this.records.get(m)!);
+    const start = selected[0]!.seq;
+    const end = selected.at(-1)!.seq;
+    const ids = triggers.map(m => shortId(m.id, m.groupId));
+    const tail = '],' + JSON.stringify({kind,triggerIds:ids,...supplemental}).slice(1);
+    const reserve = output + overhead + Buffer.byteLength(tail);
+    const cold = limit - reserve - Buffer.byteLength(system);
+    const wireLimit = frameBytes - escapedBytes(system) - escapedBytes(tail);
+    if (cold <= 0) throw new BridgeError('CONTEXT_LIMIT', 'Gate instructions exceed the token budget.');
+    const summaryBytes = Math.min(4096,Math.floor(cold/8));
+
+    // An @ can overtake an older batch. A digest overlapping any trigger must
+    // never be included in that request, or it could reveal later arrivals.
+    const first = this.rows[0]?.seq ?? Infinity;
+    const detached = start < first || this.overtaken.has(triggers[0]!);
+    const stale = end < this.latest;
+    this.latest = Math.max(this.latest,end);
+    let rows = detached ? selected : this.rows.slice(0,end-first+1);
+    let history = detached ? undefined : this.summary;
+    const previous = this.checkpoint;
+    const warm = !detached && previous && previous.first === first && previous.last <= end ? previous : undefined;
+    let tokens = warm?.tokens ?? Buffer.byteLength(system + prefix(history));
+    let wire = escapedBytes(prefix(history));
+    for (const row of rows) {
+      if (!warm || row.seq > warm.last) tokens += row.bytes;
+      wire += row.wire;
+    }
+
+    let compaction: Compaction | undefined;
+    let reusable = !detached && !stale;
+    const pressure = tokens + reserve >= limit * threshold || wire >= wireLimit * threshold;
+    if (pressure && !detached && start > first) {
+      // Budget changed prefixes from UTF-8 bytes. Preserve a recent suffix plus
+      // all triggers, including noncontiguous ones separated by direct requests.
+      const target = Math.floor(cold/4);
+      let size = 0, cut = rows.length;
+      while (cut && size + rows[cut-1]!.bytes <= target) size += rows[--cut]!.bytes;
+      const older = start-first;
+      cut = Math.min(older, Math.max(cut,Math.ceil(older/2)));
+      if (stale) {
+        history = digestHistory(history,rows.slice(0,cut),summaryBytes,this.mode==='main').summary;
+      } else {
+        const {summary,source} = this.fold(cut,summaryBytes);
+        history = summary;
+        if (source) compaction = {
+          source,
+          refine: text => {
+            // Keep the local digest on cancellation, bad output or a newer rotation.
+            if (this.summary === summary && text.trim()) {
+              summary.text = boundedText(text.trim(),summaryBytes);
+              this.refined++;
+            }
+            return render();
+          },
+        };
+      }
+      rows = rows.slice(cut);
+    }
+
+    // After rotating, bound the entire new prefix without relying on a measurement
+    // of the old one. Reserve enough JSON space for either summary representation.
+    if (pressure || detached) {
+      const summaryCost = history ? summaryBytes + 96 : 0;
+      const available = Math.min(cold, Math.floor(wireLimit/2)) - summaryCost - 16;
+      if (available <= 0) throw new BridgeError('CONTEXT_LIMIT', 'No room for gate triggers.');
+      if (rows.reduce((n,row)=>n+row.bytes,0) > available) {
+        const share = Math.floor(available / selected.length);
+        rows = selected.map((row,i)=>row.bytes <= share ? row : fit(triggers[i]!,row.seq,share));
+        reusable = false;
+        this.clips++;
+      }
+    }
+    const body = rows.map(row => row.json).join(',') + tail;
+    function render() { return prefix(history) + body; }
+    const record = (usage?: TokenUsage) => {
+      const input = usage && usage.input + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0);
+      this.lastMessages = rows.length;
+      this.lastInput = input || undefined;
+      if (reusable && input && end >= this.latest && this.rows[0] === rows[0] && this.summary === history) {
+        this.checkpoint = { first:rows[0]!.seq,last:end,tokens:input };
+      }
+    };
+    return {system,content:render(),sourceIds:triggers.map(m=>m.id),record,compaction};
+  }
+}

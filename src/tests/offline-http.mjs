@@ -1,0 +1,102 @@
+// Preloaded in test subprocesses. Exercise Pi's actual DeepSeek adapter without network I/O.
+if(!process.env.TEST_PI_FILE_AUTH){
+  process.env.DEEPSEEK_API_KEY = 'offline-fixture';
+  process.env.OPENAI_API_KEY = 'offline-fixture';
+}
+const failed = new Set();
+globalThis.fetch = async (url, options) => {
+  const req = new Request(url, options);
+  if (req.url==='https://api.deepseek.com/v1/tools/search') {
+    if (req.method!=='POST' || req.redirect!=='error' ||
+        req.headers.get('authorization') !== 'Bearer offline-fixture') throw Error('Unexpected search request');
+    const data=await req.json();
+    if (Object.keys(data).sort().join()!=='count,need_content,query' || data.need_content || data.count!==6) {
+      throw Error('Unexpected data submitted');
+    }
+    if (data.query==='no results') return Response.json({results:[]});
+    if (data.query==='payment') return Response.json({message:'private balance error'},{status:402});
+    return Response.json({results:[
+      {title:'Demo update',url:'https://example.org/releases',summary:'The public release is live.',date:'2026-12-10T03:00:00Z'},
+      {title:'No local links',url:'http://127.0.0.1/api',snippet:'hidden'},
+      {title:'No executable links',url:'javascript:void(0)',snippet:'hidden'},
+    ]});
+  }
+  if (req.url === 'https://api.openai.com/v1/responses') {
+    const item = { id: 'msg_1', type: 'message', role: 'assistant', status: 'completed',
+      content: [{ type: 'output_text', text: 'ok', annotations: [] }] };
+    const events = [
+      { type: 'response.output_item.added', output_index: 0, item: { ...item, content: [] } },
+      { type: 'response.output_item.done', output_index: 0, item },
+      { type: 'response.completed', response: { id: 'resp_1', status: 'completed', output: [item],
+        usage: { input_tokens: 100, output_tokens: 15, input_tokens_details: { cached_tokens: 60, cache_write_tokens: 10 },
+          output_tokens_details: { reasoning_tokens: 7 }, total_tokens: 115 } } },
+    ];
+    return new Response(events.map(e => 'data: ' + JSON.stringify(e) + '\n\n').join(''),
+      { headers: { 'content-type': 'text/event-stream' } });
+  }
+  if (req.url === 'https://api.deepseek.com/models' && req.method === 'GET') {
+    return Response.json({ data: [{ id: 'deepseek-flash' }] });
+  }
+  if (req.url !== 'https://api.deepseek.com/chat/completions' ||
+      req.headers.get('authorization') !== 'Bearer offline-fixture') throw new Error('Unexpected HTTP request');
+
+  const body = await req.json();
+  const part = body.messages.at(-1).content;
+  if (Array.isArray(part)) {
+    const images = part.filter(block => block.type === 'image_url').map(block => block.image_url);
+    const expected = process.env.TEST_EXPECTED_IMAGE_HASH.split(',');
+    if (images.length !== expected.length || body.messages.length !== 2) throw new Error('Expected original');
+    for (const [i,image] of images.entries()) {
+      if (image.detail !== 'original') throw new Error('Expected original');
+      const hash = (await import('node:crypto')).createHash('sha256')
+        .update(Buffer.from(image.url.split(',')[1], 'base64')).digest('hex');
+      if (hash !== expected[i]) throw new Error('Unexpected image content');
+    }
+  }
+  const prompt = Array.isArray(part) ? 'vision-data' : part;
+  if (['401', '402', '429', '503'].includes(prompt)) {
+    if (failed.has(prompt)) throw new Error('unexpected retry');
+    failed.add(prompt);
+    return Response.json({ error: { message: 'sensitive error: offline-fixture' } }, { status: Number(prompt) });
+  }
+  if (prompt === 'wait') {
+    req.signal.throwIfAborted();
+    return new Promise((_, reject) => {
+      req.signal.addEventListener('abort', () => reject(req.signal.reason), { once: true });
+    });
+  }
+  if (prompt === 'vision-data') body.messages = [];
+  let truncated = prompt === 'truncated';
+  let content = prompt === 'vision-data' ? 'original received' : prompt === 'Reply only with OK.' ? 'OK' : JSON.stringify(body);
+  if(Array.isArray(part) && part.some(p=>p.type==='text' && p.text.includes('"stage":"finished"'))) {
+    content=JSON.stringify({text:'已结合成图回复'});
+  }
+  // Structured fixture for a complete host -> bridge -> SDK exchange.
+  if (prompt.startsWith('{"previous":')) content = '上次讨论的主题是相机。';
+  const structured = prompt.startsWith('{"kind":') || prompt.startsWith('{"messages":') || prompt.startsWith('{"historySummary":');
+  if (structured) {
+    const data = JSON.parse(prompt);
+    const system = body.messages[0].content;
+    if (system.includes('自然回复') && body.response_format?.type!=='json_object') throw Error('Missing JSON mode');
+    if(data.messages)data.triggers=data.messages.filter(m=>data.triggerIds.includes(m.id));
+    if (system.includes('自然回复') && data.triggers[0].text === 'truncate-main') truncated = true;
+    if ((data.messages ?? data.recent).some(m => m.text === 'receive-only')) throw new Error('Unexpected passive history');
+    if (system.includes('判断是否适合')) content = JSON.stringify({ reply: true, needRag: false });
+    if (system.includes('自然回复')) content = JSON.stringify({ text: 'PI ' + data.triggers.at(-1).text });
+  }
+  const cached = prompt === 'cache-hit' || structured;
+  const chunk = {
+    id: 'test', object: 'chat.completion.chunk', created: 1, model: body.model,
+    choices: [{ index: 0, finish_reason: truncated ? 'length' : 'stop', delta: {
+      role: 'assistant', reasoning_content: 'private reasoning',
+      content,
+    } }],
+    usage: prompt === 'no-usage' ? undefined : {
+      prompt_tokens: 8, completion_tokens: 1, total_tokens: 9,
+      ...(cached || prompt === 'cache-miss'
+        ? { prompt_cache_hit_tokens: cached ? 6 : 0, prompt_cache_miss_tokens: cached ? 2 : 8 } : {}),
+    },
+  };
+  return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`,
+    { headers: { 'content-type': 'text/event-stream' } });
+};

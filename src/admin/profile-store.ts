@@ -1,0 +1,326 @@
+import {createHash,randomUUID} from 'node:crypto';
+import {chmodSync,existsSync,mkdirSync,readFileSync,renameSync,rmSync,writeFileSync} from 'node:fs';
+import {createRequire} from 'node:module';
+import {join} from 'node:path';
+import type {DatabaseSync} from 'node:sqlite';
+import type {Message} from '../harness/contracts.js';
+import {applyProfile,currentProfile,emptyProfile,emptyStats,profileInput,readProfile,renderProfile,separateProfile,
+  type Profile,type ProfileEvent,type Stats} from '../harness/profile.js';
+import {idFor,memberKey} from './members.js';
+
+export const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
+export const sourceKey=(group:string,id:string)=>hash(JSON.stringify([group,id]));
+export function atomicText(file:string,text:string) {
+  const tmp=file+'.'+randomUUID()+'.tmp';
+  try {
+    writeFileSync(tmp,text,{flag:'wx',mode:0o600});
+    renameSync(tmp,file);
+  } finally { rmSync(tmp,{force:true}); }
+}
+
+interface Request { seq:number; time:number; actor?:string; source?:string }
+interface Draft {
+  hi:number; next:number; offset:number; profile:Profile; stats:Stats;
+}
+type Reason='hint'|'manual'|'admin';
+interface State {
+  key:string; name:string; seq:number; done:number; revision:number; generation:string;
+  role?:string; nextDue:number; success:number; retry:number; error?:string;
+  profile:Profile; requests:Partial<Record<Reason,Request>>; draft?:Draft;
+  from:number; to:number; stats:Stats; dirty?:boolean; gap?:boolean;
+}
+export interface Work {
+  key:string; epoch:string; revision:number; lo:number; draft:Draft;
+  events:ProfileEvent[]; input?:string; actor?:string;
+}
+const dateLimit=86400000;
+const info=(s:State,scope:string)=>({name:s.name,member:idFor(s.key),scope,revision:s.revision,at:s.success,
+  from:s.from,to:s.to,stats:s.stats});
+const display=(s:State)=>({key:s.key,id:idFor(s.key),name:s.name,revision:s.revision,
+  last:s.success,due:s.nextDue,pending:s.seq-s.done,requested:Object.keys(s.requests),gap:s.gap,error:s.error,
+  cursor:s.done,draft:s.draft?.next,dirty:s.dirty});
+
+// One file per canonical conversation. Raw chat IDs never become filenames or model selectors.
+export class GroupProfiles {
+  readonly scope:string;
+  readonly folder:string;
+  private readonly db:DatabaseSync;
+  private readonly every:number;
+  private lastCleanup=0;
+  constructor(root:string, readonly group:string, hours:number, private readonly keepDays:number, private readonly recentDays=7) {
+    const key=hash(group);
+    this.scope=key.slice(0,12);
+    const dir=join(root,'groups',key);
+    this.folder=join(dir,'members');
+    mkdirSync(this.folder,{recursive:true,mode:0o700});
+    const file=join(dir,'state.sqlite');
+    // Load SQLite only on first use of an opted-in conversation.
+    const sqlite:typeof import('node:sqlite')=createRequire(import.meta.url)('node:sqlite');
+    this.db=new sqlite.DatabaseSync(file);
+    chmodSync(file,0o600);
+    this.db.exec(`PRAGMA secure_delete=ON;
+      CREATE TABLE IF NOT EXISTS members(key TEXT PRIMARY KEY, state TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS actors(key TEXT PRIMARY KEY, role TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS events(source TEXT PRIMARY KEY, member TEXT NOT NULL, seq INTEGER NOT NULL,
+        created INTEGER NOT NULL, at INTEGER NOT NULL, body TEXT NOT NULL, image INTEGER NOT NULL,
+        forwarded INTEGER NOT NULL, mentioned INTEGER NOT NULL, UNIQUE(member,seq));
+      CREATE TABLE IF NOT EXISTS revisions(member TEXT, revision INTEGER, snapshot TEXT NOT NULL,PRIMARY KEY(member,revision));`);
+    this.every=hours*3600000;
+    for(const s of this.all()) if(s.revision) this.writeMD(s);
+  }
+
+  close(){this.db.close();}
+  private transaction<T>(fn:()=>T) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {const value=fn();this.db.exec('COMMIT');return value;}
+    catch(err){this.db.exec('ROLLBACK');throw err;}
+  }
+  private load(key:string):State|undefined {
+    const row=this.db.prepare('SELECT state FROM members WHERE key=?').get(key);
+    return row ? JSON.parse(String(row.state)) : undefined;
+  }
+  private all():State[] {
+    return this.db.prepare('SELECT state FROM members').all().map(r=>JSON.parse(String(r.state)));
+  }
+  private save(s:State){
+    this.db.prepare('INSERT OR REPLACE INTO members VALUES(?,?)').run(s.key,JSON.stringify(s));
+  }
+  private file(key:string){
+    if(!/^[a-f0-9]{64}$/.test(key))throw Error('Invalid member key');
+    return join(this.folder,key+'.md');
+  }
+  private active(profile:Profile,now=Date.now()) {
+    return currentProfile(profile,now-this.recentDays*dateLimit);
+  }
+  private writeMD(s:State,now=Date.now()) {
+    s.profile=this.active(s.profile,now);
+    const path=this.file(s.key);
+    try {
+      const body=renderProfile(s.profile,info(s,this.scope));
+      if(!existsSync(path)||readFileSync(path,'utf8')!==body)atomicText(path,body);
+      s.dirty=false;
+    }catch{s.dirty=true;}
+    this.save(s);
+  }
+  list(){return this.all().map(display);}
+  detail(key:string) {
+    const s=this.load(key);
+    if(!s)return;
+    s.profile=this.active(s.profile);
+    return {...display(s),markdown:s.revision?renderProfile(s.profile,info(s,this.scope)):'',
+      facts:s.profile.facts.map(f=>({...f,evidence:f.evidence.map(e=>({at:e.at,excerpt:e.excerpt}))}))};
+  }
+  topics(userId:string) {
+    const s=this.load(memberKey(this.group,userId));
+    if (!s) return [];
+    return separateProfile(s.profile,Date.now()-this.recentDays*dateLimit).recent.map(({ref,topic})=>({ref,topic}));
+  }
+  read(userId:string,level:0|1|2,query:string,recentRefs:string[]=[]) {
+    const s=this.load(memberKey(this.group,userId));
+    if(s)return readProfile(this.active(s.profile),level,query,idFor(s.key),recentRefs);
+  }
+
+  observeRole(user:string,role?:string) {
+    const key=memberKey(this.group,user);
+    if(role)this.db.prepare('INSERT OR REPLACE INTO actors VALUES(?,?)').run(key,role);
+  }
+  append(m:Message,role:string|undefined,now:number) {
+    if(m.groupId!==this.group||m.isSelf)return false;
+    const key=memberKey(this.group,m.userId);
+    const source=sourceKey(this.group,m.id);
+    if(this.db.prepare('SELECT 1 FROM events WHERE source=?').get(source))return false;
+    const s:State=this.load(key) ?? {key,name:idFor(key),seq:0,done:0,revision:0,generation:randomUUID(),
+      success:0,nextDue:now+this.every,retry:0,profile:emptyProfile(),requests:{},from:0,to:0,stats:emptyStats()};
+    const text=m.text.replace(/<@[^>]+>/g,' ').trim();
+    const forwarded=!!m.embedded?.length && (/^〔(?:合并转发|引用消息|聊天记录)〕$/.test(text)||!text);
+    // No nested elements or image captions, even when the surrounding message has text.
+    const body=forwarded || m.clipped || /^(?:@|〔.*〕)$/.test(text) ? '' : text
+      .replace(/(?:https?:)?\/\/\S+|\b(?:sk-[\w-]{12,}|(?:auth_token|rkey|api_key|token)=[^\s&]+)/gi,'〔已过滤〕');
+    s.name=m.senderName||s.name;
+    s.role=role??s.role;
+    this.transaction(()=>{
+      this.db.prepare('INSERT INTO events VALUES(?,?,?,?,?,?,?,?,?)').run(source,key,++s.seq,now,m.timestamp,
+        body,Number(m.attachments.some(a=>!a.quoted && !a.path && a.kind.startsWith('image'))),
+        Number(forwarded),Number(!!m.mentionedBot));
+      this.save(s);
+    });
+    return true;
+  }
+  request(key:string,reason:Reason,when:number,actor?:string,source?:string,cooldown=0) {
+    const s=this.load(key);
+    if(!s||s.seq<=s.done)return false;
+    if(reason==='hint') {
+      const event=this.db.prepare('SELECT seq FROM events WHERE source=? AND member=? AND body<>?').get(source??'',key,'');
+      if(!event || Number(event.seq)<=s.done)return false;
+      when=Math.max(when,s.success+cooldown);
+    } else {s.retry=0;s.error=undefined;}
+    const old=s.requests[reason];
+    s.requests[reason]={seq:s.seq,time:Math.min(when,old?.time??Infinity),actor,source};
+    this.save(s);
+    return true;
+  }
+  hint(m:Message,when:number,cooldown:number) {
+    if(m.groupId===this.group)this.request(memberKey(this.group,m.userId),'hint',when,undefined,sourceKey(this.group,m.id),cooldown);
+  }
+  private authorized(actor?:string) {
+    if(!actor)return true;
+    const role=this.db.prepare('SELECT role FROM actors WHERE key=?').get(actor)?.role;
+    return role==='admin'||role==='owner';
+  }
+  due(now:number) {
+    this.cleanup(now);
+    const due:{key:string;time:number}[]=[];
+    for(const s of this.all()) {
+      if(s.dirty || s.profile.facts.some(f=>f.kind==='activity' &&
+          f.evidence.every(e=>e.at<now-this.recentDays*dateLimit))) this.writeMD(s,now);
+      if(s.retry>now)continue;
+      if(s.requests.admin && !this.authorized(s.requests.admin.actor)){
+        delete s.requests.admin;s.generation=randomUUID();s.draft=undefined;this.save(s);
+      }
+      if(s.seq===s.done) {
+        if(now>=s.nextDue){s.nextDue=now+this.every;this.save(s);}
+        continue;
+      }
+      const time=Math.min(s.nextDue,...Object.values(s.requests).map(r=>r.time));
+      if(time<=now)due.push({key:s.key,time});
+    }
+    return due.sort((a,b)=>a.time-b.time)[0];
+  }
+  private cleanup(now:number){
+    if(now-this.lastCleanup<3600000)return;
+    this.lastCleanup=now;
+    const cutoff=now-this.keepDays*dateLimit;
+    const expired=this.db.prepare("SELECT DISTINCT member FROM events WHERE created<? AND body<>''").all(cutoff);
+    if(!expired.length)return;
+    this.transaction(()=>{
+      this.db.prepare("UPDATE events SET body='' WHERE created<?").run(cutoff);
+      for(const r of expired){
+        const s=this.load(String(r.member));
+        if(s){s.generation=randomUUID();s.draft=undefined;s.gap=true;this.save(s);}
+      }
+    });
+  }
+  // Freeze the upper bound only when the low-priority worker actually starts.
+  prepare(key:string,now:number):Work|undefined {
+    const s=this.load(key);
+    if(!s||s.done>=s.seq||s.retry>now||!this.authorized(s.requests.admin?.actor))return;
+    let draft=s.draft;
+    if(!draft) {
+      const stats=this.db.prepare(`SELECT count(*) messages, sum(body<>'') original,
+        sum(forwarded) forwardOnly,sum(image) images,sum(mentioned) mentionsBot
+        FROM events WHERE member=? AND seq>? AND seq<=?`).get(key,s.done,s.seq) as unknown as Stats;
+      draft={hi:s.seq,next:s.done+1,offset:0,profile:s.profile,stats};
+    }
+    draft.profile=this.active(draft.profile,now);
+    const rows=this.db.prepare(`SELECT seq,source,at,body,image,forwarded,mentioned FROM events
+      WHERE member=? AND seq>=? AND seq<=? AND body<>'' ORDER BY seq LIMIT 26`)
+      .all(key,draft.next,draft.hi) as unknown as ProfileEvent[];
+    const events:ProfileEvent[]=[];
+    const build=()=>profileInput(draft!.profile,s.revision,draft!.stats,events);
+    const capacity=Math.max(3400,Buffer.byteLength(build())+1024);
+    let input:string|undefined;
+    for (const e of rows) {
+      if(events.length===25)break;
+      const offset=e.seq===draft.next?draft.offset:0;
+      const body=e.body.slice(offset);
+      events.push({...e,body});
+      if(Buffer.byteLength(build())>capacity){
+        if(events.length>1){events.pop();break;}
+        let part=body;
+        while(part.length && Buffer.byteLength(build())>capacity){
+          part=part.slice(0,Math.floor(part.length/2)).replace(/[\uD800-\uDBFF]$/,'');
+          events[0]!.body=part;
+        }
+        if(!part.length)throw Error('Profile input too large');
+        draft.next=e.seq;draft.offset=offset+part.length;break;
+      }
+      draft.next=e.seq+1;draft.offset=0;
+    }
+    if(!rows.length||events.length===rows.length && !draft.offset)draft.next=draft.hi+1;
+    if(events.length)input=build();
+    return {key,epoch:s.generation,revision:s.revision,lo:s.done,draft,events,input,actor:s.requests.admin?.actor};
+  }
+  private matches(s:State|undefined,w:Work):s is State{
+    return !!s && s.revision===w.revision && s.done===w.lo && s.generation===w.epoch && this.authorized(w.actor);
+  }
+  private publish(s:State) {
+    s.revision++;
+    s.dirty=true;
+    this.db.prepare('INSERT INTO revisions VALUES(?,?,?)').run(s.key,s.revision,JSON.stringify(s.profile));
+    this.db.prepare('DELETE FROM revisions WHERE member=? AND revision<?').run(s.key,s.revision-1);
+    this.save(s);
+  }
+  commit(work:Work,raw:string|undefined,now:number) {
+    const s=this.load(work.key);
+    if(!this.matches(s,work))return 'stale';
+    const draft=work.draft;
+    if(work.input)draft.profile=applyProfile(draft.profile,work.events,raw??'');
+    if(draft.next<=draft.hi){
+      s.draft=draft;s.generation=randomUUID();this.save(s);return 'partial';
+    }
+    this.transaction(()=>{
+      this.db.prepare("UPDATE events SET body='' WHERE member=? AND seq<=?").run(s.key,draft.hi);
+      s.profile=this.active(draft.profile,now);s.from=s.done+1;s.to=s.done=draft.hi;
+      s.stats=draft.stats;s.success=now;s.nextDue=now+this.every;
+      s.draft=undefined;s.retry=0;s.error=undefined;s.generation=randomUUID();
+      for(const reason of Object.keys(s.requests) as Reason[])if(s.requests[reason]!.seq<=s.done)delete s.requests[reason];
+      this.publish(s);
+    });
+    this.writeMD(s,now);
+    return 'published';
+  }
+  fail(key:string,now:number,code:string,work?:Work) {
+    const s=this.load(key);
+    if(!s || (work && !this.matches(s,work)))return;
+    s.error=code;s.retry=now+this.every;
+    if(s.nextDue>now)s.retry=Math.min(s.nextDue,s.retry);
+    this.save(s);
+  }
+  revise(key:string,revision:number,ref:string,text?:string) {
+    const s=this.load(key);
+    if(!s||s.revision!==revision)return false;
+    const fact=s.profile.facts.find(f=>f.ref===ref);
+    if(!fact)return false;
+    if(text){
+      fact.text=text;
+      fact.evidence=[{source:'manual-'+randomUUID(),at:Date.now(),excerpt:text}];
+    }else{
+      s.profile.facts=s.profile.facts.filter(f=>f!==fact);
+      s.profile.summary=s.profile.summary.filter(v=>v!==ref);
+    }
+    this.invalidate(s);
+    return true;
+  }
+  private invalidate(s:State) {
+    s.generation=randomUUID();s.draft=undefined;
+    this.transaction(()=>{
+      this.db.prepare('DELETE FROM revisions WHERE member=?').run(s.key);
+      this.publish(s);
+    });
+    this.writeMD(s);
+  }
+  withdraw(messageId:string) {
+    const source=sourceKey(this.group,messageId);
+    const hit=this.db.prepare('SELECT member FROM events WHERE source=?').get(source);
+    if(!hit)return;
+    const s=this.load(String(hit.member));
+    if(!s)return;
+    this.db.prepare("UPDATE events SET body='' WHERE source=?").run(source);
+    for(const f of s.profile.facts)f.evidence=f.evidence.filter(e=>e.source!==source);
+    s.profile.facts=s.profile.facts.filter(f=>f.evidence.length);
+    s.profile.summary=s.profile.summary.filter(id=>s.profile.facts.some(f=>f.ref===id));
+    this.invalidate(s);
+  }
+  remove(key:string,revision:number) {
+    const s=this.load(key);
+    if(!s||s.revision!==revision)return false;
+    rmSync(this.file(key),{force:true});
+    this.transaction(()=>{
+      this.db.prepare('DELETE FROM events WHERE member=?').run(key);
+      this.db.prepare('DELETE FROM revisions WHERE member=?').run(key);
+      this.db.prepare('DELETE FROM actors WHERE key=?').run(key);
+      this.db.prepare('DELETE FROM members WHERE key=?').run(key);
+    });
+    return true;
+  }
+}

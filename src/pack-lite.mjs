@@ -1,0 +1,30 @@
+// Assemble the portable host from the existing locked installation. No second npm install.
+import { execFileSync } from 'node:child_process';
+import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+process.chdir(fileURLToPath(new URL('../', import.meta.url)));
+const stage = mkdtempSync('tmp/host-');
+try {
+  for (const path of [
+    'start.sh',
+    'bin/admin', 'bin/harness', 'bin/plugin/onebot11', 'bin/plugin/qq', 'bin/plugin/comfyui', 'bin/bridge/protocol.js', 'bin/bridge/image-file.js',
+    'bin/network', 'config/harness.defaults.json',
+  ]) {
+    cpSync(path, stage + '/' + path, { recursive: true });
+  }
+  writeFileSync(stage + '/bin/package.json', '{"private":true,"type":"module"}\n');
+  // Zod uses the ESM export and ws loads a CommonJS implementation from its ESM wrapper.
+  for (const dep of ['ws', 'zod', 'https-proxy-agent', 'agent-base', 'proxy-agent-negotiate', 'debug', 'ms',
+    '@tencent-connect/qqbot-connector', 'qrcode-terminal', 'uqr']) {
+    const from = 'bin/node_modules/' + dep;
+    cpSync(from, stage + '/' + from, {
+      recursive: true,
+      filter: file => !/\.d\.(ts|cts)$|\.map$/.test(file)
+        && !(dep === 'zod' && /[/\\](src|v3)$|\.cjs$/.test(file)),
+    });
+  }
+  execFileSync('tar', ['-czf', 'bin/pot-lite.tar.gz', '-C', stage, 'start.sh', 'bin', 'config'], { stdio: 'inherit' });
+} finally {
+  rmSync(stage, { recursive: true, force: true });
+}

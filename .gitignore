@@ -1,0 +1,25 @@
+# Only source, the launcher and build/runtime defaults belong in Git.
+/*
+!/.gitignore
+!/start.sh
+!/src/
+!/plugin/
+!/config/
+/config/*
+!/config/package.json
+!/config/package-lock.json
+!/config/tsconfig.json
+!/config/pi.lock.json
+!/config/harness.defaults.json
+
+/src/upstream/
+/plugin/.gitkeep
+node_modules/
+.env
+.env.*
+*.local.*
+*.log
+*.pem
+*.key
+*.p12
+*.pfx

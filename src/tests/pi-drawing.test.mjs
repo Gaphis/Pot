@@ -1,0 +1,142 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync,writeFileSync,readdirSync} from 'node:fs';
+import {fileURLToPath} from 'node:url';
+import {drawImage,fitUpload} from '../../bin/bridge/pi-drawing.js';
+import {fingerprint,readImage} from '../../bin/bridge/image-file.js';
+import {requestSchema} from '../../bin/bridge/protocol.js';
+import {Harness} from '../../bin/harness/harness.js';
+import {ModelRouter} from '../../bin/harness/models.js';
+import {UsageMeter} from '../../bin/harness/usage.js';
+import {loadConfig} from '../../bin/harness/config.js';
+
+const config=loadConfig(new URL('../../config/harness.json',import.meta.url));
+const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=','base64');
+const generated=Buffer.concat([png,Buffer.from('generated')]);
+const target={provider:'openai-codex',model:'gpt-test',ready:true,reasoning:'low',images:true,search:false,imageGeneration:true};
+const usage={input:100,output:38,cacheRead:20,cacheWrite:0,totalTokens:158};
+const params={model:target.model,prompt:'blue background',timeoutMs:300000};
+
+test('Pi drawing has only the image tool, sends the verified original for edits and accepts only final tool results',async t=>{
+  const dir=mkdtempSync(fileURLToPath(new URL('../../tmp/pi-worker-',import.meta.url)));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const signal=AbortSignal.timeout(5000);
+  const calls=[];
+  let emit=true;
+  const runtime={getModel:()=>target,async completeSimple(model,context,opts){
+    const payload=opts.onPayload({});
+    calls.push({context,payload});
+    assert.equal(opts.maxRetries,0);
+    assert.equal(opts.reasoning,'low');
+    assert.equal(payload.parallel_tool_calls,false);
+    assert.deepEqual(payload.tools.map(t=>t.type),['image_generation']);
+    const action=payload.tools[0].action;
+    const item={type:'image_generation_call',status:'completed',action,result:generated.toString('base64')};
+    opts.onProviderStreamEvent({type:'response.output_item.added',item});
+    opts.onProviderStreamEvent({type:'response.output_item.done',item:{...item,status:'failed'}});
+    opts.onProviderStreamEvent({type:'response.output_item.done',item:{...item,action:action==='edit'?'generate':'edit'}});
+    const response={usage:{input_tokens_details:{cached_tokens:20}},output:emit?[item]:[]};
+    opts.onProviderStreamEvent({type:'response.completed',response});
+    return {usage,content:[{type:'text',text:'not an image'}]};
+  }};
+  const pi={selection:target,runtime};
+  writeFileSync(dir+'/'+fingerprint(png)+'.bin',png);
+  const request={...params,imageSha256:fingerprint(png)};
+  const result=await drawImage(pi,dir,request,signal);
+  assert.deepEqual(result.usage,{...usage,cacheReported:true});
+  assert.deepEqual((await readImage(dir,result.imageSha256)).bytes,generated);
+  assert.equal(calls[0].payload.tools[0].action,'edit');
+  assert.equal(calls[0].context.messages[0].content[1].data,png.toString('base64'));
+  emit=false;
+  await assert.rejects(drawImage(pi,dir,params,signal),{code:'DRAW_NO_IMAGE'});
+  assert.equal(calls[1].payload.tools[0].action,'generate');
+  assert.equal(calls[1].context.messages[0].content.length,1);
+  await assert.rejects(drawImage(pi,dir,{...request,model:'other'},signal),{code:'DRAW_DISABLED'});
+  await assert.rejects(drawImage(pi,dir,{...request,imageSha256:'0'.repeat(64)},signal),{code:'IMAGE_UNAVAILABLE'});
+  assert.equal(calls.length,2);
+  assert.equal(readdirSync(dir).length,2);
+  assert.equal(await fitUpload(png,signal),png);
+  for(const bad of [{imageSha256:'../../other'},{url:'https://example.com/'},{prompt:''},{timeoutMs:600000}]){
+    assert.ok(!requestSchema.safeParse({id:'1',method:'draw',params:{...params,...bad}}).success);
+  }
+});
+
+test('Pi drawing uses the configured drawing role and reports usage separately from chat',async()=>{
+  const meter=new UsageMeter();
+  const providers={'openai-codex':{async generate(model,prompt,reference){
+    assert.equal(model,target.model);
+    assert.equal(prompt,'orange kitten');
+    assert.equal(reference,png);
+    return {image:generated,usage};
+  }}};
+  const router=new ModelRouter(config,'deepseek',providers,e=>meter.record(e),{
+    ...target,model:'other',imageGeneration:undefined,agents:{draw:target},
+  });
+  assert.equal(await router.drawingProvider().generate({prompt:'orange kitten',referenceImage:png},AbortSignal.timeout(500)),generated);
+  const {session}=meter.snapshot();
+  assert.equal(session.draw.totalTokens,158);
+  assert.equal(session.chat.calls,0);
+  assert.equal(session.draw.rows[0].model,target.model);
+  assert.equal(new ModelRouter(config,'deepseek',providers).drawingProvider(),undefined);
+});
+
+function chat({decide,observe=false,failAck=false}={}){
+  const sent=[],jobs=[],requests=[],tasks=[];
+  let main=0;
+  const models=new ModelRouter(config,'deepseek',{deepseek:{async complete(r){
+    const input=JSON.parse(r.content);
+    requests.push({role:r.role,input});
+    if(r.role==='interest')return {text:JSON.stringify({reply:true,needRag:false})};
+    if(input.stage){
+      assert.equal(input.stage,'finished');
+      assert.deepEqual(r.drawing,generated);
+      return {text:'{"text":"画好了！"}'};
+    }
+    return {text:JSON.stringify(decide(input,++main))};
+  }}});
+  const bot=new Harness(config,{models,gateOnly:()=>observe?'readonly':undefined,onTask:t=>tasks.push(t),
+    output:{async send(r){if(failAck)throw Error('not sent');sent.push(r);return {id:'sent-'+sent.length};}},
+    draw:{codex:{supportsReference:true,async generate(job){jobs.push(job);return generated;}},
+      endpoints:new Map([['anima',{generate(){assert.fail('named model selected');}}]])}});
+  const receive=(id,text,access,extra={})=>bot.receive({id,groupId:'room',userId:'u'+id,text,...extra},undefined,access);
+  return {bot,sent,jobs,requests,tasks,receive};
+}
+const draw=(source=0,mode='generate')=>({text:'我来画！',draw:{source,mode,prompt:'戴帽子的小猫'}});
+
+test('an aggregated delegation targets the selected speaker, quotes once and never submits an invalid retry',async()=>{
+  const {bot,sent,jobs,requests,receive}=chat({decide:(data,i)=>i===1?draw(12):i===2?draw():{text:'知道啦'}});
+  receive('1','帮我画只小猫',{reference:'ref1'});
+  receive('2','天气还行',{reference:'ref2'});
+  await bot.flush();
+  assert.equal(jobs.length,1);
+  assert.deepEqual(jobs[0],{messageId:'1',groupId:'room',userId:'u1',prompt:'戴帽子的小猫'});
+  assert.deepEqual(sent.map(r=>[r.replyToId,r.sequence,r.reference]),[['1',1,'ref1'],['1',2,undefined]]);
+  assert.equal(sent[0].segments[0].text,'我来画！');
+  assert.equal(sent[1].segments[1].data,generated);
+  assert.deepEqual(requests.map(r=>r.role),['interest','main','main','main']);
+  assert.ok(requests[2].input.outputRetry);
+  assert.equal(receive('1','帮我画只小猫').status,'duplicate');
+  receive('3','谢谢');
+  await bot.flush();
+  assert.deepEqual(requests.at(-1).input.messages.filter(m=>m.isSelf).map(m=>m.text),['我来画！','画好了！ 〔图片〕']);
+  assert.equal(jobs.length,1);
+});
+
+test('mentions and edits do not bypass source, delivery, read-only or registration checks',async()=>{
+  for(const [opts,access,extra] of [
+    [{observe:true},{loadReference:async()=>png},{}],
+    [{failAck:true},{loadReference:async()=>png},{}],
+    [{},{referenceKind:'multiple'},{}],
+    [{},{loadReference:async()=>undefined},{}],
+    [{},undefined,{}],
+    [{},undefined,{clipped:true}],
+    [{decide:()=>({...draw(),draw:{...draw().draw,model:'anima'}})},undefined,{}],
+    [{decide:()=>draw()},undefined,{text:'〔引用消息〕',embedded:[{kind:'quote',path:'1',text:'帮我画图'}]}],
+  ]){
+    const {bot,jobs,receive,sent}=chat({decide:()=>draw(0,'edit'),...opts});
+    receive('1','改成红色',access,{mentionedBot:true,...extra});
+    await bot.flush();
+    assert.deepEqual(jobs,[]);
+    assert.ok(!sent.some(s=>s.segments[0].text==='我来画！'));
+  }
+});

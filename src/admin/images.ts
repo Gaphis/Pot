@@ -1,0 +1,298 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { rename, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { fingerprint, gifInfo, imageLimit, imageType, readImage } from '../bridge/image-file.js';
+import { BridgeError, maxImageBatch } from '../bridge/protocol.js';
+import type { Detail, ImagePlan, Finding } from '../harness/image-query.js';
+import type { Config, Message } from '../harness/contracts.js';
+import { RecognitionContext, recognitionScope } from '../harness/recognition.js';
+import type { ModelRouter } from '../harness/models.js';
+import { downloadImage, type QQImage } from '../plugin/qq/images.js';
+
+type Item = { samples?: number; scope?: string; size: number; created: number; summary?: string; retryAt?: number };
+export type ImageView = { path?:string; frames?: number; samples?: number; digest?: string; summary: string; reused?: boolean };
+
+async function atomic(path: string, data: Buffer | string) {
+  const tmp = path + '.' + randomUUID() + '.tmp';
+  try {
+    await writeFile(tmp, data, {flag:'wx',mode:0o600});
+    await rename(tmp, path);
+  } finally {
+    await rm(tmp, {force:true});
+  }
+}
+
+// Original bytes and completed descriptions are content-addressed. Recognition history
+// is partitioned by conversation. No raw QQ identifiers or signed URLs go to disk.
+export class ImageCache {
+  private readonly items = new Map<string, Item>();
+  private readonly contexts = new Map<string, RecognitionContext>();
+  private readonly pending = new Map<string, Promise<string>>();
+  // Keys are the scoped, normalized messages held by the bounded message store.
+  private readonly bindings = new WeakMap<Message,Map<string,string>>();
+  private readonly details = new Map<string, {digests:string[]; results:Finding[]}>();
+  private readonly counters = { recognized:0, reused:0, failed:0, detailCalls:0, detailHits:0, detailFailures:0 };
+  private bytes = 0;
+  private warning = '';
+  private readonly cleanup: NodeJS.Timeout;
+  private readonly version:string;
+
+  constructor(private readonly root: string, private readonly limits: Config['imageCache'],
+      private readonly models: ModelRouter, private readonly download = downloadImage) {
+    this.version=models.visionCacheVersion??'deepseek-flash/original/v1';
+    mkdirSync(root, {recursive:true,mode:0o700});
+    if (!lstatSync(root).isDirectory()) throw new Error('Invalid image cache.');
+    for (const file of readdirSync(root)) {
+      if (!/^[a-f0-9]{64}\.bin$/.test(file)) continue;
+      const digest = file.slice(0,64);
+      const st = lstatSync(join(root,file));
+      if (!st.isFile()) continue;
+      const item: Item = { size:st.size, created:st.mtimeMs };
+      const meta = join(root,digest+'.json');
+      if (existsSync(meta)) {
+        try {
+          const info = lstatSync(meta);
+          if (info.isFile() && info.size <= 8192) {
+            const data = JSON.parse(readFileSync(meta,'utf8'));
+            if (data.version === this.version && data.digest === digest && typeof data.summary === 'string' &&
+                data.summary.length <= 480 && data.summary.trim()) {
+              item.summary = data.summary;
+              if (Number.isInteger(data.samples) && data.samples >= 1 && data.samples <= 5) item.samples = data.samples;
+              if (typeof data.scope === 'string' && /^[a-f0-9]{12}$/.test(data.scope)) item.scope = data.scope;
+            }
+          }
+        } catch { this.warning = '部分图片摘要不可用。'; }
+      }
+      this.items.set(digest,item);
+      this.bytes += item.size;
+    }
+    this.prune();
+    for (const [digest,item] of [...this.items].sort((a,b) => a[1].created - b[1].created)) {
+      if (item.scope && item.summary) {
+        this.context(item.scope).remember('image',digest,item.summary);
+      }
+    }
+    this.cleanup = setInterval(() => {
+      try { this.prune(); } catch { this.warning = '图片缓存清理失败。'; }
+    }, 3600000);
+    this.cleanup.unref();
+  }
+
+  private context(scope: string) {
+    let context = this.contexts.get(scope);
+    if (!context) {
+      context = new RecognitionContext();
+      this.contexts.set(scope,context);
+    }
+    return context;
+  }
+
+  close() { clearInterval(this.cleanup); }
+
+  snapshot() {
+    return { ...this.counters, files:this.items.size, bytes:this.bytes, warning:this.warning,
+      contexts:Array.from(this.contexts, ([label,context]) => ({ label,...context.stats() })) };
+  }
+
+  private prune(incoming = 0) {
+    const oldest = Date.now() - this.limits.hours * 3600000;
+    const max = this.limits.maxMiB * 1024 * 1024;
+    for (const [digest, item] of [...this.items].sort((a,b) => a[1].created - b[1].created)) {
+      if (this.pending.has(digest)) continue;
+      if (item.created >= oldest && item.size <= imageLimit && this.bytes + incoming <= max &&
+          this.items.size + Number(incoming > 0) <= this.limits.maxFiles) continue;
+      rmSync(join(this.root,digest+'.json'),{force:true});
+      rmSync(join(this.root,digest+'.bin'),{force:true});
+      this.items.delete(digest);
+      for(const [key,v] of this.details) if(v.digests.includes(digest))this.details.delete(key);
+      if (item.scope) {
+        const ctx = this.contexts.get(item.scope);
+        ctx?.forget('image',digest);
+        if (ctx?.stats().records === 0) this.contexts.delete(item.scope);
+      }
+      this.bytes -= item.size;
+    }
+    if (this.bytes + incoming > max || this.items.size + Number(incoming > 0) > this.limits.maxFiles) {
+      throw new Error('Cache is full.');
+    }
+  }
+
+  async read(digest: string) {
+    this.prune();
+    if (!this.items.has(digest)) throw new Error('Expired image.');
+    return readImage(this.root, digest);
+  }
+
+  private async store(bytes:Buffer,digest:string) {
+    let item = this.items.get(digest);
+    if (!item || !existsSync(join(this.root,digest+'.bin'))) {
+      if (item) { this.items.delete(digest); this.bytes -= item.size; }
+      this.prune(bytes.length);
+      await atomic(join(this.root,digest+'.bin'),bytes);
+      item = { size:bytes.length, created:Date.now() };
+      this.items.set(digest,item);
+      this.bytes += bytes.length;
+    }
+    return item;
+  }
+
+  // Outgoing drawings and newly quoted originals need bytes, not a vision call.
+  async rememberDrawing(bytes:Buffer) {
+    if(!imageType(bytes))throw new Error('Invalid drawing');
+    const digest=fingerprint(bytes);
+    await this.store(bytes,digest);
+    return digest;
+  }
+
+  async original(message:Message,id:string,sources:QQImage[]|undefined,signal:AbortSignal) {
+    signal.throwIfAborted();
+    if(!message.attachments.some(a=>a.id===id))return;
+    const digest=this.bindings.get(message)?.get(id);
+    if(digest)return (await this.read(digest)).bytes;
+    const source=sources?.find(s=>s.id===id);
+    if(!source)return;
+    const bytes=await this.download(source,signal);
+    signal.throwIfAborted();
+    const key=await this.rememberDrawing(bytes);
+    let files=this.bindings.get(message);
+    if(!files)this.bindings.set(message,files=new Map());
+    files.set(id,key);
+    return bytes;
+  }
+
+  private async recognize(bytes: Buffer, digest: string, signal: AbortSignal, scope: string, group?: string) {
+    const item=await this.store(bytes,digest);
+    signal.throwIfAborted();
+    const context = this.context(scope);
+    const cached = context.recall('image',digest) ?? item.summary;
+    if (cached) return cached;
+    if (item.retryAt && item.retryAt > Date.now()) throw new Error('Image cooldown.');
+    try {
+      const result = await this.models.describeImage(digest,signal,group,context);
+      const samples = result.samples;
+      const summary = (samples === 1 && (gifInfo(bytes)?.frames ?? 0) > 1
+        ? '〔动图仅识别静态画面〕' + result.summary : result.summary).slice(0,480);
+      signal.throwIfAborted();
+      context.remember('image',digest,summary);
+      item.samples = samples;
+      item.scope = scope;
+      item.summary = summary;
+      this.counters.recognized++;
+      try { await atomic(join(this.root,digest+'.json'), JSON.stringify({version:this.version,digest,summary,scope,samples})); }
+      catch { this.warning = '图片摘要无法写入，本次运行仍可复用。'; }
+      return summary;
+    } catch (err) {
+      if (!signal.aborted) item.retryAt = Date.now() + 300000;
+      throw err;
+    }
+  }
+
+  async detail(current:Message, plan:Extract<ImagePlan,{action:'inspect'}>,signal:AbortSignal,
+      report:(via:'cache'|'model',count:number)=>void):Promise<Detail> {
+    const missing:Finding={status:'missing',basis:'无法在当前会话定位原图，请重新引用或发送图片。'};
+    const {message,query,selected}=plan;
+    if (message.groupId!==current.groupId || !selected.length ||
+        selected.some(({asset})=>!message.attachments.includes(asset))) return missing;
+    if (selected.length > maxImageBatch) return {status:'unavailable',basis:'请求图片过多。'};
+    const candidates=selected.map(({asset,index})=>({
+      asset,index,digest:this.bindings.get(message)?.get(asset.id),
+    }));
+    this.prune();
+    // Keep source positions even for duplicate or unavailable originals. Only the
+    // ordered list of distinct available files is sent to the recognition model.
+    const digests = [...new Set(candidates.flatMap(({digest}) =>
+      digest && this.items.has(digest) && existsSync(join(this.root,digest+'.bin')) ? [digest] : []))];
+    if(!digests.length)return missing;
+    if (digests.reduce((n,d) => n + this.items.get(d)!.size, 0) > imageLimit) {
+      return {status:'unavailable',basis:'原图合计超过 32 MiB，请指定编号或分组发送。'};
+    }
+    const key=createHash('sha256').update(JSON.stringify(['detail-v2',current.groupId,digests,
+      query.question,query.position,query.intent,selected.map(({index,asset})=>[index,asset.path])])).digest('hex');
+    try {
+      signal.throwIfAborted();
+      let results = this.details.get(key)?.results;
+      if (results) {
+        this.counters.detailHits++;
+        report('cache',digests.length);
+      } else {
+        this.counters.detailCalls++;
+        report('model',digests.length);
+        const scope=recognitionScope(current.groupId);
+        results = digests.length === 1
+          ? [await this.models.inspectImage(digests[0]!,query,signal,scope)]
+          : await this.models.inspectAlbum(digests,query,signal,scope);
+        signal.throwIfAborted();
+        this.details.set(key,{digests,results});
+        if(this.details.size>256)this.details.delete(this.details.keys().next().value!);
+      }
+      const items = candidates.map(({asset,digest,index}) => {
+        const finding = digest ? results[digests.indexOf(digest)] : undefined;
+        return {...(finding ?? missing), path:asset.path, index};
+      });
+      if(items.length === 1) return items[0]!;
+      return {status:'album',basis:'按原消息图片顺序逐张核对。',items};
+    } catch(err) {
+      signal.throwIfAborted();
+      this.counters.detailFailures++;
+      if(!this.models.ready)throw err;
+      return {status:'unavailable',basis:'原图补查失败，不能确认具体细节。'};
+    }
+  }
+
+  async enrich(message: Message, sources: QQImage[], signal: AbortSignal, group: string | undefined,
+      report: (view: ImageView) => void) {
+    // Called by the serial task scheduler after allowlist filtering and message deduplication.
+    for (const source of sources) {
+      signal.throwIfAborted();
+      const asset = message.attachments.find(a => a.id === source.id);
+      if (!asset) continue;
+      let digest: string | undefined;
+      try {
+        const known=this.bindings.get(message)?.get(source.id);
+        const bytes = known ? (await this.read(known)).bytes : await this.download(source,signal);
+        signal.throwIfAborted();
+        const type = imageType(bytes);
+        if (!type) throw new Error('Unsupported image.');
+        asset.kind = type;
+        digest = fingerprint(bytes);
+        let files=this.bindings.get(message);
+        if(!files)this.bindings.set(message,files=new Map());
+        files.set(asset.id,digest);
+        this.prune();
+        const frames = type === 'image/gif' ? gifInfo(bytes)?.frames : undefined;
+        if(this.models.roleReady?.('vision')===false){
+          await this.store(bytes,digest);
+          report({digest,summary:'原图已缓存，识别模型未就绪。',frames,path:asset.path});
+          continue;
+        }
+        const old = this.items.get(digest);
+        // Only the old single-frame GIF descriptions need a one-time upgrade.
+        if (frames && frames > 1 && old?.summary && !old.samples) {
+          if (old.scope) this.contexts.get(old.scope)?.forget('image',digest);
+          old.summary = undefined;
+        }
+        const running = this.pending.get(digest);
+        const reused = !!running || !!this.items.get(digest)?.summary;
+        const task = running ?? this.recognize(bytes,digest,signal,recognitionScope(message.groupId),group);
+        if (!running) this.pending.set(digest,task);
+        try {
+          const summary = await task;
+          signal.throwIfAborted();
+          asset.description = summary;
+          if (reused) this.counters.reused++;
+          report({digest,summary,reused,frames,samples:this.items.get(digest)?.samples,...(asset.path && {path:asset.path})});
+        } finally {
+          if (!running) this.pending.delete(digest);
+        }
+      } catch (err) {
+        signal.throwIfAborted();
+        this.counters.failed++;
+        const code = err instanceof BridgeError ? err.code : undefined;
+        report({digest:digest && this.items.has(digest) ? digest : undefined, path:asset.path,
+          summary:code ? '识别失败 · ' + code : '图片不可用，已跳过识别。'});
+        if (!this.models.ready) throw err;
+      }
+    }
+  }
+}

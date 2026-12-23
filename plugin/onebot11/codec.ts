@@ -1,0 +1,95 @@
+import { z } from 'zod';
+import type { Message, Reply } from '../../harness/contracts.js';
+
+export const account = z.string().regex(/^[1-9]\d*$/).refine(id => Number.isSafeInteger(Number(id)));
+export const settings = z.strictObject({
+  url: z.url().refine(value => {
+    const url = new URL(value);
+    const local = ['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname);
+    return (url.protocol === 'wss:' || (local && url.protocol === 'ws:'))
+      && !url.username && !url.password && !url.search && !url.hash;
+  }),
+  selfId: account,
+  groups: z.array(account),
+  friends: z.array(account),
+}).refine(c => c.groups.length + c.friends.length > 0);
+export type Settings = z.infer<typeof settings>;
+
+const id = z.union([z.int(), z.string().regex(/^-?\d{1,20}$/)]).transform(String);
+const segments = z.array(z.object({
+  type: z.string(), data: z.record(z.string(), z.unknown()),
+})).max(256);
+const event = z.object({
+  post_type: z.literal('message'),
+  message_type: z.enum(['group', 'private']),
+  sub_type: z.string().optional(),
+  time: z.int().nonnegative(), self_id: id, message_id: id, user_id: id, group_id: id.optional(),
+  message: z.union([segments, z.string()]),
+});
+
+function allowed(config: Settings, kind: string, peer: string) {
+  if (kind === 'group') return config.groups.includes(peer);
+  return kind === 'private' && config.friends.includes(peer);
+}
+
+export function decode(config: Settings, frame: unknown): Message | undefined {
+  const parsed = event.safeParse(frame);
+  if (!parsed.success) return;
+  const m = parsed.data;
+  const direct = m.message_type === 'private';
+  const peer = direct ? m.user_id : m.group_id;
+  if (m.self_id !== config.selfId || !peer || !allowed(config, m.message_type, peer)) return;
+  if (direct && m.sub_type !== 'friend') return;
+  if (m.sub_type === 'anonymous' || m.sub_type === 'notice') return;
+
+  // Structured segments prevent plain text from impersonating @, replies or files.
+  const result: Message = {
+    id: m.message_id, groupId: ['ob11', m.self_id, m.message_type, peer].join(':'),
+    userId: m.user_id, isSelf: m.self_id === m.user_id, timestamp: m.time * 1000,
+    explicit: direct, mentionedBot: false, text: '', attachments: [],
+  };
+  if (typeof m.message === 'string') {
+    if (m.message.includes('[CQ:')) return;
+    result.text = m.message;
+  } else {
+    for (const [index, { type, data }] of m.message.entries()) {
+      if (type === 'text' && typeof data.text === 'string') result.text += data.text;
+      if (type === 'at' && String(data.qq) === config.selfId) result.mentionedBot = true;
+      if (type === 'reply') {
+        const ref = id.safeParse(data.id);
+        if (ref.success) result.replyToId = ref.data;
+      }
+      if (['image', 'record', 'video', 'file'].includes(type)) {
+        result.attachments.push({ id: m.message_id + '.' + index, kind: type });
+      }
+    }
+  }
+  if (!result.text.trim() && !result.attachments.length) {
+    if (!result.mentionedBot) return;
+    result.text = '@';
+  }
+  return result;
+}
+
+export function encode(config: Settings, reply: Reply) {
+  const [prefix, self, kind, peer, ...extra] = reply.groupId.split(':');
+  if (prefix !== 'ob11' || self !== config.selfId || !kind || !peer || extra.length ||
+      !allowed(config, kind, peer)) throw new Error('Unexpected OneBot destination');
+  const text = reply.segments.filter(s => s.type === 'text').map(s => s.text).join('\n');
+  const images=reply.segments.filter(s=>s.type==='image');
+  if (images.length>1 || (!text.trim() && !images.length) || reply.segments.some(s=>s.type==='asset')) {
+    throw new Error('Expected text or one image');
+  }
+  const group = kind === 'group';
+  return {
+    action: group ? 'send_group_msg' : 'send_private_msg',
+    params: {
+      [group ? 'group_id' : 'user_id']: Number(peer),
+      message: [
+        { type: 'reply', data: { id: reply.replyToId } },
+        ...(text.trim() ? [{ type: 'text', data: { text } }] : []),
+        ...images.map(({data})=>({type:'image',data:{file:'base64://'+data.toString('base64')}})),
+      ],
+    },
+  };
+}

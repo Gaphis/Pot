@@ -1,0 +1,305 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn, execFileSync } from 'node:child_process';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, cpSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
+
+const root = fileURLToPath(new URL('../../', import.meta.url));
+const { WebSocket, WebSocketServer } = createRequire(root + 'bin/package.json')('ws');
+const fakeEnv = {
+  ...process.env, DEEPSEEK_API_KEY: '', OPENAI_API_KEY: '', NODE_USE_ENV_PROXY: '1', NO_PROXY: '', no_proxy: '',
+  HTTP_PROXY: 'http://127.0.0.1:1', HTTPS_PROXY: 'http://127.0.0.1:1', ALL_PROXY: 'http://127.0.0.1:1',
+  http_proxy: 'http://127.0.0.1:1', https_proxy: 'http://127.0.0.1:1', all_proxy: 'http://127.0.0.1:1',
+};
+const prefs = { mode: 'forward', url: 'ws://127.0.0.1:6700/', groups: ['22'], friends: [], token: 'demo-access' };
+
+async function instance(t, extra = [], fixture = false, terminal = false) {
+  const cwd = mkdtempSync(root + 'tmp/admin-test-');
+  for (const path of ['start.sh','bin/admin', 'bin/network', 'bin/plugin', 'bin/bridge/protocol.js', 'bin/bridge/image-file.js',
+    'bin/package.json', 'bin/harness', 'config/harness.defaults.json']) {
+    cpSync(root + path, cwd + '/' + path, { recursive: true });
+  }
+  symlinkSync(root + 'bin/node_modules', cwd + '/bin/node_modules', 'junction');
+  writeFileSync(cwd + '/config/qq-network.json', '{"proxy":"direct"}');
+  const command=terminal==='sh'?['sh',cwd+'/start.sh']:terminal?[cwd+'/start.sh']:[process.execPath,'bin/admin/server.js'];
+  const proc = spawn(command[0], [...command.slice(1), '--port', '0', ...extra], {
+    cwd, env: terminal ? {...fakeEnv,POT_PI_BRIDGE:root+'bin/bridge/bridge.js',PI_OFFLINE:'1',
+      PI_CODING_AGENT_DIR:cwd+'/pi-agent',DEEPSEEK_API_KEY:fixture==='key'?'offline-fixture':''}
+      : fixture ? { ...fakeEnv, POT_PI_BRIDGE: root + 'bin/bridge/bridge.js',
+      NODE_OPTIONS: '--import=' + new URL('./offline-http.mjs', import.meta.url).href,
+      NODE_USE_ENV_PROXY: '0' } : fakeEnv, timeout: 15000,
+  });
+  const closed = once(proc, 'exit');
+  t.after(async () => {
+    proc.kill();
+    await closed;
+    rmSync(cwd, { recursive: true, force: true });
+  });
+  const url = await Promise.race([once(proc.stdout, 'data').then(([chunk]) => chunk.toString().trim().split(' ')[1]),
+    closed.then(() => { throw new Error('Admin did not start'); })]);
+  const origin = new URL(url).origin;
+  const raw = (name, data, override = {}) => fetch(origin + '/api/' + name, {
+    method: data ? 'POST' : 'GET',
+    headers: { 'X-Pot': 'admin', Origin: origin, 'Content-Type': 'application/json', ...override },
+    body: data ? JSON.stringify(data) : undefined,
+  });
+  async function api(name = 'state', data) {
+    const response = await raw(name, data);
+    const body = await response.text();
+    assert.equal(response.status, 200, body);
+    assert.doesNotMatch(body, /demo-access/);
+    return JSON.parse(body);
+  }
+  async function until(check) {
+    for (let n = 0; n < 120; n++) {
+      const state = await api();
+      if (check(state)) return state;
+      await delay(15);
+    }
+    assert.fail('Timed out waiting for state');
+  }
+  return { cwd, url, raw, api, until, proc };
+}
+
+async function newInstance(api,previous) {
+  for(let n=0;n<175;n++){
+    await delay(40);
+    const state=await api('health').catch(()=>undefined);
+    if(state?.instanceId && state.instanceId!==previous)return state;
+  }
+  assert.fail('Restart did not bind the original port');
+}
+
+test('restart requires same-origin admin POST, reloads code and preserves terminal and port',
+  {skip:!process.execve || process.platform==='win32'},async t=>{
+  const {cwd,raw,api,proc}=await instance(t,[],false,'sh');
+  const before=await api('health');
+  assert.equal(before.modelReady,false);
+  assert.equal((await raw('restart')).status,403);
+  assert.equal((await raw('restart',{}, {'X-Pot':''})).status,403);
+  assert.equal((await raw('restart',{}, {Origin:'https://example.org'})).status,403);
+  assert.equal((await raw('restart',{}, {'Content-Type':'text/plain'})).status,403);
+  assert.equal((await raw('restart',{args:['--port','12']})).status,400);
+  assert.equal((await api('health')).instanceId,before.instanceId);
+  const file=cwd+'/bin/admin/server.js';
+  writeFileSync(file,readFileSync(file,'utf8')+"\nimport {writeFileSync as mark} from 'node:fs'; mark('reloaded',String(process.pid));\n");
+  const res=await raw('restart',{});
+  assert.equal(res.status,202);
+  assert.deepEqual(await res.json(),{restarting:true,instanceId:before.instanceId});
+  const after=await newInstance(api,before.instanceId);
+  assert.equal(readFileSync(cwd+'/reloaded','utf8'),String(proc.pid));
+  assert.equal(after.modelReady,false);
+  assert.equal(proc.exitCode,null);
+  assert.equal((await api()).proxy,'direct');
+});
+
+test('restart client runs outside the launch terminal and retains the running Pi environment',
+  {skip:!process.execve || process.platform==='win32'},async t=>{
+  const {cwd,api,url,proc}=await instance(t,[],'key',true);
+  const before=await api('health');
+  assert.equal(before.modelReady,true);
+  const message=execFileSync(cwd+'/start.sh',['restart','--port',new URL(url).port],
+    {cwd:root,env:fakeEnv,encoding:'utf8',timeout:8000});
+  assert.match(message,/已重启/);
+  const after=await api('health');
+  assert.notEqual(after.instanceId,before.instanceId);
+  assert.equal(after.modelReady,true);
+  assert.equal((await api()).allowSend,true);
+  assert.equal(proc.exitCode,null);
+});
+
+test('Pi owns model selection and OAuth, and a restart picks up login, model selection and logout',
+  {skip:!process.execve || process.platform==='win32'},async t=>{
+  const {cwd,raw,api}=await instance(t,[],false,true);
+  const profile=cwd+'/pi-agent/';
+  assert.equal((await api('health')).modelReady,false);
+  const restart=async()=>{
+    const accepted=await raw('restart',{});
+    assert.equal(accepted.status,202);
+    return newInstance(api,(await accepted.json()).instanceId);
+  };
+  writeFileSync(profile+'settings.json',JSON.stringify({
+    defaultProvider:'openai-codex',defaultModel:'gpt-6.1-terra',defaultThinkingLevel:'low',
+  }));
+  const credentials={'openai-codex':{type:'oauth',access:'offline-token',refresh:'offline-refresh',expires:Date.now()+3600000}};
+  writeFileSync(profile+'auth.json',JSON.stringify(credentials));
+  const active=await restart();
+  assert.equal(active.profile,'pi');
+  assert.equal(active.provider,'openai-codex');
+  assert.equal(active.model,'gpt-6.1-terra');
+  assert.equal(active.modelReady,true);
+  const state=await api();
+  assert.equal(state.allowSend,true);
+  assert.ok(state.images);
+  assert.equal(state.webSearch,undefined);
+  assert.doesNotMatch(JSON.stringify([active,state]),/offline-token|offline-refresh/);
+  assert.equal((await raw('pi-auth',{apiKey:'do-not-accept'})).status,400);
+  assert.deepEqual(JSON.parse(readFileSync(profile+'auth.json','utf8')),credentials);
+  writeFileSync(profile+'auth.json','{}');
+  const loggedOut=await restart();
+  assert.equal(loggedOut.modelReady,false);
+  assert.equal(loggedOut.provider,'openai-codex');
+  assert.equal((await api()).allowSend,false);
+});
+
+function login(ws, out, online = true) {
+  ws.on('message', data => {
+    const f = JSON.parse(data);
+    out.push(f);
+    const result = f.action === 'get_login_info' ? { user_id: 88, nickname: '测试号' } : { online };
+    ws.send(JSON.stringify({ echo: f.echo, status: 'ok', retcode: 0, data: result }));
+  });
+}
+function event(id, patch = {}) {
+  return JSON.stringify({ post_type: 'message', message_type: 'group', time: 123456, self_id: 88, user_id: 11,
+    group_id: 22, message_id: id, message: [{ type: 'at', data: { qq: '88' } }, { type: 'text', data: { text: '测试' } }], ...patch });
+}
+
+test('local console enforces origin, validates allowlists and exposes only live sessions', async t => {
+  const { cwd, url, api, raw } = await instance(t);
+  assert.match(await (await fetch(url)).text(), /OneBot 控制台/);
+  assert.equal((await raw('state', null, { 'X-Pot': '' })).status, 403);
+  assert.equal((await raw('save', prefs, { Origin: 'http://example.org' })).status, 403);
+  assert.equal((await raw('save', { ...prefs, url: 'wss://remote.invalid/' })).status, 400);
+  assert.equal((await raw('save', { ...prefs, groups: ['-1'] })).status, 400);
+  await api('save', prefs);
+  assert.doesNotMatch(readFileSync(cwd + '/config/admin.local.json','utf8'), /token|demo-access/);
+  const s = await api();
+  assert.equal(s.usage.session.calls, 0);
+  assert.deepEqual(s.drawings.endpoints, []);
+  assert.deepEqual(s.drawings.memory,{releasing:false});
+  assert.equal((await raw('comfy-release',{mode:'interrupt'})).status,400);
+  assert.equal((await raw('comfy-release',{mode:'all',url:'http://example.org'})).status,400);
+  assert.equal(s.drawings.codex,false);
+  assert.equal(s.usage.session.totalTokens, 0);
+  assert.equal(s.usage.session.hitRate, null);
+  assert.equal(s.modelReady, false);
+  assert.deepEqual(s.aggregation, {windowMs:3000,maxBatch:25,maxWaitMs:15000});
+  assert.deepEqual(Object.keys(s.entries), ['live','log']);
+  assert.equal((await raw('simulate', { kind: 'mention', text: 'Pot' })).status, 400);
+  assert.equal((await raw('clear', { channel:'test' })).status, 400);
+  assert.doesNotMatch(await (await fetch(url)).text(), /Mock|本地模拟|composer|预览/);
+  assert.equal((await raw('send-mode', { enabled: true })).status, 400);
+});
+
+test('forward OneBot probes identity and online status, filters and receives without a key or billable calls', async t => {
+  const { api, raw, until } = await instance(t, ['--onebot-send','--enable-deepseek']);
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const calls = [];
+  const connect = once(server, 'connection');
+  server.on('connection', ws => login(ws, calls));
+  await api('connect', { ...prefs, url: 'ws://127.0.0.1:' + server.address().port + '/' });
+  const [ws, req] = await connect;
+  assert.equal(req.headers.authorization, 'Bearer demo-access');
+  const state = await until(s => s.phase === 'online');
+  assert.equal(state.identity.id, '88');
+  ws.send(event(1, { group_id: 33 }));
+  ws.send(event(2, { user_id: 88 }));
+  ws.send(event(3));
+  ws.send(event(3));
+  const idle = await until(s => s.counts.received === 1);
+  assert.deepEqual(idle.counts, { received: 1, replies: 0, sent: 0 });
+  assert.equal(idle.usage.session.calls, 0);
+  assert.equal(idle.allowSend, false);
+  assert.equal((await raw('send-mode', { enabled: true })).status, 400);
+  assert.deepEqual(calls.map(c => c.action).sort(), ['get_login_info', 'get_status']);
+  ws.send(JSON.stringify({ post_type: 'meta_event', meta_event_type: 'heartbeat', status: { online: false } }));
+  assert.match((await until(s => s.phase === 'error')).detail, /已离线/);
+});
+
+test('admin usage includes interest and main through the SDK with simulated DeepSeek cache hits', async t => {
+  const { api, cwd, until } = await instance(t, ['--onebot-send','--profile', 'deepseek', '--enable-deepseek'], true);
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const connect = once(server, 'connection');
+  server.on('connection', ws => login(ws, []));
+  await api('connect', { ...prefs, url: 'ws://127.0.0.1:' + server.address().port + '/' });
+  const [ws] = await connect;
+  await until(s => s.phase === 'online');
+  ws.send(event(20,{message:[{type:'text', data:{text:'receive-only'}}]}));
+  const passive = await until(s => s.counts.received === 1);
+  assert.equal(passive.usage.session.calls, 0);
+  assert.equal(passive.modelReady, true);
+  await api('send-mode', { enabled: true });
+  ws.send(event(20));
+  ws.send(event(21));
+  const { usage, counts, entries } = await until(s => s.counts.sent === 1);
+  assert.deepEqual(counts,{ received:2,replies:1,sent:1 });
+  assert.equal(entries.live.at(-1).text,'PI 测试');
+  assert.equal(usage.session.calls, 2);
+  assert.equal(usage.session.uncached, 4);
+  assert.equal(usage.session.cacheRead, 12);
+  assert.equal(usage.session.hitRate, 0.75);
+  assert.equal(usage.session.output, 2);
+  assert.equal(usage.session.totalTokens, 18);
+  assert.deepEqual(usage.today.rows.map(r => r.role), ['interest', 'main']);
+  assert.equal(usage.recent[0].model, 'deepseek-flash');
+  assert.equal(usage.recent[0].role, 'main');
+  const log = readFileSync(cwd + '/config/token-usage.local.json', 'utf8');
+  assert.doesNotMatch(log, /测试|demo-access|offline-fixture|groupId|userId|recent|content/);
+  assert.equal((await api('clear', { channel:'log' })).usage.all.totalTokens, 18);
+  ws.send(event(22,{message:[{type:'text',data:{text:'stop batch'}}]}));
+  await until(s => s.counts.received === 3);
+  await api('send-mode', { enabled:false });
+  assert.equal((await api('send-mode', { enabled:true })).usage.session.calls, 2);
+  ws.close();
+});
+
+test('reverse Universal requires a token, confirms identity, disarms on disconnect', async t => {
+  const { api, raw, until } = await instance(t, ['--onebot-send','--enable-deepseek'], true);
+  const body = { ...prefs, mode: 'reverse' };
+  assert.equal((await raw('connect', { ...body, token: '' })).status, 400);
+  const { reverse } = await api('connect', body);
+  const connect = token => new WebSocket(reverse, { headers: {
+    'X-Client-Role': 'Universal', 'X-Self-ID': '88', Authorization: 'Bearer ' + token,
+  } });
+  const denied = connect('wrong');
+  const [error] = await once(denied, 'error');
+  assert.match(error.message, /403/);
+  const ws = connect(prefs.token);
+  const calls = [];
+  login(ws, calls);
+  await until(s => s.phase === 'online');
+  await api('send-mode', { enabled: true });
+  ws.send(event(4));
+  await until(s => s.counts.sent === 1);
+  assert.equal(calls.at(-1).action, 'send_group_msg');
+  assert.equal(calls.at(-1).params.group_id, 22);
+  assert.equal((await api('disconnect', {})).sending, false);
+  await api('connect', body);
+  login(connect(prefs.token), [], false);
+  assert.match((await until(s => s.phase === 'error')).detail, /未上线/);
+});
+
+test('QQ network policy overrides inherited proxies without changing the host environment', async t => {
+  const { cwd, api, raw } = await instance(t);
+  const probeEnv = () => JSON.parse(execFileSync(process.execPath, ['bin/network/launch.js', process.execPath, '-e',
+    'console.log(JSON.stringify([process.env.HTTP_PROXY,process.env.https_proxy,process.env.ALL_PROXY,process.env.no_proxy,process.env.NODE_USE_ENV_PROXY,process.env.OPENAI_API_KEY]))'],
+    { cwd, env: fakeEnv, encoding: 'utf8' }));
+  assert.deepEqual(probeEnv(), [null, null, null, '*', '0', null]);
+  assert.equal((await api()).proxy, 'direct');
+  assert.equal((await raw('network', { proxy: 'ftp://unsupported' })).status, 400);
+  const proxyServer = createServer();
+  proxyServer.listen(0, '127.0.0.1');
+  await once(proxyServer, 'listening');
+  t.after(() => proxyServer.close());
+  let destination = '';
+  proxyServer.on('connect', (req, socket) => {
+    destination = req.url;
+    socket.end('HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n');
+  });
+  const proxy = 'http://127.0.0.1:' + proxyServer.address().port;
+  await api('network', { proxy });
+  assert.deepEqual(probeEnv(), [proxy, proxy, proxy, 'localhost,127.0.0.1,::1', '1', null]);
+  assert.equal((await raw('probe', {})).status, 400);
+  assert.equal(destination, 'api.bot.qq.com:443');
+  assert.equal((await api('network', { proxy: 'direct' })).proxy, 'direct');
+  assert.equal(fakeEnv.HTTP_PROXY, 'http://127.0.0.1:1');
+});

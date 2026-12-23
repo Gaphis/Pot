@@ -1,0 +1,102 @@
+import type { Message, Segment } from './contracts.js';
+import type { ModelRouter } from './models.js';
+
+export type CommandName = 'model' | 'status' | 'help' | 'draw';
+export interface Command { name:CommandName; argument:string }
+export interface DrawingRequest {
+  groupId:string;
+  userId:string;
+  messageId:string;
+  prompt:string;
+  model?:string;
+  size?:{width:number;height:number};
+  referenceImage?:Buffer;
+  referenceMode?:'char'|'style';
+}
+export interface DrawAccess {
+  reference?:string;
+  referenceKind?:'current'|'quote'|'missing'|'multiple';
+  loadReference?:(signal:AbortSignal)=>Promise<Buffer|undefined>;
+  register(token:string):boolean;
+  registered():boolean;
+}
+
+// Only call on regular messages. A copied/quoted credential is never a
+// registration, and must not become profile evidence or model input.
+export function redactDrawAuth(message:Message) {
+  const redact=(s:string)=>s.replace(/\/draw\s+auth\b[^\r\n]*/gi,'/draw auth 〔已隐藏〕');
+  message.text=redact(message.text);
+  for (const row of message.embedded ?? []) row.text=redact(row.text);
+}
+
+// Only the outer event text is eligible. Never flatten quoted messages,
+// captions, forwarded chats or model output into a command.
+export function parseCommand(message:Pick<Message,'text'|'mentionedBot'>):Command|undefined {
+  let text=message.text.trim();
+  if (message.mentionedBot) {
+    text=text.replace(/^<@!?[a-zA-Z0-9_-]+>\s*/,'')
+      .replace(/\s*<@!?[a-zA-Z0-9_-]+>$/,'')
+      .replace(/^[@＠]\s*(?=\/)/,'').trim();
+  }
+  const slash=/^\/(model|status|help|draw)(?:\s+([\s\S]*))?$/i.exec(text);
+  if (slash) return {name:slash[1]!.toLowerCase() as CommandName, argument:slash[2]?.trim() ?? ''};
+}
+
+interface CommandContext {
+  models:ModelRouter;
+  onlineSince:number;
+  drawingConfigured:boolean;
+  endpoints:string[];
+  drawAccess?:DrawAccess;
+}
+
+const reply=(text:string):Segment[]=>[{type:'text',text}];
+
+export async function executeCommand(command:Command, message:Message, ctx:CommandContext,
+    signal:AbortSignal):Promise<Segment[]|DrawingRequest> {
+  signal.throwIfAborted();
+  const {name,argument}=command;
+  if (name!=='draw' && argument) {
+    return reply(name==='model'?'用 /model 查看当前模型。聊天指令不能切换模型。':'用法 /'+name);
+  }
+  switch(name) {
+    case 'model': {
+      const {current,names}=await ctx.models.availableModels(signal);
+      return reply(['模型列表：',...names.map(id=>id===current?id+' √':id)].join('\n'));
+    }
+    case 'status': {
+      const elapsed=Math.max(0,Math.floor((Date.now()-ctx.onlineSince)/1000));
+      const duration=[Math.floor(elapsed/3600),Math.floor(elapsed/60)%60,elapsed%60]
+        .map(n=>String(n).padStart(2,'0')).join(':');
+      return reply('在线时长 '+duration+'\n状态 '+(ctx.models.ready?'可用':'不可用'));
+    }
+    case 'help':
+      return reply('/model 查看模型列表\n/status 查看在线时长和可用状态\n/draw 提示词（引用一张图可改图）\n/draw #模型 宽x高 提示词（需注册）'+
+        (ctx.endpoints.includes('anima')?'\n引用图片时，#anima 尺寸后加 refc 只参考角色，refs 只参考画风，省略则两者都参考。':'')+
+        '\n/draw auth Token 注册绘图权限'+(ctx.endpoints.length?'\n指定模型 '+ctx.endpoints.join('、'):'')+(ctx.drawingConfigured?'':'\n绘图服务未配置'));
+    case 'draw': {
+      // Registration failures are terminal. Never forward the token to the
+      // drawing provider or fall back to ordinary chat.
+      if (/^auth(?:\s|$)/i.test(argument)) {
+        const token=/^auth[ \t]+([^\s\p{C}]{1,256})$/iu.exec(argument)?.[1];
+        if (!token || message.clipped || !ctx.drawAccess) return [];
+        try {
+          return ctx.drawAccess.register(token) ? reply('注册成功') : [];
+        } catch {
+          return [];
+        }
+      }
+      let prompt=argument;
+      let model:string|undefined;
+      if (argument.startsWith('#')) {
+        const match=/^#([^#\s\p{C}]{1,128})\s+([\s\S]+)$/u.exec(argument);
+        if (!match) return reply('用法 /draw #模型 宽x高 提示词');
+        if (!ctx.drawAccess?.registered()) return reply('指定绘图模型需要先注册。');
+        model=match[1]!.toLowerCase();
+        prompt=match[2]!.trim();
+      }
+      if (!prompt) return reply('用法 /draw 提示词 或 /draw #模型 宽x高 提示词');
+      return {groupId:message.groupId,userId:message.userId,messageId:message.id,prompt,...(model && {model})};
+    }
+  }
+}

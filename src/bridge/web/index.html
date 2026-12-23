@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Pi 登录与模型</title>
+  <link rel="stylesheet" href="/auth.css">
+  <script defer src="/auth.js"></script>
+</head>
+<body>
+  <nav aria-label="Pi 设置"><button id="accountsTab" aria-pressed="true">登录与默认模型</button>
+    <button id="agentsTab" aria-pressed="false">按 Agent 分配</button></nav>
+  <aside>
+    <label for="filter">提供商 <span id="count"></span></label>
+    <input id="filter" type="search" placeholder="搜索名称或提供商 ID" autocomplete="off">
+    <div id="filters" role="group" aria-label="按登录方式筛选">
+      <button data-filter="all" aria-pressed="true">全部</button><button data-filter="oauth">OAuth</button>
+      <button data-filter="apiKey">API Key</button><button data-filter="configured">已配置</button>
+    </div>
+    <div id="providers" aria-label="提供商列表"></div>
+  </aside>
+  <main>
+    <div id="current"><span id="activeModel"></span><button id="sync">刷新登录状态</button></div>
+    <section id="detail" hidden>
+      <header><h1 id="name"></h1><span id="badge"></span></header>
+      <code id="provider"></code>
+      <div id="actions">
+        <button class="primary" id="oauth">使用账号登录</button>
+        <button id="apiKey">设置 API Key</button>
+        <button id="logout">退出登录</button>
+      </div>
+      <p id="info"></p>
+      <section id="login" hidden>
+        <div id="notice"></div>
+        <div id="challenge"></div>
+        <p id="progress" role="status"></p>
+        <button id="cancel">取消登录</button>
+      </section>
+      <section id="choose">
+        <div class="title"><label for="model">Pi 默认模型</label><button id="refresh">刷新目录</button></div>
+        <select id="model"></select>
+        <label class="levelLabel" for="modelLevel">推理级别 · Thinking level</label>
+        <select id="modelLevel" disabled></select>
+        <p id="ability"></p>
+        <div class="buttons">
+          <button class="primary" id="apply">保存并应用</button>
+          <button id="reload">重新加载 Pi 配置</button>
+        </div>
+      </section>
+    </section>
+    <p id="message" role="status"></p>
+    <footer>登录和模型选择由本机 Pi 管理，与此配置目录中的其他 Pi 会话共享。授权后请核对模型，应用配置将重启 Pot。</footer>
+  </main>
+  <section id="agents" hidden>
+    <div class="agentIntro"><b id="defaultLabel"></b><p>可单独调整推理级别，同时跟随模型。只列出模型支持的档位，off 表示关闭推理。</p></div>
+    <div class="agentColumns"><span>Agent</span><span>提供商</span><span>模型</span><span>Thinking level</span></div>
+    <div id="agentRows"></div>
+    <div class="agentActions">
+      <span id="agentNote" role="status"></span>
+      <button id="agentReset">恢复全部跟随</button>
+      <button class="primary" id="agentApply">保存并应用</button>
+    </div>
+  </section>
+</body>
+</html>
