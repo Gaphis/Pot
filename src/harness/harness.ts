@@ -7,6 +7,7 @@ import {
 } from './contracts.js';
 import { imageSources, planImages, isImage, type Detail, type ImagePlan } from './image-query.js';
 import { GateHistory } from './gate-history.js';
+import { GroupRepeater, type Original, type Pending } from './repeat.js';
 import type { WebEvidence } from './web.js';
 import type { ModelRouter } from './models.js';
 import { Scheduler, type Outcome, type Task } from './scheduler.js';
@@ -19,6 +20,7 @@ interface Ports {
   models: ModelRouter;
   onlineSince?:()=>number;
   output: OutputAdapter;
+  repeatImage?: Original;
   messages?: MessageStore;
   mainHistories?: Map<string, GateHistory>;
   gateHistories?: Map<string, GateHistory>;
@@ -39,7 +41,6 @@ interface Ports {
 }
 
 type Prepare = (message: Message, signal: AbortSignal) => Promise<void>;
-interface Pending { message: Message }
 
 interface Window {
   triggers: Pending[];
@@ -62,9 +63,11 @@ export class Harness {
   private readonly drawingAccess = new WeakMap<Message,DrawAccess>();
   private readonly windows = new Map<string, Window>();
   private readonly commandIds = new Set<string>();
+  readonly repeater: GroupRepeater;
 
   constructor(config: Config, ports: Ports) {
     this.config = config;
+    this.repeater = new GroupRepeater(ports.repeatImage, config.participation?.quiet);
     this.drawings = ports.drawings ?? new DrawingQueues(config.drawing,ports.draw);
     this.ports = ports;
     this.mainHistories = ports.mainHistories ?? new Map();
@@ -83,6 +86,7 @@ export class Harness {
     if (command) {
       if (message.isSelf) return {status:'self'};
       if (this.messages.get(groupId,message.id)) return {status:'duplicate'};
+      this.repeater.interrupt(groupId);
       this.commandIds.add(key);
       if (this.commandIds.size>2048) this.commandIds.delete(this.commandIds.values().next().value!);
       if (this.ports.gateOnly?.(groupId)!==undefined) return {status:'observed'};
@@ -97,6 +101,9 @@ export class Harness {
       if (!history) this.gateHistories.set(groupId, history = new GateHistory());
       history.append(message);
     }
+    const observing = this.ports.gateOnly?.(groupId) !== undefined;
+    if (observing) this.repeater.interrupt(groupId);
+    const previous = observing ? undefined : this.repeater.observe(message);
     if (message.isSelf) return { status: 'self' };
     this.order.set(message,++arrival);
     if(drawAccess)this.drawingAccess.set(message,drawAccess);
@@ -115,8 +122,8 @@ export class Harness {
       window = { triggers: [], idleTimer, deadline };
       this.windows.set(groupId, window);
     }
-    window.triggers.push({ message });
-    if (window.triggers.length >= this.config.maxBatch) {
+    window.triggers.push({ message, previous });
+    if ((previous && previous.userId !== userId) || window.triggers.length >= this.config.maxBatch) {
       return { status: 'queued', taskId: this.flushGroup(groupId) };
     }
     return { status: 'buffered' };
@@ -241,6 +248,7 @@ export class Harness {
   }
 
   cancelGroups(matches: (groupId: string) => boolean) {
+    this.repeater.clear(matches);
     for (const groupId of this.windows.keys()) if (matches(groupId)) this.takeWindow(groupId);
     this.drawings.cancelGroups(matches);
     this.scheduler.cancelAll(matches);
@@ -283,10 +291,33 @@ export class Harness {
   }
 
   private enqueue(kind: 'direct' | 'batch', batch: Pending[]) {
-    const triggers = batch.map(item => item.message);
-    const last = triggers.at(-1)!;
-    const ids = triggers.map(m => m.id);
-    return this.scheduler.enqueue(kind, last.groupId, ids, async signal => {
+    const groupId = batch[0]!.message.groupId;
+    return this.scheduler.enqueue(kind, groupId, batch.map(item => item.message.id), async signal => {
+      const covered = new Set<Message>();
+      let repeated = false;
+      for (const item of batch) {
+        if (!item.previous || this.ports.gateOnly?.(groupId) !== undefined) continue;
+        const reply = await this.repeater.match(item, signal);
+        if (!reply) continue;
+        signal.throwIfAborted();
+        covered.add(item.previous);
+        covered.add(item.message);
+        if (reply !== 'continued' && this.ports.gateOnly?.(groupId) === undefined) {
+          await this.ports.output.send(reply, signal);
+          repeated = true;
+        }
+      }
+      // If one speaker repeated the text before another joined, the earlier
+      // copies belong to the same run. Never infer image equality from a caption.
+      for (let i = batch.length - 1; i > 0; i--) {
+        const { message, previous } = batch[i]!;
+        if (previous && !message.attachments.length && covered.has(message)) covered.add(previous);
+      }
+      for (const message of covered) this.drawingAccess.delete(message);
+      const triggers = batch.map(item => item.message).filter(m => !covered.has(m));
+      if (!triggers.length) return repeated ? 'replied' : 'skipped';
+      const last = triggers.at(-1)!;
+      const ids = triggers.map(m => m.id);
       for (const message of triggers) {
         const parent = this.imageParent(message);
         if (parent) await this.prepareOnce(parent,signal);

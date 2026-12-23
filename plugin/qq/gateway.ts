@@ -36,6 +36,7 @@ export type QQSender = {
 export type Hooks = {
   online: (name: string) => void;
   receive: (peer: Peer, message: Message, images?: QQImage[], sender?: QQSender) => void;
+  interruptRepeat?: (groupId: string) => void;
   allowReply: (groupId: string) => boolean;
   membership: (group: string, joined: boolean) => void;
   scopeChanged: (group: string, scope: ReceiveScope) => void;
@@ -152,6 +153,12 @@ export function translate(appId: string, type: string, payload: unknown) {
   const first = element.safeParse(m.msg_elements?.[0]).data;
   const refs = references(m.message_scene?.ext ?? [],m.message_type===103 ? first?.msg_idx : undefined);
   if (m.message_type===103 && !refs?.parent) message.unresolvedQuote = true;
+  // A mention, voice transcript or native face label cannot be sent back as plain text.
+  const sticker = images.length === 1 && text === '〔表情包〕' && /^<faceType\s*=[^<>]+>$/i.test(m.content.trim());
+  if (refs?.parent || m.mentions?.length || m.message_type || m.msg_elements?.length ||
+      (m.attachments?.length ?? 0) !== images.length || (!sticker && text !== m.content.trim())) {
+    message.noRepeat = true;
+  }
   const others = (m.mentions ?? []).filter(p=>!p.is_you);
   const targets = [...new Set(others.flatMap(p=>p.member_openid && !p.bot && p.scope!=='all' ? [p.member_openid] : []))];
   const replyIndex=m.message_scene?.ext?.map(x=>/^(?:msg_idx=|msgIdx:)([a-zA-Z0-9+/=_-]{1,512})$/.exec(x)?.[1]).find(Boolean);
@@ -296,6 +303,11 @@ export class QQGateway implements OutputAdapter {
           }
           const event = translate(this.account.appId, f.t, f.d);
           if (event) this.hooks.receive(event.peer, event.message, event.images, event.sender);
+          else if ((f.t === 'GROUP_MESSAGE_CREATE' || f.t === 'GROUP_AT_MESSAGE_CREATE') && !f.d?.author?.bot) {
+            // Even a voice-only message, which is not transcribed, ends a run.
+            const group = openid.safeParse(f.d?.group_openid);
+            if (group.success) this.hooks.interruptRepeat?.('qq:' + this.account.appId + ':group:' + group.data);
+          }
         }
       });
     } catch (err) {
@@ -349,11 +361,12 @@ export class QQGateway implements OutputAdapter {
       if(reply.reference)body.message_reference={message_id:reply.reference};
       if(image){
         const mime=imageType(image);
-        if(image.length>=5*1024*1024 || !['image/png','image/jpeg'].includes(mime??'')) {
+        if(image.length>=5*1024*1024 || !mime || (!reply.repeat && !['image/png','image/jpeg'].includes(mime))) {
           throw new BridgeError('QQ_IMAGE_SIZE','Expected a PNG or JPEG under 5 MiB.');
         }
         const file=await this.transport.api(base+'/files',token,{
-          file_type:1,srv_send_msg:false,file_name:mime==='image/png'?'drawing.png':'drawing.jpg',
+          file_type:1,srv_send_msg:false,file_name:(reply.repeat?'repeat.':'drawing.')+
+            (mime==='image/jpeg'?'jpg':mime.slice('image/'.length)),
           file_data:image.toString('base64'),
         },abort);
         if(typeof file.file_info!=='string'||!file.file_info)throw new BridgeError('QQ_UPLOAD','Missing image receipt.');

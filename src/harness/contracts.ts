@@ -20,6 +20,8 @@ export const messageSchema = z.strictObject({
   embedded:z.array(embedded).max(128).optional(), clipped:z.literal(true).optional(),
   senderName: z.string().min(1).max(96).optional(),
   unresolvedQuote:z.literal(true).optional(),
+  // Normalization removed part of the original QQ message.
+  noRepeat: z.literal(true).optional(),
   text: z.string().default(''), replyToId: messageId.optional(),
   // The inbound trigger behind a quoted, confirmed bot reply. Host routing only.
   quoteSourceId: messageId.optional(),
@@ -123,6 +125,7 @@ export type Segment = { type: 'text'; text: string } | { type: 'asset'; asset: A
 export interface Reply {
   groupId: string;
   replyToId: string;
+  repeat?: true;
   sequence?:1|2;
   reference?:string;
   sourceIds: string[];

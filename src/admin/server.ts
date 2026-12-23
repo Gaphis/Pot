@@ -84,8 +84,8 @@ delete process.env.OPENAI_API_KEY;
 const providers=values.pi?Object.fromEntries(Object.values(activeModels??{}).filter(m=>m.ready).map(m=>[m.provider,pi])):
   {deepseek:pi,openai:pi};
 const router = new ModelRouter(config,profile,providers,undefined,selection);
-const cache = imageRoot && pi && (activeModels?.vision?.images || activeModels?.detail?.images ||
-    activeModels?.draw?.imageGeneration || legacyDeepseek)
+// Static repeats compare originals even when the selected Pi models are text-only.
+const cache = imageRoot && pi
   ? new ImageCache(imageRoot, config.imageCache, router) : undefined;
 const manager = new Controller(config, resolve(values.settings ?? root + 'admin.local.json'), router,
   values['onebot-send'], JSON.parse(readFileSync(root + 'onebot.json', 'utf8')).url, values['qq-private-send'], cache, true, search,

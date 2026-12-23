@@ -50,8 +50,9 @@ test('official handshake waits for READY, checks heartbeat and sends only a pass
     },
     connectSocket: () => socket,
   };
-  const changes = [];
+  const changes = [], interruptions = [];
   const gateway = new QQGateway(login, { online: n => events.push(n),
+    interruptRepeat: group => interruptions.push(group),
     scopeChanged: (id,scope) => changes.push([id, scope]),
     membership: (id,joined) => changes.push([id, joined]), allowReply: id => id === 'qq:123:group:G1', receive: (p,m) => events.push(m), failed: x => failures.push(x) }, transport);
   t.after(() => gateway.close());
@@ -63,6 +64,8 @@ test('official handshake waits for READY, checks heartbeat and sends only a pass
   push({ op: 0, t: 'GROUP_AT_MESSAGE_CREATE', d: example });
   assert.equal(events.length, 0);
   push({ op: 0, t: 'READY', d: { user: { username: 'Pot' } } });
+  push({ op: 0, t: 'GROUP_MESSAGE_CREATE', d: { ...example, content:'', mentions:[], attachments:[{content_type:'voice'}] } });
+  assert.deepEqual(interruptions, ['qq:123:group:G1']);
   push({ op: 0, t: 'GROUP_AT_MESSAGE_CREATE', s: 7, d: example });
   push({ op:0, t:'GROUP_ADD_ROBOT', d:{group_openid:'G2',op_member_openid:'private'} });
   push({ op:0, t:'GROUP_DEL_ROBOT', d:{group_openid:'G2'} });
@@ -102,6 +105,15 @@ test('official handshake waits for READY, checks heartbeat and sends only a pass
   await gateway.send({...target,replyToId:'draw-2',sequence:2,segments:[{type:'image',data:image}]},signal);
   assert.equal(requests[10].body.msg_id,'draw-2');
   assert.ok(!('content' in requests[10].body));
+  for (const [extension, signature] of [['gif','GIF89a123456'],['webp','RIFF1234WEBP']]) {
+    const data = Buffer.from(signature);
+    const segments = [{type:'image', data}];
+    await assert.rejects(gateway.send({...target,segments},signal),{code:'QQ_IMAGE_SIZE'});
+    await gateway.send({...target,replyToId:'second',repeat:true,segments},signal);
+    assert.equal(requests.at(-2).body.file_name,'repeat.'+extension);
+    assert.equal(requests.at(-2).body.file_data,data.toString('base64'));
+    assert.deepEqual(requests.at(-1).body,{msg_type:7,msg_id:'second',msg_seq:1,media:{file_info:'scoped-media-token'}});
+  }
   await assert.rejects(gateway.send({...target,segments:[{type:'image',data:Buffer.alloc(5*1024*1024)}]},signal),{code:'QQ_IMAGE_SIZE'});
   await assert.rejects(gateway.send({ groupId:'qq:999:group:G1', replyToId:example.id }, new AbortController().signal), { code:'QQ_TARGET' });
   await new Promise(resolve => setTimeout(resolve, 1100));

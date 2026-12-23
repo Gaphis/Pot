@@ -324,6 +324,13 @@ export class Controller {
       gateHistories?: Harness['gateHistories'], mainHistories?:Harness['mainHistories']) {
     return new Harness(this.config, {
       messages: history, gateHistories, mainHistories,
+      repeatImage: this.official && this.images ? async (message, signal) => {
+        if (adapter !== this.gateway || !this.allowedReply(message.groupId)) return;
+        const bytes = await this.images!.original(message, message.attachments[0]!.id,
+          this.pendingImages.get(message), signal);
+        if (bytes) this.pendingImages.delete(message);
+        return bytes;
+      } : undefined,
       models: this.models,
       onlineSince:()=>this.onlineSince,
       drawings:this.drawings,
@@ -426,7 +433,8 @@ export class Controller {
         }
         this.counts.sent++;
         const text = reply.segments.map(seg => seg.type === 'text' ? seg.text : '〔附件〕').join(' ');
-        this.record('live', 'bot', text, this.managed ? '已发送 · '+gateLabel(reply.groupId) : '已发送');
+        const action = reply.repeat ? '自动复读' : '已发送';
+        this.record('live', 'bot', text, this.managed ? action+' · '+gateLabel(reply.groupId) : action);
         return receipt;
       } },
     });
@@ -693,6 +701,9 @@ export class Controller {
         this.record('log', 'system', '腾讯网关已就绪。只有白名单消息会进入模型。');
       },
       allowReply: groupId => this.gateway === gateway && this.allowedReply(groupId),
+      interruptRepeat: groupId => {
+        if (this.gateway === gateway) this.live?.repeater.interrupt(groupId);
+      },
       scopeChanged: (id, scope) => {
         if (this.gateway !== gateway || !this.qq.gateGroups.includes(id)) return;
         this.scopes.set(id, scope);
@@ -855,6 +866,7 @@ export class Controller {
       if (this.passiveIds.has(key) || host.messages.get(message.groupId,message.id)) return;
       const command=parseCommand(message);
       if (command) {
+        host.repeater.interrupt(message.groupId);
         // Remember received IDs across automatic reconnects without keeping the
         // command body, even when it was received in a read-only conversation.
         this.passiveIds.add(key);
@@ -876,11 +888,15 @@ export class Controller {
         ? this.members.observe(message.groupId,message.userId,message.timestamp ?? Date.now(),sender) : undefined;
       if (member?.name) message.senderName = member.name;
       if(this.managed && this.profiles.accept(message,sender)) {
+        host.repeater.interrupt(message.groupId);
         this.passiveIds.add(key);
         if(this.passiveIds.size>2048)this.passiveIds.delete(this.passiveIds.values().next().value!);
         this.counts.received++;this.version++;return;
       }
-      if (host.scheduler.pendingCount >= 32) return this.record('log', 'error', '任务队列已满，跳过本次对话。');
+      if (host.scheduler.pendingCount >= 32) {
+        host.repeater.interrupt(message.groupId);
+        return this.record('log', 'error', '任务队列已满，跳过本次对话。');
+      }
       const digest=active && this.official?this.quotes.route(message,sender?.refs):undefined;
       const views: ImageView[] = [];
       if (active) {
@@ -899,6 +915,7 @@ export class Controller {
         const stored=prepare && host.messages.get(message.groupId,message.id);
         if(stored && sources)this.pendingImages.set(stored,sources);
       } else {
+        host.repeater.interrupt(message.groupId);
         this.passiveIds.add(key);
         if (this.passiveIds.size > 2048) this.passiveIds.delete(this.passiveIds.values().next().value!);
       }
