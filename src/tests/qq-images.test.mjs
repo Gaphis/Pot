@@ -27,7 +27,7 @@ function workspace(t) {
   return dir;
 }
 function incoming(id, group = 'gate', attachments = [{url,content_type:'image/jpeg'}]) {
-  return {id,group_openid:group,timestamp:new Date(0).toISOString(),author:{member_openid:'u'},attachments};
+  return {id,group_openid:group,timestamp:new Date().toISOString(),author:{member_openid:'u'},attachments};
 }
 
 test('QQ routing separates private source URLs from messages, handles quoted images, ignores voice',()=>{
@@ -525,7 +525,8 @@ test('SnapRef resolves only the quoted QQ original, including a pending image an
   await panel.action('qq-connect',{appId:'123',appSecret:'local-test-only'});
   await panel.action('qq-access',{groups:['normal','other'],gateGroups:[],friends:[]});
   await panel.action('send-mode',{enabled:true});
-  await panel.action('draw-token-add',{token:'test-registration'});
+  const token='fixture-registration-only-0123456789';
+  await panel.action('draw-token-add',{token});
   function push(id,content,extra={},group='normal'){
     const {peer,message,images,sender}=translate('123','GROUP_MESSAGE_CREATE',{...incoming(id,group,[]),content,...extra});
     hooks.receive(peer,message,images,sender);
@@ -534,7 +535,7 @@ test('SnapRef resolves only the quoted QQ original, including a pending image an
     attachments:include?[{url,content_type:'image/png'}]:[]}]});
   const command='/draw #anima 1024x1024 reading';
   push('unauthorized',command,quoted('missing',true));
-  push('auth','/draw auth test-registration');
+  push('auth','/draw auth '+token);
   await panel.live.flush();
   assert.equal(downloads.length,0);
   assert.equal(jobs.length,0);

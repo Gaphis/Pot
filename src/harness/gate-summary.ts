@@ -24,12 +24,17 @@ export function boundedText(text: string, bytes: number) {
 
 function excerpt(json: string) {
   const message = JSON.parse(json) as Message;
-  // Only the outer speaker's words are eligible. Never flatten quoted records or
-  // repeat OCR, signed image links or forwarded names as statements by this user.
-  const image = message.isSelf && message.attachments?.find(a => a.description)?.description;
-  const text = [message.text, image].filter(Boolean).join(' ').replace(/\s+/g,' ').trim();
-  if (!text || /^〔(?:附件|图片|表情包|聊天记录|合并转发|引用消息)〕$/.test(text)) return '';
-  return (message.isSelf ? '机器人' : message.userId ?? '') + ' ' + boundedText(text, 240);
+  // Never present OCR or a forward as the speaker's own words. Keep visual
+  // evidence separate and omit URLs, quoted media and credential-like data.
+  const text = message.text.replace(/\s+/g,' ').trim();
+  const description = message.attachments?.find(a => !a.quoted && !a.path && a.description &&
+    (a.kind === 'image' || a.kind.startsWith('image/')))?.description;
+  const image = description && !/https?:|data:|rkey=|token=|\/draw\s+auth\b/i.test(description)
+    ? boundedText(description.replace(/\s+/g, ' ').trim(), 120) : '';
+  const words = /^〔(?:附件|图片|表情包|聊天记录|合并转发|引用消息)〕$/.test(text) ? '' : text;
+  if (!words && !image) return '';
+  const speaker = message.isSelf ? '机器人' : message.userId ?? '';
+  return [speaker, boundedText(words, image ? 100 : 240), image && '〔图像摘要〕' + image].filter(Boolean).join(' ');
 }
 
 // Pick representative excerpts across the entire retired range. Cap the amount sent

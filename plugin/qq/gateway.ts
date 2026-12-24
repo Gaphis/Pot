@@ -411,6 +411,8 @@ export class QQGateway implements OutputAdapter {
         body.msg_seq=reply.sequence??1;
       }
       if(content.trim())body.content=content.replaceAll('<','＜');
+      // QQ's media API requires content even for an image-only delivery.
+      else if (image) body.content = ' ';
       if(reply.reference)body.message_reference={message_id:reply.reference};
       if(image){
         const mime=imageType(image);

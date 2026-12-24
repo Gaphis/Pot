@@ -162,7 +162,8 @@ export class Scheduler {
       controller.signal.throwIfAborted();
       if (entry.failed) throw entry.failed.error;
       const outcome = await run(controller.signal);
-      controller.signal.throwIfAborted();
+      // Cancellation cannot undo a delivery the adapter already confirmed.
+      if (outcome !== 'replied') controller.signal.throwIfAborted();
       terminal = {...task,state:'completed',outcome};
     } catch (err) {
       terminal = controller.signal.aborted

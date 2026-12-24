@@ -11,7 +11,10 @@ import {drawOwner} from '../harness/drawings.js';
 import {sealForMachine} from './qq-login.js';
 
 const fingerprint=(...parts:string[])=>createHash('sha256').update(JSON.stringify(parts)).digest('hex');
-const drawToken=z.string().min(1).max(256).regex(/^[^\s\p{C}]+$/u);
+export const drawToken = z.string().min(32).max(256).regex(/^[^\s\p{C}]+$/u)
+  .refine(value => new Set(value).size >= 8 && !(value + value).slice(1,-1).includes(value));
+const maxFailures = 5;
+const cooldown = 10 * 60_000;
 const tokenKey=(token:string)=>fingerprint('Pot/draw/token',token);
 
 export class DrawTokens {
@@ -34,7 +37,11 @@ export class DrawTokens {
           scheme TEXT NOT NULL, sealed TEXT NOT NULL, created INTEGER NOT NULL,
           owner TEXT, bound INTEGER, revoked INTEGER
         );
-        CREATE UNIQUE INDEX IF NOT EXISTS active_owner ON tokens(owner) WHERE revoked IS NULL;`);
+        CREATE UNIQUE INDEX IF NOT EXISTS active_owner ON tokens(owner) WHERE revoked IS NULL;
+        CREATE TABLE IF NOT EXISTS claim_failures(
+          owner TEXT PRIMARY KEY, failures INTEGER NOT NULL, expires INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS claim_expiry ON claim_failures(expires);`);
       this.db=db;
       return db;
     } catch(err) { db.close(); throw err; }
@@ -56,6 +63,33 @@ export class DrawTokens {
     return this.open().prepare('UPDATE tokens SET revoked=? WHERE id=? AND revoked IS NULL').run(Date.now(),id).changes===1;
   }
 
+  private claim(owner: string, token: string) {
+    if (!existsSync(this.file)) return false;
+    const db = this.open();
+    const now = Date.now();
+    // One budget per platform, bot and sender, including across restarts.
+    // Failed guesses never enter the database or the console.
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.prepare('DELETE FROM claim_failures WHERE expires<=?').run(now);
+      const failures = Number(db.prepare('SELECT failures FROM claim_failures WHERE owner=?').get(owner)?.failures ?? 0);
+      let claimed = false;
+      if (failures < maxFailures) {
+        claimed = drawToken.safeParse(token).success && db.prepare(
+          'UPDATE OR IGNORE tokens SET owner=?,bound=? WHERE digest=? AND owner IS NULL AND revoked IS NULL',
+        ).run(owner,now,tokenKey(token)).changes === 1;
+        if (claimed) db.prepare('DELETE FROM claim_failures WHERE owner=?').run(owner);
+        else db.prepare('INSERT OR REPLACE INTO claim_failures(owner,failures,expires) VALUES(?,?,?)')
+          .run(owner,failures+1,now+cooldown);
+      }
+      db.exec('COMMIT');
+      return claimed;
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
   snapshot() {
     if(!existsSync(this.file))return {rows:[]};
     try {
@@ -75,12 +109,7 @@ export class DrawTokens {
       registered:()=>existsSync(this.file) && !!this.open().prepare(
         'SELECT 1 FROM tokens WHERE owner=? AND revoked IS NULL').get(owner),
       register:token=>{
-        if(!drawToken.safeParse(token).success || !existsSync(this.file))return false;
-        // One conditional write arbitrates concurrent claims, including other
-        // processes. An already bound user cannot consume somebody else's token.
-        const result=this.open().prepare(`UPDATE OR IGNORE tokens SET owner=?,bound=?
-          WHERE digest=? AND owner IS NULL AND revoked IS NULL`).run(owner,Date.now(),tokenKey(token));
-        if(result.changes!==1)return false;
+        if (!this.claim(owner,token)) return false;
         changed();
         return true;
       }

@@ -77,7 +77,11 @@ export class TopicInterest {
         ? { replies: [anchor.id], updated: anchor.timestamp * 1000, turns: 1, closed: false }
         : undefined));
     const turns = topic?.turns ?? 0;
-    const score = raw === undefined ? undefined : scoreAt(raw, turns);
+    // New evidence can revive attention for this turn, but never reset the
+    // decay or reopen a closed thread. Do not assume more evidence next turn.
+    const adjustment = !topic ? 0 : decision.topicProgress === 'new' ? 1 :
+      decision.topicProgress === 'repeat' ? -1 : 0;
+    const score = raw === undefined ? undefined : scoreAt(Math.min(10,raw + adjustment), turns);
     const threshold = direct ? config.directInterestThreshold
       : topic ? config.continuationInterestThreshold : config.proactiveInterestThreshold;
     const lowInterest = score !== undefined && score < threshold;

@@ -127,3 +127,20 @@ test('overflow saves ordinary and direct inputs before skipping work and never s
   assert.deepEqual(calls[0].data.messages.map(m=>m.id),['a','b','d']);
   assert.ok(!JSON.stringify(calls).includes('fake-secret'));
 });
+
+test('a cancellation just after confirmed delivery cannot turn a reply into a cancelled task',async()=>{
+  const scheduler=new Scheduler();
+  const sent=Promise.withResolvers();
+  const finish=Promise.withResolvers();
+  const work=scheduler.schedule('direct','A',['m'],async()=>{
+    sent.resolve();
+    await finish.promise;
+    return 'replied';
+  });
+  await sent.promise;
+  scheduler.cancel(work.id);
+  finish.resolve();
+  const terminal=await work.done;
+  assert.equal(terminal.state,'completed');
+  assert.equal(terminal.outcome,'replied');
+});

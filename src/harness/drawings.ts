@@ -1,5 +1,7 @@
 import {createHash} from 'node:crypto';
 import {imageType} from '../bridge/image-file.js';
+import {BridgeError} from '../bridge/protocol.js';
+import {DrawingResults, type DrawingIssue} from './drawing-results.js';
 import type {Config,Message} from './contracts.js';
 import type {DrawingRequest} from './commands.js';
 
@@ -46,12 +48,15 @@ type Admission = {status:'unavailable'|'full'|'cooldown'} |
 function lane():Lane {return {queue:[],blocked:new Map()};}
 
 export class DrawingQueues {
+  readonly results: DrawingResults;
   private readonly lanes:Record<LaneName,Lane>={regular:lane(),named:lane()};
   private maintenance?:Promise<void>;
   private paused = false;
   private readonly waiting = new Set<() => void>();
   constructor(private readonly limits:Config['drawing'],private readonly providers:DrawingProviders={},
-      private readonly changed:()=>void=()=>{}) {}
+      private readonly changed:()=>void=()=>{}, report?:(event:DrawingIssue)=>void) {
+    this.results = new DrawingResults(report);
+  }
 
   pause() { this.paused = true; }
 
@@ -182,28 +187,37 @@ export class DrawingQueues {
   private async render(job:Job) {
     const {signal}=job.controller;
     let image:Buffer|undefined;
+    let stage: DrawingIssue['stage'] = 'render';
     try {
       if (signal.aborted || !job.active())return;
       const provider=this.provider(job.request);
-      if(provider){
-        if(job.loadReference){
-          job.request.referenceImage=await job.loadReference(signal);
-          if (this.paused) await this.waitForTransport(signal);
-          if(signal.aborted || !job.active())return;
-        }
-        if(!job.loadReference || job.request.referenceImage){
-          const data=await provider.generate(job.request,signal);
-          if(Buffer.isBuffer(data) && ['image/png','image/jpeg'].includes(imageType(data)??'')) image=data;
-        }
+      if (!provider) throw new BridgeError('DRAW_UNAVAILABLE', 'Drawing provider unavailable.');
+      if(job.loadReference){
+        stage = 'reference';
+        job.request.referenceImage=await job.loadReference(signal);
+        if (this.paused) await this.waitForTransport(signal);
+        if(signal.aborted || !job.active())return;
+        if (!job.request.referenceImage) throw new BridgeError('DRAW_NO_IMAGE', 'Missing drawing reference.');
       }
-    } catch { /* A provider error must not reveal its address or credentials. */ }
+      stage = 'render';
+      const data=await provider.generate(job.request,signal);
+      if (!Buffer.isBuffer(data) || !['image/png','image/jpeg'].includes(imageType(data)??'')) {
+        throw new BridgeError('DRAW_FORMAT', 'Invalid generated image.');
+      }
+      image=data;
+    } catch (err) {
+      if (!signal.aborted) this.results.issue(job.request, stage, err);
+    }
     if (this.paused) await this.waitForTransport(signal);
     if (signal.aborted) return;
     try { if(job.active())await job.finish(image,signal); }
-    catch { /* A cancelled or failed delivery must never restart generation. */ }
+    catch (err) {
+      if (!signal.aborted && job.active()) this.results.issue(job.request, 'delivery', err, image);
+    }
   }
 
   cancelGroups(matches:(groupId:string)=>boolean) {
+    this.results.forget(matches);
     for(const lane of Object.values(this.lanes)){
       for(const job of [...lane.queue])if(matches(job.request.groupId))this.remove(lane,job);
     }

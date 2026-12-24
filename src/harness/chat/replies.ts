@@ -179,6 +179,7 @@ export class ChatReplies {
         { groupId, messageId: trigger.id, userId: trigger.userId, prompt },
         turn.access.get(trigger),
         signal,
+        trigger.timestamp,
         { ack: answer.text, history: live, mode, trackReply: turn.trackReply },
       );
     }

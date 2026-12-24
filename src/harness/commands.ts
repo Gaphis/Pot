@@ -90,6 +90,7 @@ export async function executeCommand(command:Command, message:Message, ctx:Comma
     case 'help':
       return reply('/model 查看模型列表\n/status 查看在线时长和可用状态\n/draw 提示词（引用一张图可改图）\n/draw #模型 宽x高 提示词（需注册）'+
         (ctx.endpoints.includes('anima')?'\n引用图片时，#anima 尺寸后加 refc 只参考角色，refs 只参考画风，省略则两者都参考。':'')+
+        '\n/draw result 领取本会话未确认送达的成图（最多保留一小时）'+
         '\n/draw auth Token 注册绘图权限'+(ctx.endpoints.length?'\n指定模型 '+ctx.endpoints.join('、'):'')+(ctx.drawingConfigured?'':'\n绘图服务未配置')+
         '\n/update personality 新人设或修改要求（需本机授权，保存后自动重启）'+
         (ctx.schedules?'\n可以说“十分钟后提醒我喝水”或“每天早上八点查天气并发摘要”。也可以直接说“取消刚才的提醒”。':''));

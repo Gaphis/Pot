@@ -20,7 +20,7 @@ function fixture(t, native=false) {
   const entry=join(dir,'test-bridge.mjs');
   writeFileSync(entry,[
     "import {createInterface} from 'node:readline';",
-    "import {appendFileSync} from 'node:fs';",
+    "import {appendFileSync,existsSync} from 'node:fs';",
     "const note = x => appendFileSync(new URL('events',import.meta.url),x+'\\n');",
     "note('boot');",
     "for await(const line of createInterface({input:process.stdin})){",
@@ -31,7 +31,9 @@ function fixture(t, native=false) {
     "  if(method==='selection'){send({provider:'deepseek',model:'fixture',ready:true,images:false,search:false,reasoning:'none'});continue;}",
     "  if(method==='cancel'){send({accepted:true});continue;}",
     "  const text=params.messages[0].content;",
-    "  if(text==='slow'){setTimeout(()=>send({text:'completed',stopReason:'stop'}),5350);continue;}",
+    "  const marker=new URL('new-worker-ready',import.meta.url);",
+    "  if(text==='fresh-during-drain')appendFileSync(marker,'ready');",
+    "  if(text==='slow'){const wait=setInterval(()=>{if(existsSync(marker)){clearInterval(wait);send({text:'completed',stopReason:'stop'});}},10);wait.unref();continue;}",
     "  if(text==='anonymous'){console.log(JSON.stringify({id:null,error:{code:'TOO_LARGE',message:'limit'}}));continue;}",
 
     "  if(text==='crash')process.exit(3);",
@@ -93,11 +95,10 @@ test('native Pi rechecks selection after idle death, intentional close cancels p
   assert.equal(events().filter(x=>x==='boot').length,2);
 });
 
-test('watchdog terminates a stalled worker and verifies its replacement before accepting requests',async t=>{
+test('watchdog rotates a stalled worker and new work waits for its replacement handshake',async t=>{
   const {pi,router,events}=fixture(t);
   await assert.rejects(pi.complete(request('stall',5),target),{code:'TIMEOUT'});
-  await until(()=>!router.ready);
-  await until(()=>router.ready);
+  assert.equal(router.ready,true);
   assert.equal((await pi.complete(request('after watchdog'),target)).text,'ok');
   assert.deepEqual(events().filter(e=>e!=='cancel'),['boot','complete','boot','hello','complete']);
 });
@@ -107,9 +108,11 @@ test('a stalled ID cannot terminate a concurrent completion or replay its work',
   const stuck=assert.rejects(pi.complete(request('stall',5),target),{code:'TIMEOUT'});
   const slow=pi.complete(request('slow',7000),target);
   await stuck;
+  assert.equal(pi.ready,true);
+  assert.equal((await pi.complete(request('fresh-during-drain'),target)).text,'ok');
   assert.equal((await slow).text,'completed');
-  await until(()=>events().includes('hello'));
-  assert.equal(events().filter(x=>x==='complete').length,2);
+  assert.equal(events().filter(x=>x==='hello').length,1);
+  assert.equal(events().filter(x=>x==='complete').length,3);
   assert.ok(events().includes('cancel'));
 });
 

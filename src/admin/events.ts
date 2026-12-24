@@ -1,4 +1,5 @@
 import type { Message } from '../harness/contracts.js';
+import type { DrawingIssue } from '../harness/drawing-results.js';
 import type { Detail } from '../harness/image-query.js';
 import type { SearchLog } from '../harness/web.js';
 import type { HarnessPorts } from '../harness/ports.js';
@@ -53,6 +54,14 @@ export class AdminEvents {
     if (list.length > 50) list.shift();
     this.version++;
   }
+
+  readonly drawingIssue = ({stage, id, groupId, code, retained}: DrawingIssue) => {
+    const step = {reference:'参考图', render:'生成', caption:'配文', delivery:'投递', retrieve:'领取'}[stage];
+    this.record('log', 'error', [
+      '绘图' + step, gateLabel(groupId), id, code,
+      retained ? '未确认送达，申请人可在原会话使用 /draw result 领取' : undefined,
+    ].filter(Boolean).join(' · '));
+  };
 
   usage(event: UsageEvent) {
     if (event.role === 'draw') {
@@ -156,10 +165,12 @@ export class AdminEvents {
         INVALID_MAIN_JSON: '主回复返回的 JSON 无法解析，未调用发送接口。',
         INVALID_MAIN_SCHEMA: '主回复的字段未通过校验，未调用发送接口。',
         INVALID_MODEL_OUTPUT: '门控输出未通过校验，已停止本轮处理。',
+        QQ_REPLY_EXPIRED: '原消息回复窗口已过，请重新提交请求。',
       };
       const failure =
         explanations[task.error ?? ''] ?? (task.error?.startsWith('QQ_SEND') ? 'QQ 未确认发送' : '任务失败');
-      this.record('live', 'error', [gateLabel(task.groupId), failure, task.error].join(' · '));
+      const stage = {command:'命令',direct:'直接回复',batch:'群聊批次',memory:'后台处理'}[task.kind];
+      this.record('live', 'error', [gateLabel(task.groupId), stage + ' #' + task.id, failure, task.error].join(' · '));
     }
   }
 }

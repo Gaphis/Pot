@@ -77,13 +77,24 @@ export function drawingPanel(client) {
       }),
     );
   }
+  $('drawGenerate').onclick = async () => {
+    if (client.busy || !state) return;
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    const token = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+    try {
+      await navigator.clipboard.writeText(token);
+      $('drawToken').value = token;
+      notice('已复制随机 Token，点击录入后生效。');
+    } catch {
+      notice('无法复制，请允许剪贴板访问或手动粘贴随机 Token。');
+    }
+  };
   $('drawForm').onsubmit = async (e) => {
     e.preventDefault();
     if (client.busy || !state) return;
     const token = $('drawToken').value.trim();
     if (!token || /\s/u.test(token)) return notice('Token 不能为空或包含空白字符。');
-    $('drawToken').value = '';
-    await act('draw-token-add', { token }, '已录入绘图 Token');
+    if (await act('draw-token-add', { token }, '已录入绘图 Token')) $('drawToken').value = '';
   };
 
   return (data) => {

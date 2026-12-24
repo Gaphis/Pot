@@ -780,7 +780,7 @@ test('manual draw token binds once, follows the OpenID from DM to groups, never 
   const {panel,push,mode,requests,sent,base}=await instance(t,{
     draw:{codex:provider,endpoints:new Map([['alpha',provider],['model-2',provider]])},
   });
-  const token='test-authorize-a91';
+  const token='test-authorize-a91-offline-fixture-12345';
   const auth='/draw auth '+token;
   const other={author:{member_openid:'other',username:'same label'}};
   const me={author:{member_openid:uid,username:'same label'}};

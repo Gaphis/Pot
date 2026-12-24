@@ -6,6 +6,8 @@ import type { DrawAccess, DrawingRequest } from '../commands.js';
 import type { DrawingQueues } from '../drawings.js';
 import type { HarnessPorts, SelectedTurn } from '../ports.js';
 import type { Outcome } from '../scheduler.js';
+import { BridgeError } from '../../bridge/protocol.js';
+import { passiveUntil } from '../qq-reply.js';
 
 type DrawingPorts = Pick<HarnessPorts, 'models' | 'output' | 'gateOnly' | 'canDraw' | 'drawingImages'>;
 
@@ -22,9 +24,16 @@ export class DrawingHandler {
     request: DrawingRequest,
     access: DrawAccess | undefined,
     signal: AbortSignal,
+    timestamp: number,
     delegation?: { ack: string; history: GateHistory; mode: 'generate' | 'edit'; trackReply: SelectedTurn['trackReply'] },
   ): Promise<Outcome> {
     const { groupId, messageId: id, model } = request;
+    const deadline = passiveUntil(groupId, timestamp);
+    const checkWindow = () => {
+      if (deadline !== undefined && Date.now() >= deadline)
+        throw new BridgeError('QQ_REPLY_EXPIRED', 'Passive drawing reply expired.');
+    };
+    checkWindow();
     const loadReference = this.queues.acceptsReference(request) ? access?.loadReference : undefined;
     const prepared = await this.queues.prepare(request, signal, !!loadReference);
     signal.throwIfAborted();
@@ -38,6 +47,7 @@ export class DrawingHandler {
       if (sequence === 2) await this.queues.waitForTransport(abort);
       abort.throwIfAborted();
       if (!allowed()) return;
+      checkWindow();
       const receipt = await this.ports.output.send(
         {
           groupId,
@@ -95,8 +105,9 @@ export class DrawingHandler {
       const cached = image && this.ports.drawingImages?.cachedDrawing(groupId, image);
       try {
         return await this.ports.models.drawingText(stage, prompt, waiting, abort, image, groupId, cached);
-      } catch {
+      } catch (error) {
         abort.throwIfAborted();
+        this.queues.results.issue(request, 'caption', error);
         const fallback = { accepted: '这张图我接下了。', finished: '画好了。', full: '绘图队列已经满了，请稍后再试。' };
         return { text: fallback[stage], description: cached };
       }
@@ -107,6 +118,7 @@ export class DrawingHandler {
       async (image, abort) => {
         abort.throwIfAborted();
         if (!allowed()) return;
+        checkWindow();
         if (!image) {
           const failure =
             loadReference && !prepared.referenceImage

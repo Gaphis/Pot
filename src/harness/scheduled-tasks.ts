@@ -5,6 +5,7 @@ import {dirname} from 'node:path';
 import type {DatabaseSync} from 'node:sqlite';
 import {BridgeError,maxBackgroundRequests} from '../bridge/protocol.js';
 import type {Message} from './contracts.js';
+import {passiveUntil} from './qq-reply.js';
 import {beijing,frequency,nextRun,resolveMorning,scheduleTool,spokenTime,timing,type ScheduleFeedback,type ScheduleTool,type Timing} from './timing.js';
 
 type Sender=Pick<Message,'groupId'|'userId'|'id'|'timestamp'> & {text?:string};
@@ -26,8 +27,7 @@ const label=(kind:string)=>kind==='agent'?'定时任务':'提醒';
 function origin(m:Sender,due:number){
   // Only the original request may receive a follow-up. Leave headroom at
   // the end of the passive reply window, and consume its sequence once.
-  const match=/^qq:[^:]+:(group|friend):/.exec(m.groupId);
-  const expires=match?Math.min(m.timestamp,Date.now())+(match[1]==='group'?300000:3600000)-5000:0;
+  const expires=passiveUntil(m.groupId,m.timestamp) ?? 0;
   return due<expires ? {reply:m.id,expires} : {reply:null,expires:null};
 }
 

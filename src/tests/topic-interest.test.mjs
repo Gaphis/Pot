@@ -130,3 +130,32 @@ test('low-interest lookups need Main approval before an acknowledgement, then co
   assert.equal((await turn('more','延续对话',8,{replyToId:'s3'})).interestScore,8);
   assert.equal((await turn('again','延续对话',8,{replyToId:'s2'})).interestScore,6.5);
 });
+
+test('older topic references survive a busy room and a reload, without allowing future replies',async()=>{
+  const {turn,bot}=setup();
+  await turn('origin','感兴趣',9);
+  const history=bot.gateHistories.get(room);
+  const {messageSchema}=await import('../../bin/harness/contracts.js');
+  const msg=(id,isSelf=false)=>messageSchema.parse({groupId:room,id,userId:'u',text:'旁聊',isSelf});
+  for(let i=0;i<90;i++)history.append(msg('noise'+i));
+  const target=msg('before');
+  history.append(target);
+  history.append(msg('future',true));
+  assert.deepEqual(history.priorReplies(target,'future').map(m=>m.id),['s1']);
+  const next=setup({ports:{gateHistories:new Map([[room,new GateHistory('interest',history.snapshot())]])}});
+  const answer=await next.turn('late','延续对话',6,{}, {continueFrom:'s1'});
+  assert.equal(answer.threshold,5);
+  assert.equal(answer.reply,true);
+});
+
+test('new information and repetition change attention without resetting the decay',async()=>{
+  const fresh=setup(), stale=setup();
+  for(const ctx of [fresh,stale])await ctx.turn('a','感兴趣',9);
+  const more=await fresh.turn('b','延续对话',5,{}, {topicProgress:'new'});
+  const same=await stale.turn('b','延续对话',5,{}, {topicProgress:'repeat'});
+  assert.equal(more.interestScore,6);
+  assert.equal(more.interest.windDown,true);
+  assert.equal(same.interestScore,4);
+  assert.equal(same.reply,false);
+  assert.equal((await fresh.turn('c','延续对话',10,{}, {topicProgress:'new'})).reply,false);
+});

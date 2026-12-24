@@ -83,10 +83,10 @@ export class InterestGate {
     const focused = selectedIds ? context.triggers.filter(m => selectedIds.has(m.id)) : context.triggers;
     last = focused.at(-1) ?? last;
     const linked = last.replyToId || result.continueFrom || result.reason === '延续对话';
-    const recentSelf = linked ? gateHistory?.preceding(last, 64).filter(m => m.isSelf) ?? [] : [];
+    const quoted = last.replyToId ? shortId(last.replyToId, last.groupId) : undefined;
+    const recentSelf = linked ? gateHistory?.priorReplies(last, quoted, result.continueFrom) ?? [] : [];
     const interest = (gateHistory?.topics ?? new TopicInterest()).plan(
-      this.policy, context.kind, result,
-      last.replyToId ? shortId(last.replyToId, last.groupId) : undefined, recentSelf,
+      this.policy, context.kind, result, quoted, recentSelf,
     );
     const decision = { ...result, reply: interest.reply };
     context.interest = interest.hint;

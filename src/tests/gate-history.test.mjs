@@ -330,3 +330,27 @@ test('measured prefixes can grow beyond the old 1 MiB wire cap within a 256k bud
   assert.ok(Buffer.byteLength(plan.compaction.source)<18000);
   assert.equal(history.stats().compactions,1);
 });
+
+test('clipping and compaction preserve labelled outer image evidence without quoted media or links',()=>{
+  const h=new GateHistory();
+  const first=msg('a','first','看这个');
+  first.attachments=[
+    {id:'quote',kind:'image',quoted:true,description:'引用不应保留'},
+    {id:'outer',kind:'image/png',description:'戴蓝帽的小猫'},
+    {id:'forward',kind:'image',path:'1.2',description:'转发不应保留'},
+  ];
+  first.embedded=[{path:'1',kind:'forward',text:'不应保留'.repeat(2200)}];
+  h.append(first);
+  const clipped=JSON.parse(prepare(h,[first],4096).content).messages[0];
+  assert.equal(clipped.attachments[0].description,'戴蓝帽的小猫');
+  assert.equal(clipped.clipped,true);
+  const link=msg('a','link','〔图片〕');
+  link.attachments=[{id:'a',kind:'image',description:'https://example.org/image?rkey=private'}];
+  h.append(link);
+  const next=msg('a','new','继续聊');
+  h.append(next);
+  const plan=prepare(h,[next],4096);
+  const info=JSON.parse(plan.content).historySummary;
+  assert.match(info.text,/〔图像摘要〕戴蓝帽的小猫/);
+  assert.doesNotMatch(plan.compaction.source,/不应保留|private|rkey=/);
+});

@@ -151,7 +151,7 @@ export class Controller {
       this.meter.record(event);
       events.usage(event);
     });
-    this.drawings = new DrawingQueues(config.drawing, draw, events.changed);
+    this.drawings = new DrawingQueues(config.drawing, draw, events.changed, events.drawingIssue);
     this.drawTokens = new DrawTokens(memoryRoot);
     this.members = new MemberDirectory(join(dir, 'qq-members.local.json'), undefined, events.changed);
     if (personalityRuntime)

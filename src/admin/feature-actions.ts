@@ -4,7 +4,7 @@ import type { ModelRouter } from '../harness/models.js';
 import { account } from '../plugin/onebot11/codec.js';
 import { InputError, type Connection } from './transport/lifecycle.js';
 import type { ConversationAccess } from './transport/access.js';
-import type { DrawTokens } from './draw-tokens.js';
+import { drawToken, type DrawTokens } from './draw-tokens.js';
 import type { AdminEvents } from './events.js';
 import { memberKey, type MemberDirectory } from './members.js';
 import type { PersonalityUpdates } from './personality.js';
@@ -69,6 +69,8 @@ export function drawingActions(drawings: DrawingQueues, tokens: DrawTokens, even
     },
     'draw-token-add': (body: unknown) => {
       const { token } = z.strictObject({ token: z.string().trim() }).parse(body);
+      if (!drawToken.safeParse(token).success)
+        throw new InputError('请使用 32 至 256 位随机 Token，至少包含 8 种字符，不含空白或重复片段。');
       if (!tokens.add(token)) throw new InputError('该 Token 已录入或已停用。');
       events.changed();
     },

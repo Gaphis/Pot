@@ -158,10 +158,12 @@
           <p class="hint" id="comfyNote" role="status"></p>
         </div>
         <p class="hint">普通绘图可直接说「帮我画一只猫」或发送 <code>/draw 提示词</code>。引用单张图片并说明改动即可改图。提示词和编辑原图会通过 Pi 发送给 OpenAI。</p>
-        <p class="hint">录入你生成的 Token，用户发送 <code>/draw auth Token</code> 后首次绑定。仅指定模型时需要注册。</p>
+        <p class="hint">指定模型需授权。生成并复制 Token 后点击录入，领取人可在群里或私聊发送 <code>/draw auth Token</code>。先领取者绑定，建议私下交付。连续失败 5 次暂停领取 10 分钟。</p>
+        <p class="hint">成图未送达时，申请人可在原会话发送 <code>/draw result</code> 领取。服务运行期间最多保留一小时。</p>
         <p class="hint">引用图片发送 <code>/draw #anima 1024x1024 提示词</code>，默认参考角色和画风。尺寸后加 <code>refc</code> 只参考角色，加 <code>refs</code> 只参考画风。</p>
         <form id="drawForm" autocomplete="off">
-          <div class="input"><input id="drawToken" type="password" required maxlength="256" autocomplete="new-password" aria-label="手动生成的绘图 Token" placeholder="粘贴手动生成的 Token"></div>
+          <div class="input"><input id="drawToken" type="password" required minlength="32" maxlength="256" autocomplete="new-password" aria-label="绘图 Token" placeholder="32 至 256 位随机 Token"></div>
+          <button type="button" id="drawGenerate">生成并复制</button>
           <button type="submit" class="primary">录入</button>
         </form>
         <p class="hint" id="drawNote"></p>

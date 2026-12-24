@@ -18,6 +18,8 @@ export class PiProvider implements ModelProvider {
   private readonly args: string[];
   private readonly env: NodeJS.ProcessEnv;
   private worker: ReturnType<PiProvider['spawnWorker']>;
+  private readonly workers = new Set<ReturnType<PiProvider['spawnWorker']>>();
+  private warming?: Promise<void>;
   private retry?: NodeJS.Timeout;
   private failures = 0;
   private stopped = false;
@@ -61,6 +63,8 @@ export class PiProvider implements ModelProvider {
     const closed = new Promise<void>(resolve => child.once('close', () => resolve()));
     const pending = new Map<string,Pending>();
     const worker = { child, pending, closed, started: Date.now(), draining: false };
+    this.workers.add(worker);
+    child.once('close', () => this.workers.delete(worker));
     let noise = 0;
     lines.on('line', line => {
       let frame: Frame | undefined;
@@ -110,26 +114,47 @@ export class PiProvider implements ModelProvider {
   private scheduleRestart() {
     if (this.stopped || this.retry || this.drawWorker) return;
     const delay = Math.min(30000, 1000 * 2 ** Math.min(this.failures++, 5));
-    this.retry = setTimeout(async () => {
+    this.retry = setTimeout(() => {
       this.retry = undefined;
-      if (this.stopped) return;
-      try {
-        const worker = this.worker = this.spawnWorker();
-        const selection = this.native ? await this.selection() : undefined;
-        if (!this.native) {
-          await this.exchange('hello', undefined, AbortSignal.timeout(12000), 12000,
-            data => z.object({protocolVersion:z.literal(1)}).parse(data));
-        }
-        if (this.stopped || worker !== this.worker || this.retry || worker.child.exitCode !== null) return;
-        this.healthy = true;
-        this.onHealth?.(true, selection);
-      } catch {
-        // Only the handshake is retried. Never replay an interrupted billable request.
-        this.worker.child.kill('SIGKILL');
-        this.scheduleRestart();
-      }
+      if (!this.stopped) void this.replaceWorker();
     }, delay);
     this.retry.unref();
+  }
+
+  private async replaceWorker() {
+    let worker = this.worker;
+    try {
+      worker = this.worker = this.spawnWorker();
+      const selection = this.native ? await this.selection() : undefined;
+      if (!this.native) {
+        await this.exchange('hello', undefined, AbortSignal.timeout(12000), 12000,
+          data => z.object({protocolVersion:z.literal(1)}).parse(data));
+      }
+      if (this.stopped || worker !== this.worker || this.retry || worker.child.exitCode !== null) return;
+      this.healthy = true;
+      this.onHealth?.(true, selection);
+    } catch {
+      if (this.stopped || worker !== this.worker) return;
+      // A replacement can fail its handshake. Keep the old worker's other calls alive.
+      if (!worker.draining) worker.child.kill('SIGKILL');
+      if (this.healthy) {
+        this.healthy = false;
+        this.onHealth?.(false);
+      }
+      this.scheduleRestart();
+    }
+  }
+
+  private rotate(worker: PiProvider['worker']) {
+    if (worker.draining || worker !== this.worker || this.stopped || this.drawWorker) return;
+    worker.draining = true;
+    // Retiring processes finish already accepted work only. New requests wait
+    // for the replacement handshake, never for unrelated inference to finish.
+    const warming = this.replaceWorker();
+    this.warming = warming;
+    void warming.finally(() => {
+      if (this.warming === warming) this.warming = undefined;
+    });
   }
 
   async selection() {
@@ -228,11 +253,24 @@ export class PiProvider implements ModelProvider {
 
   private async exchange<T>(method:'complete'|'draw'|'search'|'webfetch'|'models'|'selection'|'hello',params:object|undefined,signal:AbortSignal,timeoutMs:number,
       decode:(result:Record<string,unknown>,usage:ModelResult['usage'])=>T,progress?:()=>void):Promise<T> {
+    const handshake = method === 'selection' || method === 'hello';
+    signal.throwIfAborted();
+    if (!handshake && this.warming) {
+      const warming = this.warming;
+      let stop!: () => void;
+      const aborted = new Promise<never>((_,reject) => {
+        stop = () => reject(signal.reason);
+        signal.addEventListener('abort', stop, { once:true });
+      });
+      try { await Promise.race([warming,aborted]); }
+      finally { signal.removeEventListener('abort',stop); }
+    }
     const worker = this.worker;
     const {child, pending} = worker;
     if (this.stopped || (!this.healthy && method !== 'selection' && method !== 'hello') ||
         !child.stdin.writable) throw new BridgeError('BRIDGE_EXIT','Pi bridge unavailable.');
-    if (worker.draining || pending.size >= maxBridgeRequests) throw new BridgeError('BUSY','Bridge capacity reached.');
+    const active = [...this.workers].reduce((n,w) => n + w.pending.size, 0);
+    if (worker.draining || (!handshake && active >= maxBridgeRequests) || pending.size >= maxBridgeRequests) throw new BridgeError('BUSY','Bridge capacity reached.');
     signal.throwIfAborted();
     const id = String(++this.sequence);
     const line = JSON.stringify({ id, method, params });
@@ -246,8 +284,9 @@ export class PiProvider implements ModelProvider {
     const watchdog = setTimeout(() => {
       const item = pending.get(id);
       if (!item) return;
-      worker.draining = true;
       cancel();
+      if (!handshake && !this.drawWorker) this.rotate(worker);
+      else worker.draining = true;
       item.reject(new BridgeError(signal.aborted ? 'CANCELLED' : 'TIMEOUT', 'Pi bridge deadline exceeded.'));
     }, timeoutMs + 5000);
     try {
@@ -272,9 +311,10 @@ export class PiProvider implements ModelProvider {
   async close() {
     this.stopped = true;
     clearTimeout(this.retry);
-    const {child,closed} = this.worker;
-    child.stdin.end();
-    const force = setTimeout(() => child.kill('SIGKILL'), 3000);
-    try { await closed; } finally { clearTimeout(force); }
+    await Promise.all([...this.workers].map(async ({child,closed}) => {
+      child.stdin.end();
+      const force = setTimeout(() => child.kill('SIGKILL'), 3000);
+      try { await closed; } finally { clearTimeout(force); }
+    }));
   }
 }

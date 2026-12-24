@@ -25,10 +25,12 @@ export function shortId(value: string, group: string) {
 
 function encode(message: Message, seq: number, text = message.text, minimal = false) {
   const ref = (id: string) => shortId(id, message.groupId);
+  const id = ref(message.id);
+  const timestamp = Math.floor(message.timestamp / 1000);
   const json = JSON.stringify({
-    id: ref(message.id), userId: minimal ? undefined : ref(message.userId),
+    id, userId: minimal ? undefined : ref(message.userId),
     senderName: minimal ? undefined : message.senderName,
-    timestamp: minimal ? undefined : Math.floor(message.timestamp / 1000),
+    timestamp: minimal ? undefined : timestamp,
     isSelf: message.isSelf || undefined,
     unresolvedQuote: message.unresolvedQuote,
     replyToId: !minimal && message.replyToId ? ref(message.replyToId) : undefined,
@@ -40,7 +42,8 @@ function encode(message: Message, seq: number, text = message.text, minimal = fa
       })) : undefined,
     text,
   });
-  return { seq, json, bytes: Buffer.byteLength(json) + 1, wire: escapedBytes(json) + 1 };
+  const self = message.isSelf ? {id, timestamp} : undefined;
+  return { seq, json, self, bytes: Buffer.byteLength(json) + 1, wire: escapedBytes(json) + 1 };
 }
 
 type Row = ReturnType<typeof encode>;
@@ -58,6 +61,19 @@ const savedTimeline = z.strictObject({
 // and all trigger IDs, clipping text at Unicode boundaries, never the serialized object.
 function fit(message: Message, seq: number, budget: number): Row {
   let row = encode(message, seq, '');
+  if (row.bytes > budget) {
+    // Prefer a small, labelled image hint over dropping a whole album along
+    // with a large quoted transcript. Keep a share for the outer question.
+    const image = message.attachments.find(a => a.description && !a.path && !a.quoted &&
+      (a.kind === 'image' || a.kind.startsWith('image/')));
+    const reduced: Message = { ...message, embedded: undefined, clipped: true, attachments: [] };
+    if (image) {
+      reduced.attachments.push({...image, description: boundedText(image.description!, Math.floor(budget/4))});
+      if (encode(reduced,seq,'').bytes > budget * 0.8) reduced.attachments = [];
+    }
+    message = reduced;
+    row = encode(message,seq,'');
+  }
   const minimal = row.bytes > budget;
   if (minimal) row = encode(message, seq, '', true);
   if (row.bytes > budget) throw new BridgeError('CONTEXT_LIMIT', 'Gate trigger metadata exceeds the token budget.');
@@ -93,9 +109,14 @@ export class GateHistory {
     // Restore only the already serialized model prefix. No triggers, pending
     // tasks, attachments with download URLs, or per-request evidence are replayed.
     for (const json of state.rows) {
-      const row = { seq: ++this.seq, json, bytes: Buffer.byteLength(json) + 1, wire: escapedBytes(json) + 1 };
+      const bytes = Buffer.byteLength(json) + 1;
+      const wire = escapedBytes(json) + 1;
+      if (this.wire + wire > frameBytes) throw new Error('Invalid timeline');
+      const data = JSON.parse(json);
+      if (typeof data?.text !== 'string') throw new Error('Invalid timeline');
+      const self = data.isSelf ? { id: data.id as string, timestamp: data.timestamp as number } : undefined;
+      const row = { seq: ++this.seq, json, self, bytes, wire };
       this.wire += row.wire;
-      if (this.wire > frameBytes || typeof JSON.parse(json)?.text !== 'string') throw new Error('Invalid timeline');
       this.rows.push(row);
     }
   }
@@ -121,6 +142,23 @@ export class GateHistory {
     const end=row.seq-(this.rows[0]?.seq??Infinity);
     if(end<=0 || this.rows[end]!==row)return [];
     return this.rows.slice(Math.max(0,end-limit),end).map(r=>JSON.parse(r.json) as Message);
+  }
+
+  // Search only the prefix visible at this turn. Explicit reply links can
+  // reach beyond a busy chat's recent window without parsing every message.
+  priorReplies(message: Message, quoted?: string, reference?: string) {
+    const row = this.records.get(message);
+    if (!row) return [];
+    const end = row.seq - (this.rows[0]?.seq ?? Infinity);
+    if (this.rows[end] !== row) return [];
+    const found = [];
+    for (let i = end - 1; i >= 0; --i) {
+      const self = this.rows[i]!.self;
+      if (!self) continue;
+      if (!found.length || self.id === quoted || self.id === reference) found.push(self);
+      if (self.id === quoted || (!quoted && (!reference || self.id === reference))) break;
+    }
+    return found.reverse();
   }
 
   // A delayed reply must see the original turn, even after a newer request

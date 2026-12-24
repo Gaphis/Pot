@@ -104,7 +104,7 @@ test('official handshake waits for READY, checks heartbeat and sends only a pass
   assert.deepEqual(requests[8].body,{msg_type:7,msg_id:'draw-1',msg_seq:2,content:'成图',media:{file_info:'scoped-media-token'}});
   await gateway.send({...target,replyToId:'draw-2',sequence:2,segments:[{type:'image',data:image}]},signal);
   assert.equal(requests[10].body.msg_id,'draw-2');
-  assert.ok(!('content' in requests[10].body));
+  assert.equal(requests[10].body.content,' ');
   for (const [extension, signature] of [['gif','GIF89a123456'],['webp','RIFF1234WEBP']]) {
     const data = Buffer.from(signature);
     const segments = [{type:'image', data}];
@@ -112,7 +112,7 @@ test('official handshake waits for READY, checks heartbeat and sends only a pass
     await gateway.send({...target,replyToId:'second',repeat:true,segments},signal);
     assert.equal(requests.at(-2).body.file_name,'repeat.'+extension);
     assert.equal(requests.at(-2).body.file_data,data.toString('base64'));
-    assert.deepEqual(requests.at(-1).body,{msg_type:7,msg_id:'second',msg_seq:1,media:{file_info:'scoped-media-token'}});
+    assert.deepEqual(requests.at(-1).body,{msg_type:7,msg_id:'second',msg_seq:1,content:' ',media:{file_info:'scoped-media-token'}});
   }
   await assert.rejects(gateway.send({...target,segments:[{type:'image',data:Buffer.alloc(5*1024*1024)}]},signal),{code:'QQ_IMAGE_SIZE'});
   await assert.rejects(gateway.send({ groupId:'qq:999:group:G1', replyToId:example.id }, new AbortController().signal), { code:'QQ_TARGET' });

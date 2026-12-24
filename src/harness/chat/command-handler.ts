@@ -34,6 +34,18 @@ export class CommandHandler {
         if (this.ports.gateOnly?.(groupId) !== undefined) return 'observed';
         if (command.name === 'update')
           return this.updatePersonality(message, command.argument, permit, signal);
+        if (command.name === 'draw' && /^result$/i.test(command.argument)) {
+          if (message.clipped || !(this.ports.canReply?.(groupId) ?? true)) return 'skipped';
+          const send = (segments: Segment[]) => this.ports.output.send(
+            { groupId, replyToId: id, sourceIds: [id], segments }, signal,
+          );
+          const found = await this.drawing.queues.results.retrieve(
+            message, drawAccess?.registered() ?? false,
+            async image => { await send([{ type: 'image', data: image }]); },
+          );
+          if (!found) await send([{ type: 'text', text: '当前会话没有你可领取的成图。' }]);
+          return 'replied';
+        }
         const result = await executeCommand(
           command,
           message,
@@ -48,7 +60,7 @@ export class CommandHandler {
           signal,
         );
         signal.throwIfAborted();
-        if (!Array.isArray(result)) return this.drawing.submit(result, drawAccess, signal);
+        if (!Array.isArray(result)) return this.drawing.submit(result, drawAccess, signal, message.timestamp);
         const segments = result;
         if (!segments.length) return 'skipped';
         if (command.name === 'status' && !command.argument) {
@@ -60,7 +72,8 @@ export class CommandHandler {
         await this.ports.output.send({ groupId, replyToId: id, sourceIds: [id], segments }, signal);
         return 'replied';
       },
-      { resource: command.name === 'draw' && this.drawing.queues.configured ? drawAdmission : undefined },
+      { resource: command.name === 'draw' && !/^result$/i.test(command.argument) &&
+        this.drawing.queues.configured ? drawAdmission : undefined },
     ).id;
   }
 
