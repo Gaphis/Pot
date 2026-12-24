@@ -5,7 +5,7 @@ import type { Message } from './contracts.js';
 // admission to a second model timeline must not extend an attachment's life.
 const deadlines = new WeakMap<Message, number>();
 export function mediaDeadline(message: Message) {
-  if (message.isSelf || !message.attachments.length) return;
+  if (message.isSelf || !message.attachments?.length) return;
   let until = deadlines.get(message);
   if (until === undefined) {
     until = Date.now() + mediaMaxAge;

@@ -7,21 +7,26 @@ import type {ModelRouter} from './models.js';
 import {Scheduler} from './scheduler.js';
 
 export const mentionContextTokens=256000;
-const analysis=z.strictObject({
-  summary:z.string().trim().max(800),
-  sourceIds:z.array(z.string().max(64)).max(8),
-});
+const summary = z.string().trim().max(800);
+const analysis = z.union([
+  z.strictObject({summary, sourceIndexes:z.array(z.int().nonnegative()).max(8)}),
+  // Continue to accept exact IDs from an existing session.
+  z.strictObject({summary, sourceIds:z.array(z.string().max(64)).max(8)}),
+]);
 export type MentionContext =
   | {mode:'analyzed';summary:string;sourceIds:string[]}
   | {mode:'fallback';messages:{id:string;userId?:string;text:string;replyToId?:string;isSelf?:boolean}[]};
 
 export function parseAnalysis(text:string,recentIds:string[]):MentionContext {
-  const result=analysis.safeParse(JSON.parse(text.trim().replace(/^\x60{3}(?:json)?\s*|\s*\x60{3}$/gi,''))).data;
-  if(!result || !!result.summary!==!!result.sourceIds.length ||
-      result.sourceIds.some(id=>!recentIds.includes(id))){
-    throw new BridgeError('MENTION_RESULT','Invalid mention analysis.');
-  }
-  return {mode:'analyzed',summary:result.summary,sourceIds:[...new Set(result.sourceIds)]};
+  let raw: unknown;
+  try { raw = JSON.parse(text.trim().replace(/^\x60{3}(?:json)?\s*|\s*\x60{3}$/gi,'')); }
+  catch { throw new BridgeError('MENTION_JSON','Invalid mention response.'); }
+  const result = analysis.safeParse(raw).data;
+  if (!result) throw new BridgeError('MENTION_RESULT','Invalid mention analysis.');
+  const ids = 'sourceIds' in result ? result.sourceIds : result.sourceIndexes.map(index => recentIds[index]);
+  if (!!result.summary !== !!ids.length || !ids.every((id):id is string => !!id && recentIds.includes(id)))
+    throw new BridgeError('MENTION_SOURCE','Invalid mention sources.');
+  return {mode:'analyzed',summary:result.summary,sourceIds:[...new Set(ids)]};
 }
 
 // One reusable, separately compacted session per bot and group. The model
@@ -31,7 +36,7 @@ export class MentionAgent {
   readonly scheduler=new Scheduler(undefined,maxMentionRequests);
   constructor(private readonly models:Pick<ModelRouter,'roleReady'|'extractMention'>,private readonly config:Config,
     private readonly open?:(group:string)=>GateHistory,
-    private readonly report?:(group:string,mode:MentionContext['mode'],count:number)=>void) {}
+    private readonly report?:(group:string,mode:MentionContext['mode'],count:number,reason?:string)=>void) {}
 
   observe(message:Message,gate:GateHistory){
     if(!this.config.recentMessages)return;
@@ -61,27 +66,34 @@ export class MentionAgent {
       }))};
     };
     const pending:{value?:MentionContext;resume?:()=>void;cancel?:()=>void}={};
-    const ready=(value:MentionContext)=>{
+    const ready=(value:MentionContext,reason?:string)=>{
       pending.value=value;
-      this.report?.(group,value.mode,value.mode==='analyzed'?value.sourceIds.length:value.messages.length);
+      this.report?.(group,value.mode,value.mode==='analyzed'?value.sourceIds.length:value.messages.length,reason);
       pending.resume?.();
     };
     if(this.scheduler.pendingCount>=32 || !this.models.roleReady('mention')){
-      ready(fallback());
+      ready(fallback(),this.scheduler.pendingCount>=32?'队列繁忙':'模型未就绪');
       return pending;
     }
     const id=this.scheduler.enqueue('direct',group,[message.id],async signal=>{
       if(!allowed())return 'skipped';
       let result:MentionContext;
+      let reason:string|undefined;
       try {
         result=await this.models.extractMention(history,message,ids,signal);
-      } catch {
+      } catch (error) {
         signal.throwIfAborted();
+        const code = error instanceof BridgeError ? error.code : '';
+        const labels:Record<string,string> = {
+          MENTION_JSON:'返回内容不是 JSON', MENTION_RESULT:'返回结构不符', MENTION_SOURCE:'引用不匹配',
+          TIMEOUT:'请求超时', INCOMPLETE:'输出被截断', BUSY:'模型繁忙', RATE_LIMITED:'服务限流',
+        };
+        reason=Object.hasOwn(labels,code) ? labels[code] : '模型调用失败';
         result=fallback();
       }
       signal.throwIfAborted();
       if(!allowed() || history!==this.histories.get(group))return 'skipped';
-      ready(result);
+      ready(result,reason);
       return 'observed';
     });
     pending.cancel=()=>{this.scheduler.cancel(id);};

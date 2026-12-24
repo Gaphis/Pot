@@ -6,9 +6,10 @@ import type { Message } from './contracts.js';
 import { BridgeError } from '../bridge/protocol.js';
 import { loadConfig } from './config.js';
 import { MentionAgent } from './mention.js';
+import { GroupArchive } from './group-archive.js';
 import { Harness } from './harness.js';
 import { ScheduledTasks } from './scheduled-tasks.js';
-import {resolve,dirname} from 'node:path';
+import {resolve,dirname,basename} from 'node:path';
 import { ModelRouter } from './models.js';
 import { PiProvider } from './pi-provider.js';
 import { UsageMeter } from './usage.js';
@@ -49,6 +50,10 @@ async function run() {
     : undefined;
   const pi = receiveOnly ? undefined : new PiProvider(enabled);
   const meter = new UsageMeter();
+  const base = values.onebot && dirname(resolve(values.onebot));
+  const destinations = new Set(onebot?.destinations());
+  const archive = base ? new GroupArchive(resolve(base, basename(base) === 'config' ? '..' : '.', 'memory'),
+    group => destinations.has(group), () => emit({type:'error',code:'MESSAGE_ARCHIVE'})) : undefined;
   const schedules=values.onebot && !receiveOnly ?
     new ScheduledTasks(resolve(dirname(values.onebot),'scheduled-tasks.local.sqlite')) : undefined;
   try {
@@ -63,7 +68,9 @@ async function run() {
       mentions:onebot?new MentionAgent(models,config):undefined,
       models,schedules, memory: knowledge, search: knowledge,
       messages: onebot ? new InMemoryMessages(256) : undefined,
-      output: onebot ?? {
+      output: onebot && archive ? {
+        async send(reply, signal) { return archive.sent(reply, await onebot.send(reply, signal)); },
+      } : {
         async send(reply) { emit({ type: 'reply', ...reply }); },
       },
       onDecision(event) { emit({ type: 'gate', ...event }); },
@@ -80,6 +87,7 @@ async function run() {
       process.once('SIGTERM', stop);
       try {
         const receive = (message: Message) => {
+          if (archive && !archive.receive(message)) return;
           if (receiveOnly) {
             if (!message.isSelf && bot.messages.append(message)) emit({ type: 'received', id: message.id });
             return;
@@ -131,6 +139,7 @@ async function run() {
   } finally {
     const { session } = meter.snapshot();
     emit({ type: 'usage', session });
+    archive?.close();
     await schedules?.close();
     await pi?.close();
   }

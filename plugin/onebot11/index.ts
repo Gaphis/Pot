@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { WebSocket } from 'ws';
 import { qqAgent } from '../../network/qq.js';
 import { BridgeError } from '../../bridge/protocol.js';
-import type { Message, OutputAdapter, Reply } from '../../harness/contracts.js';
+import type { Delivery, Message, OutputAdapter, Reply } from '../../harness/contracts.js';
 import { decode, encode, settings, type Settings } from './codec.js';
 
 /** One WebSocket carries events and replies for multiple independent conversations. */
@@ -10,7 +10,7 @@ export class OneBot implements OutputAdapter {
   private readonly config: Settings;
   private socket?: WebSocket;
   private sequence = 0;
-  private readonly pending = new Map<string, (error?: string) => void>();
+  private readonly pending = new Map<string, (error?: string, receipt?: Delivery) => void>();
 
   private constructor(config: Settings) { this.config = config; }
 
@@ -32,7 +32,10 @@ export class OneBot implements OutputAdapter {
       }
       const finish = this.pending.get(frame?.echo);
       if (finish) {
-        finish(frame.status === 'ok' && frame.retcode === 0 ? undefined : 'ONEBOT_SEND');
+        const id = frame.data?.message_id;
+        const receipt = (Number.isSafeInteger(id) || (typeof id === 'string' && /^-?\d{1,20}$/.test(id)))
+          ? {id:String(id)} : undefined;
+        finish(frame.status === 'ok' && frame.retcode === 0 ? undefined : 'ONEBOT_SEND', receipt);
         return;
       }
       const message = decode(this.config, frame);
@@ -91,15 +94,15 @@ export class OneBot implements OutputAdapter {
     if (socket?.readyState !== WebSocket.OPEN) throw new BridgeError('ONEBOT_DISCONNECTED', 'Not connected.');
     const echo = String(++this.sequence);
     const frame = JSON.stringify({ ...encode(this.config, reply), echo });
-    await new Promise<void>((resolve, reject) => {
+    return new Promise<Delivery | void>((resolve, reject) => {
       const abort = () => finish('CANCELLED');
       const timer = setTimeout(() => finish('ONEBOT_TIMEOUT'), 10000);
-      const finish = (error?: string) => {
+      const finish = (error?: string, receipt?: Delivery) => {
         if (!this.pending.delete(echo)) return;
         clearTimeout(timer);
         signal.removeEventListener('abort', abort);
         if (error) reject(new BridgeError(error, 'OneBot send not confirmed.'));
-        else resolve();
+        else resolve(receipt);
       };
       this.pending.set(echo, finish);
       signal.addEventListener('abort', abort, { once: true });

@@ -159,9 +159,10 @@ export class GroupProfiles {
     const s=this.load(key);
     if(!s)return;
     s.profile=this.active(s.profile);
+    // Only the editor needs ref. Never expose source IDs, quotes or legacy
+    // evidence fields through the detail API.
     return {...display(s),markdown:s.revision?renderProfile(s.profile,info(s,this.scope)):'',
-      facts:s.profile.facts.map(f=>({...f,basisLabel:preferenceLabel(f.kind),
-        evidence:f.evidence.map(e=>({at:e.at,excerpt:e.excerpt}))}))};
+      facts:s.profile.facts.map(({ref,kind,topic,text})=>({ref,kind,topic,text,basisLabel:preferenceLabel(kind)}))};
   }
   topics(userId:string) {
     const s=this.load(memberKey(this.group,userId));
@@ -369,7 +370,7 @@ export class GroupProfiles {
     if(text){
       fact.text=text;
       if (isReplyPreference(fact)) fact.kind='replyManual';
-      fact.evidence=[{source:'manual-'+randomUUID(),at:Date.now(),excerpt:text}];
+      fact.evidence=[{source:'manual-'+randomUUID(),at:Date.now()}];
     }else{
       s.profile.facts=s.profile.facts.filter(f=>f!==fact);
       s.profile.summary=s.profile.summary.filter(v=>v!==ref);

@@ -11,7 +11,7 @@ import type { Retrieval } from './retrieval.js';
 import type { ScheduledReplies } from './scheduled-replies.js';
 import type { Outcome } from '../scheduler.js';
 
-type ReplyPorts = Pick<HarnessPorts, 'models' | 'output' | 'schedules' | 'capabilities'>;
+type ReplyPorts = Pick<HarnessPorts, 'models' | 'output' | 'schedules' | 'capabilities' | 'voice' | 'onVoiceFallback'>;
 export class ChatReplies {
   constructor(
     private readonly ports: ReplyPorts,
@@ -25,6 +25,7 @@ export class ChatReplies {
   private prepare(turn: SelectedTurn) {
     const { context, last } = turn;
     const { userId } = last;
+    context.voiceEnabled = !!this.ports.voice && /^qq:[^:]+:(group|friend):/.test(last.groupId);
     context.scheduleEnabled =
       context.scheduleEnabled &&
       context.triggers.every(
@@ -83,9 +84,12 @@ export class ChatReplies {
         },
         abort,
       );
-      const text = segments.map((s) => (s.type === 'text' ? s.text : '〔附件〕')).join(' ');
+      const text = segments.map(s => s.type === 'text' ? s.text :
+        s.type === 'voice' ? s.transcript ?? '〔语音〕' : '〔附件〕').join(' ');
 
       const attachments = segments.flatMap((s) => (s.type === 'asset' ? [s.asset] : []));
+      if (!receipt?.voiceFallback && segments.some(s => s.type === 'voice'))
+        attachments.push({id:'voice',kind:'audio/silk'});
       const delivered = this.conversations.delivered(groupId, live, receipt, text, replyToId, attachments);
       if (delivered) turn.trackReply(delivered);
     };
@@ -203,6 +207,9 @@ export class ChatReplies {
         },
         signal,
       );
+    }
+    if (answer.voice && context.voiceEnabled && this.ports.voice) {
+      return this.delegations.speak(assignment, this.ports.voice, answer.text, signal, this.ports.onVoiceFallback);
     }
     await send([{ type: 'text', text: answer.text }], signal);
     return 'replied';

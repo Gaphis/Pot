@@ -1,7 +1,7 @@
 import { basename, dirname, join } from 'node:path';
 import type { WebSocket } from 'ws';
 import { z } from 'zod';
-import type { Config } from '../harness/contracts.js';
+import type { Config, VoiceProvider } from '../harness/contracts.js';
 import { DrawingQueues, type DrawingProviders } from '../harness/drawings.js';
 import { mentionContextTokens } from '../harness/mention.js';
 import type { ModelRouter } from '../harness/models.js';
@@ -24,6 +24,7 @@ import { PersonalityUpdates, type PersonalityRuntime } from './personality.js';
 import { QQConnection } from './transport/qq.js';
 import { QQLoginStore } from './qq-login.js';
 import { Research } from './session/research.js';
+import { hash } from './profile-store.js';
 import { saveProfileLimit } from './profile-settings.js';
 import { InterestSettings } from './interest-settings.js';
 
@@ -37,6 +38,7 @@ export interface ControllerOptions {
   initialUrl: string;
   privateOnly?: boolean;
   images?: ImageCache;
+  voice?: VoiceProvider;
   perPeer?: boolean;
   web?: WebLookup;
   draw?: DrawingProviders;
@@ -135,6 +137,7 @@ export class Controller {
       privateOnly = false,
       images,
       perPeer = false,
+      voice,
       web,
       draw,
       contexts,
@@ -188,6 +191,7 @@ export class Controller {
     this.chat = new ChatSession({
       config,
       memoryRoot,
+      voice,
       models,
       events,
       connection,
@@ -285,6 +289,18 @@ export class Controller {
     await result;
   }
 
+  groupMessages(input: unknown) {
+    const {group, ...query} = z.strictObject({
+      group: z.string().regex(/^[a-f0-9]{64}$/),
+      before: z.int().positive().optional(),
+      limit: z.int().min(1).max(100).optional(),
+      query: z.string().trim().max(128).optional(),
+    }).parse(input);
+    const id = this.chat.archiveGroups().find(g => hash(g) === group);
+    if (!id) throw new InputError('该群当前未授权读取。');
+    return this.chat.archive.page(id, query);
+  }
+
   async readImage(digest: string) {
     this.events.expireMedia();
     if (
@@ -321,6 +337,8 @@ export class Controller {
       personality: this.personality?.snapshot(),
       background: live?.delegations.snapshot(gateLabel) ?? [],
       managed: access.managed,
+      archiveGroups: this.chat.archiveKeys(),
+      voiceEnabled: this.chat.voiceEnabled,
       revocationOnly: access.revocationOnly,
       dialogues: access
         .dialogues(true)
@@ -337,6 +355,7 @@ export class Controller {
       suspendedSending: access.suspendedSending,
       allowSend: access.canSend(),
       privateOnly: access.privateOnly,
+      historyWindowKiB: this.config.historyWindowKiB,
       gateContextTokens: this.config.gateContextTokens,
       mainContextTokens: this.config.mainContextTokens,
       mainContexts: Array.from(live?.mainHistories ?? [], ([id, h]) => ({

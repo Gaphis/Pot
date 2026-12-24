@@ -1,6 +1,7 @@
 import { BridgeError } from '../../bridge/protocol.js';
 import { answerSchema, buildContext, decisionSchema, structured, type ContextInput } from '../agents.js';
 import type { Role } from '../contracts.js';
+import { falseVoiceDependency, voiceTurn } from '../voice-tool.js';
 import { considersReply } from '../chat/topic-interest.js';
 import type { ModelExecutor } from './executor.js';
 
@@ -59,6 +60,7 @@ export function createChatModel(
         if (!engine.ready) throw err;
       }
     }
+    const voiceTool = role === 'main' && voiceTurn(input) ? true : undefined;
     const purpose = input.scheduleFeedback?.purpose;
     const scheduleTools =
       role === 'main' && input.scheduleEnabled && !input.followUp && !input.scheduled && !input.web
@@ -76,10 +78,12 @@ export function createChatModel(
         system,
         signal,
         scheduleTools,
+        voiceTool,
+        historyLayout: prepared.historyLayout,
         timeoutMs: engine.config.timeoutMs,
         cacheSessionId: timeline?.cacheSessionId ?? engine.session(role, input.triggers[0]?.groupId),
       },
-      ({ text }) => {
+      ({ text }, attempt) => {
         const decision = role === 'interest' ? structured(text, decisionSchema) : undefined;
         if (
           decision && considersReply(input.kind, decision) &&
@@ -90,6 +94,7 @@ export function createChatModel(
         }
         const answer = role === 'main' ? structured(text, answerSchema, true) : undefined;
         if (
+          (answer?.voice && !voiceTool) ||
           (answer?.acceptLookup && (!input.lookupOffer || input.followUp)) ||
           (answer?.webFetch && (!input.researchEnabled || input.web)) ||
           (input.scheduleFeedback &&
@@ -103,6 +108,13 @@ export function createChatModel(
           (answer?.schedule && (!input.scheduleEnabled || !sourceIds[answer.schedule.source]))
         ) {
           throw new BridgeError('INVALID_MAIN_SCHEMA', 'A final response cannot initiate another action.');
+        }
+        if (voiceTool && answer && !answer.voice && !answer.request && !answer.schedule &&
+            !answer.webFetch && !answer.draw && !answer.acceptLookup && falseVoiceDependency(answer.text)) {
+          if (attempt === 1 && engine.config.outputRetries > 0)
+            throw new BridgeError('VOICE_CAPABILITY', 'Incorrect dependency for local voice.');
+          const plain = answerSchema.parse({text:'这里配置了本地语音，这条先用文字回你。'});
+          return {text:JSON.stringify(plain),sourceIds,answer:plain,decision};
         }
         if (answer?.draw) {
           const draw = answer.draw,

@@ -3,6 +3,7 @@ import { createClient } from './client.js';
 import { connectionPanel } from './connection.js';
 import { drawingPanel } from './drawings.js';
 import { memberPanel } from './members.js';
+import { archivePanel } from './archive.js';
 import { messagePanel } from './messages.js';
 import { piLogin } from './pi-login.js';
 import { systemPanels } from './panels.js';
@@ -17,7 +18,7 @@ decorate();
 const labels = createLabels();
 const client = createClient(update);
 const connection = connectionPanel(client, labels);
-const globalPanels = [piLogin(client), systemPanels(client, labels), interestPanel(client), restartPanel(client)];
+const globalPanels = [archivePanel(labels), piLogin(client), systemPanels(client, labels), interestPanel(client), restartPanel(client)];
 const overview = dashboard(labels);
 const pages = {
   tasks: data => showScheduledTasks(data, labels),

@@ -11,6 +11,7 @@ import { ModelRouter } from '../harness/models.js';
 import { PiProvider } from '../harness/pi-provider.js';
 import { agentRole,piTargetFor,type PiSelection } from '../bridge/protocol.js';
 import { comfyProviders } from '../plugin/comfyui/index.js';
+import { localVoice } from './local-voice.js';
 import { ImageCache } from './images.js';
 import { WebAgent, WebLookup } from '../harness/web.js';
 import { Controller, InputError } from './controller.js';
@@ -108,6 +109,7 @@ const manager = new Controller({
   initialUrl: JSON.parse(readFileSync(root + 'onebot.json', 'utf8')).url,
   privateOnly: values['qq-private-send'],
   images: cache,
+  voice: localVoice(root + 'voice.local.json'),
   perPeer: true,
   web: search,
   draw: drawings,
@@ -139,7 +141,7 @@ for (const [filename, mime] of [
   ['index.html', 'text/html'], ['pot.svg', 'image/svg+xml'], ['landscape.svg','image/svg+xml'],
   ...['app','workspace','components'].map(name => [name + '.css', 'text/css'] as const),
   ...['app', 'dom', 'client', 'connection', 'drawings', 'members', 'messages', 'panels', 'pi-login', 'schedules', 'usage',
-    'navigation', 'dashboard', 'interest', 'reboot']
+    'navigation', 'dashboard', 'interest', 'reboot', 'archive']
     .map(name => [name + '.js', 'text/javascript'] as const),
 ] as const) {
   assets.set(filename === 'index.html' ? '/' : '/' + filename, {
@@ -237,6 +239,7 @@ const server = createServer({ requestTimeout: 10000, headersTimeout: 8000 }, asy
       res.once('close',restartProcess);
       return json(202,{restarting:true,instanceId});
     }
+    if(path==='/api/group-messages')return json(200,manager.groupMessages(body));
     if(path==='/api/profile-read')return json(200,manager.profileDetail(body));
     await manager.action(path.slice(5), body);
     return state();

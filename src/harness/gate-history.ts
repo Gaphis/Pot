@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { BridgeError, maxFrameBytes, mediaMaxAge, type TokenUsage } from '../bridge/protocol.js';
+import { historyWindow, type HistoryWindow } from './history-window.js';
 import { mediaDeadline } from './media-retention.js';
 import type { Message, Trigger } from './contracts.js';
 import { savedTopics, TopicInterest } from './chat/topic-interest.js';
@@ -11,8 +12,14 @@ import { boundedText, digestHistory, type Compaction, type GateSummary } from '.
 const frameBytes = maxFrameBytes - 4096;
 const threshold = 0.9;
 const overhead = 128;
-function prefix(summary?: GateSummary) {
-  return summary ? '{"historySummary":' + JSON.stringify({covered:summary.covered,text:summary.text}) + ',"messages":[' : '{"messages":[';
+function prefix(summary?: GateSummary, window?: {omitted:number; linked:number; excerpts:string}) {
+  const covered = window ? window.omitted + window.linked : 0;
+  if (!summary && !covered) return '{"messages":[';
+  return '{"historySummary":' + JSON.stringify({
+    covered: (summary?.covered ?? 0) + covered,
+    text: summary?.text ?? window?.excerpts,
+    excerpts: summary && window?.excerpts || undefined,
+  }) + ',"messages":[';
 }
 
 function escapedBytes(value: string) {
@@ -45,7 +52,7 @@ function encode(message: Message, seq: number, text = message.text, minimal = fa
     text,
   });
   const self = message.isSelf ? {id, timestamp} : undefined;
-  return { seq, json, self, expires, bytes: Buffer.byteLength(json) + 1, wire: escapedBytes(json) + 1 };
+  return { seq, id, json, self, expires, bytes: Buffer.byteLength(json) + 1, wire: escapedBytes(json) + 1 };
 }
 
 type Row = ReturnType<typeof encode>;
@@ -128,7 +135,7 @@ export class GateHistory {
         ? Math.min(Date.now() + mediaMaxAge, deadlines.get(this.seq) ?? (data.timestamp ?? 0) * 1000 + mediaMaxAge)
         : undefined;
       if (expires !== undefined) this.nextExpiry = Math.min(this.nextExpiry, expires);
-      const row = { seq: ++this.seq, json, self, expires, bytes, wire };
+      const row = { seq: ++this.seq, id:data.id as string, json, self, expires, bytes, wire };
       this.wire += row.wire;
       this.rows.push(row);
     }
@@ -186,7 +193,20 @@ export class GateHistory {
     if(!row || !limit)return [];
     const end=row.seq-(this.rows[0]?.seq??Infinity);
     if(end<=0 || this.rows[end]!==row)return [];
-    return this.rows.slice(Math.max(0,end-limit),end).map(r=>JSON.parse(r.json) as Message);
+    const recent = this.rows.slice(Math.max(0,end-limit),end);
+    // A direct quote may be outside the ordinary recent window. Resolve it
+    // strictly before this @ in the same group, never from a later arrival.
+    if (this.mode === 'mention' && message.replyToId) {
+      const id = shortId(message.replyToId, message.groupId);
+      if (!recent.some(r => r.id === id)) {
+        const linked = this.rows.find(r => r.seq < row.seq && r.id === id);
+        if (linked) {
+          if (recent.length >= limit) recent.shift();
+          recent.unshift(linked);
+        }
+      }
+    }
+    return recent.map(r=>JSON.parse(r.json) as Message);
   }
 
   // Search only the prefix visible at this turn. Explicit reply links can
@@ -244,6 +264,7 @@ export class GateHistory {
   private latest = 0;
   private lastInput?: number;
   private lastMessages = 0;
+  private lastOmitted = 0;
 
   append(message: Message) {
     this.expireMedia();
@@ -297,13 +318,13 @@ export class GateHistory {
 
   stats() {
     return {
-      messages:this.lastMessages, retained:this.rows.length, restored:this.restored, inputTokens:this.lastInput,
+      messages:this.lastMessages, omitted:this.lastOmitted, retained:this.rows.length, restored:this.restored, inputTokens:this.lastInput,
       compactions:this.compactions, summarized:this.summary?.covered ?? 0,
       refined:this.refined, clippedBatches:this.clips,
     };
   }
 
-  prepare(system: string, kind: Trigger, triggers: Message[], limit: number, output: number, supplemental?:object) {
+  prepare(system: string, kind: Trigger, triggers: Message[], limit: number, output: number, supplemental?:object, window?:HistoryWindow) {
     this.expireMedia();
     const selected = triggers.map(m => this.records.get(m)!);
     const start = selected[0]!.seq;
@@ -378,16 +399,30 @@ export class GateHistory {
         this.clips++;
       }
     }
-    const body = rows.map(row => row.json).join(',') + tail;
-    function render() { return prefix(history) + body; }
+    let view = window && !detached ? historyWindow(rows,start,window,
+      triggers.flatMap(m => [m.replyToId, m.quoteSourceId].flatMap(id => id ? [shortId(id,m.groupId)] : [])),
+    ) : undefined;
+    if (view) {
+      // An extract must not turn an already bounded request into an overflow.
+      const windowCost = Buffer.byteLength(prefix(history,view)) - Buffer.byteLength(prefix(history));
+      const saved = rows.reduce((n,row) => n+row.bytes,0) -
+        view.messages.reduce((n,json) => n+Buffer.byteLength(json)+1,0);
+      if (saved <= windowCost + 64) view = undefined;
+      else reusable = false; // A window measurement cannot price the full timeline.
+    }
+    const body = (view?.messages ?? rows.map(row => row.json)).join(',') + tail;
+    function render() { return prefix(history,view) + body; }
     const record = (usage?: TokenUsage) => {
       const input = usage && usage.input + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0);
-      this.lastMessages = rows.length;
+      this.lastMessages = view?.messages.length ?? rows.length;
+      this.lastOmitted = view?.omitted ?? 0;
       this.lastInput = input || undefined;
       if (reusable && input && end >= this.latest && this.rows[0] === rows[0] && this.summary === history) {
         this.checkpoint = { first:rows[0]!.seq,last:end,tokens:input };
       }
     };
-    return {system,content:render(),sourceIds:triggers.map(m=>m.id),record,compaction};
+    const past = rows.findIndex(row => row.seq === start) - (view?.omitted ?? 0);
+    const historyLayout = past > 0 && limit >= 16384 ? {past, linked:view?.linked ?? 0} : undefined;
+    return {system,content:render(),sourceIds:triggers.map(m=>m.id),record,compaction,historyLayout};
   }
 }

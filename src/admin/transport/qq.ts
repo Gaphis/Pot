@@ -197,6 +197,9 @@ export class QQConnection {
           '腾讯已确认机器人' + (joined ? '加入群聊' : '退出群聊') + ' · ' + gateLabel(groupId),
         );
       },
+      voice: message => {
+        if (this.gateway === gateway) chat.recordVoice(message);
+      },
       receive: (peer, message, images, sender) => {
         if (this.gateway !== gateway || message.groupId !== ['qq', login.appId, peer.kind, peer.id].join(':'))
           return;

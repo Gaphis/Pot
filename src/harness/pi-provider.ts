@@ -8,6 +8,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { agentRole,BridgeError,maxBridgeRequests,maxFrameBytes,piSelection,piTargetFor,usageSchema,webResults,webLinks,webFetchResult,webFetchTask,type WebFetchTask,type PiSelection } from '../bridge/protocol.js';
+import { codexHistory, HistoryPrefixes } from './codex-history.js';
 import type { ModelProvider, ModelRequest, ModelResult, ModelTarget } from './contracts.js';
 
 type Frame = {id:string; progress?:true; result?:Record<string,unknown>; error?:{code:string;message:string;usage?:unknown}};
@@ -28,6 +29,7 @@ export class PiProvider implements ModelProvider {
   onHealth?: (ready: boolean, selection?: PiSelection) => void;
   get ready() { return this.healthy && !this.stopped; }
   private sequence = 0;
+  private prefixes?: HistoryPrefixes;
   private readonly enabled = new Set<ModelTarget['provider']>();
   private readonly native:boolean;
 
@@ -197,17 +199,24 @@ export class PiProvider implements ModelProvider {
 
   private completeFrame(request: ModelRequest, target: ModelTarget, captionId?: string): Promise<ModelResult> {
     const { system, signal, content, timeoutMs } = request;
-    const jsonObject = !request.imageSha256 && !request.scheduleTools && target.provider==='deepseek' && ['main','interest','mention','personality'].includes(request.role) ? true : undefined;
-    const params = { ...target, role:this.native||request.scheduleTools?request.role:undefined,system, jsonObject,
-      webSearch:request.webSearch,scheduleTools:request.scheduleTools,
+    const jsonObject = !request.imageSha256 && !request.scheduleTools && !request.voiceTool && target.provider==='deepseek' && ['main','interest','mention','personality'].includes(request.role) ? true : undefined;
+    const parts = this.native && target.provider === 'openai-codex' ? codexHistory(request) : undefined;
+    const params = { ...target, role:this.native||request.scheduleTools||request.voiceTool?request.role:undefined,
+      system: parts ? system + '\n同一会话按先后分成多段 JSON，依次合并各段 messages。前面各段仅作历史资料，只有最后一段的 triggerIds 指定本轮。linkedHistory 是额外引用的更早记录。' : system,
+      jsonObject,
+      webSearch:request.webSearch,scheduleTools:request.scheduleTools,voiceTool:request.voiceTool,
       sessionId:this.native && target.provider==='openai-codex'?request.cacheSessionId:undefined,
-      imageSha256: request.imageSha256, captionId, messages: [{ role: 'user', content }], timeoutMs };
+      imageSha256: request.imageSha256, captionId, messages: parts ?? [{ role: 'user', content }], timeoutMs };
+    const historyPrefix = parts && params.sessionId
+      ? (this.prefixes ??= new HistoryPrefixes()).compare(params.sessionId, target, params.system, request.scheduleTools, parts, request.voiceTool)
+      : undefined;
     return this.exchange('complete',params,signal,timeoutMs,(result,usage)=>{
       if (result.stopReason !== 'stop') throw new BridgeError('INCOMPLETE', 'Model response was truncated.', usage);
       if (typeof result.text !== 'string') throw new BridgeError('PROTOCOL_ERROR','Missing text.');
       const sources = request.webSearch ? webLinks.safeParse(result.sources) : undefined;
       if (sources && !sources.success) throw new BridgeError('WEB_SEARCH_RESPONSE','Invalid search links.',usage);
-      return {text:result.text,usage,samples:typeof result.samples==='number'?result.samples:undefined,
+      return {text:result.text,usage,...(historyPrefix && {historyPrefix}),
+        ...(typeof result.voiceDeclared==='boolean' && {voiceDeclared:result.voiceDeclared}),samples:typeof result.samples==='number'?result.samples:undefined,
         ...(sources ? {sources:sources.data} : {})};
     },request.onProgress);
   }

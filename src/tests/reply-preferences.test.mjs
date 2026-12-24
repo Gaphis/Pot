@@ -58,7 +58,13 @@ test('a single signal never guides a response, repeated feedback across refreshe
   store=new GroupProfiles(root,room,6,7);
   submit(2,'这次太长了，短一点',preference('inferred',[item('s1','太长了')],{supportingRef:pending.ref}));
   assert.match(store.detail(key).markdown,/## 回复偏好[\s\S]*多次反馈推断/);
-  assert.equal(store.detail(key).facts[0].evidence.length,2);
+  const detail=store.detail(key);
+  assert.equal(Object.hasOwn(detail.facts[0],'evidence'),false);
+  assert.doesNotMatch(JSON.stringify(detail),/刚才回复有点长|这次太长了|太长了|excerpt/);
+  assert.doesNotMatch(detail.markdown,/来源索引|C\d+|E\d+/);
+  const published=store.load(key).profile.facts[0];
+  assert.equal(published.evidence.length,2);
+  assert.ok(published.evidence.every(e=>Object.keys(e).sort().join(',')==='at,source'));
   assert.deepEqual(JSON.parse(store.read(who,1,'')).replyPreferences.inferred,['篇幅 · 闲聊时偏好短句']);
   assert.equal(store.read('other',1,''),undefined);
   store.withdraw('1');
@@ -99,4 +105,23 @@ test('tight response budgets keep complete explicit guidance before inferred pre
   const data=JSON.parse(request.content);
   assert.deepEqual(JSON.parse(data.profile).replyPreferences,{explicit:['结构 · 结论优先'],inferred:[]});
   assert.match(request.system,/优先本轮明确要求/);
+});
+
+test('profile conclusions must summarize the speaker, keeping short names and rejecting copied sentences',()=>{
+  const sentence='下次讲技术问题的时候能不能先说结果再解释原因';
+  const rows=events(sentence,'叫我小风');
+  const evidence=[item('s1',sentence)];
+  for(const text of [sentence,'用户说“'+sentence+'”']){
+    const copied=preference('explicit',evidence,{topic:'结构',text});
+    assert.throws(()=>applyProfile(emptyProfile(),rows,result([copied])),{code:'PROFILE_INVALID'});
+  }
+  const concise=preference('explicit',evidence,{topic:'结构',text:'技术问题先给结论，再解释原因'});
+  const address={kind:'address',topic:'称呼',text:'小风',evidence:[item('s2','小风')]};
+  const profile=applyProfile(emptyProfile(),rows,result([concise],{facts:[address],summary:[0]}));
+  assert.ok(!JSON.stringify(profile).includes(sentence));
+  assert.doesNotMatch(JSON.stringify(profile),/excerpt/);
+  const current=readProfile(profile,1,'','speaker');
+  assert.match(current,/小风/);
+  assert.match(current,/技术问题先给结论/);
+  assert.doesNotMatch(current,/下次讲技术问题|来源索引|evidence|C01/);
 });

@@ -1,0 +1,180 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { GroupArchive } from '../../bin/harness/group-archive.js';
+import { hash, sourceKey } from '../../bin/admin/profile-store.js';
+import { memberKey, idFor } from '../../bin/admin/members.js';
+import { fingerprint } from '../../bin/bridge/image-file.js';
+import { Controller } from '../../bin/admin/controller.js';
+import { ImageCache } from '../../bin/admin/images.js';
+import { loadConfig } from '../../bin/harness/config.js';
+import { translate, QQGateway } from '../../bin/plugin/qq/gateway.js';
+import { decode } from '../../bin/plugin/onebot11/codec.js';
+import { directRouter } from './role-fixtures.mjs';
+
+const config = loadConfig(new URL('../../config/harness.json',import.meta.url));
+const group = 'qq:123:group:G';
+const at = Date.now();
+const image = Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'),Buffer.from('sensitive image bytes')]);
+const message = (id,text,extra={}) => ({
+  id:String(id),groupId:group,userId:'secret-member',text,timestamp:at,attachments:[],...extra,
+});
+function folder(t) {
+  const dir = mkdtempSync(join(tmpdir(),'pot-archive-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  return dir;
+}
+function open(t,dir,allowed=()=>true) {
+  const archive = new GroupArchive(dir,allowed,()=>assert.fail('storage unavailable'));
+  t.after(()=>archive.close());
+  return archive;
+}
+
+test('group history survives restart, paginates beyond the live window and scopes identity and reply links',t=>{
+  const dir=folder(t);
+  const first=open(t,dir);
+  const other='qq:123:group:H';
+  const alt='qq:456:group:G';
+  first.receive(message(0,'start %_中文'),{current:hash('opaque-idx')});
+  first.receive(message(0,'elsewhere',{groupId:other}));
+  first.receive(message(0,'another bot',{groupId:alt}));
+  first.receive(message(1,'skip',{groupId:'qq:123:friend:G'}));
+  for(let i=1;i<=270;i++)first.receive(message(i,'entry '+i));
+  first.close();
+  const archive=open(t,dir);
+  assert.equal(archive.receive(message(0,'replayed')),false);
+  archive.receive(message(271,'reply'),{parent:hash('opaque-idx')});
+  const page=archive.page(group,{limit:2});
+  assert.deepEqual(page.items.map(r=>r.text),['reply','entry 270']);
+  assert.equal(page.items[0].reply,sourceKey(group,'0'));
+  assert.deepEqual(archive.page(group,{before:page.before,limit:2}).items.map(r=>r.text),['entry 269','entry 268']);
+  const found=archive.page(group,{query:'%_中文'}).items;
+  assert.equal(found.length,1);
+  assert.equal(found[0].sender,idFor(memberKey(group,'secret-member')));
+  assert.notEqual(archive.page(other).items[0].sender,found[0].sender);
+  assert.equal(archive.page(alt).items[0].text,'another bot');
+  assert.throws(()=>archive.page('qq:123:friend:G'));
+  assert.equal(readdirSync(join(dir,'groups')).length,3);
+});
+
+test('group database and WAL never receive media payloads, temporary URLs, credentials or nested transcripts',t=>{
+  const dir=folder(t);
+  const archive=open(t,dir);
+  const secret='do-not-store';
+  const mediaURL='https://cdn.example/'+secret+'?rkey='+secret;
+  archive.receive(message('first','caption '+mediaURL,{
+    embedded:[{text:secret,path:'1',kind:'forward'}],
+    attachments:[{kind:'image/png',id:mediaURL,description:secret},{id:'temp-'+secret,kind:'audio'}],
+  }));
+  archive.image(message('first',''),mediaURL,fingerprint(image));
+  archive.receive(message(2,'/draw auth '+secret));
+  archive.receive(message(3,'/update personality '+secret));
+  archive.receive(message(4,'quote /draw auth '+secret));
+  archive.sent({groupId:group,replyToId:'first',segments:[
+    {type:'text',text:'ok'},{type:'image',data:image},
+  ]},{id:'bot-reply',reference:hash(secret)});
+  const items=archive.page(group).items;
+  assert.equal(items.length,3);
+  assert.equal(items[0].sender,null);
+  assert.equal(items[0].reply,items[2].id);
+  assert.equal(items[0].media[0].sha256,fingerprint(image));
+  assert.equal(items[2].media[0].sha256,fingerprint(image));
+  assert.deepEqual(items[2].media.map(a=>a.kind),['image','audio','forward']);
+  assert.equal(new Set(items[2].media.map(a=>a.id)).size,3);
+  const storage=join(dir,'groups',hash(group));
+  const check=()=>{
+    for(const name of readdirSync(storage)){
+      const path=join(storage,name);
+      assert.match(name,/^messages\.sqlite(?:-(?:shm|wal))?$/);
+      const raw=readFileSync(path);
+      for(const value of [secret,mediaURL,'secret-member','sensitive image bytes',image.toString('base64')])
+        assert.equal(raw.includes(value),false);
+    }
+  };
+  check();
+  archive.close();
+  check();
+  if(process.platform!=='win32')assert.equal(statSync(join(storage,'messages.sqlite')).mode&0o777,0o600);
+});
+
+test('OneBot media-only messages have unique opaque references and failed storage leaves chat available',t=>{
+  const dir=folder(t);
+  const archive=open(t,dir);
+  const m=decode({selfId:'123',groups:['99'],friends:[]},{
+    post_type:'message',message_type:'group',time:123,self_id:123,user_id:5,group_id:99,message_id:8,
+    message:['image','record','video','file'].map(type=>({type,data:{file:'base64://opaque',url:'https://private'}})),
+  });
+  archive.receive(m);
+  const item=archive.page(m.groupId).items[0];
+  assert.deepEqual(item.media.map(a=>a.kind),['image','audio','video','file']);
+  assert.ok(item.media.every(a=>/^[a-f0-9]{64}$/.test(a.id)));
+  assert.doesNotMatch(JSON.stringify(item),/opaque|private/);
+  const invalid=join(dir,'bad');
+  writeFileSync(invalid,'blocked');
+  let warnings=0;
+  const failed=new GroupArchive(invalid,()=>true,()=>warnings++);
+  assert.equal(failed.receive(m),true);
+  assert.equal(failed.receive(m),true);
+  assert.equal(warnings,1);
+});
+
+test('QQ archive follows read permissions, includes voice and confirmed responses and survives a session restart',async t=>{
+  const dir=folder(t);
+  const models=directRouter(config);
+  const images=new ImageCache(join(dir,'cache'),config.imageCache,models,async()=>image);
+  let hooks;
+  t.mock.method(QQGateway.prototype,'start',async function(){hooks=this.hooks;hooks.online('test');});
+  t.mock.method(QQGateway.prototype,'send',async r=>{
+    if(r.replyToId==='bad')throw Error('offline');
+    return {id:'reply-'+r.replyToId};
+  });
+  const panel=new Controller({config,file:join(dir,'admin.local.json'),models,allowSend:true,
+    initialUrl:'ws://127.0.0.1:6700',perPeer:true,images});
+  t.after(async()=>{await panel.shutdown();images.close();});
+  const connect=()=>panel.action('qq-connect',{appId:'123',appSecret:'test-only-fixture'});
+  const mode=(read,reply)=>panel.action('qq-mode',{appId:'123',kind:'group',id:'G',read,reply});
+  const query={group:hash(group)};
+  const rows=()=>panel.groupMessages(query).items;
+  const push=(id,content,attachments=[])=>{
+    const frame=translate('123','GROUP_AT_MESSAGE_CREATE',{
+      id,content,group_openid:'G',author:{member_openid:'M'},timestamp:new Date().toISOString(),attachments,
+    },hooks.voice);
+    if(frame)hooks.receive(frame.peer,frame.message,frame.images,frame.sender);
+  };
+  await connect();
+  push('unread','not authorized');
+  assert.throws(rows);
+  assert.equal(existsSync(join(dir,'memory','groups',hash(group),'messages.sqlite')),false);
+  await mode(true,false);
+  push('v','',[{content_type:'voice',url:'private',asr_refer_text:'private'}]);
+  push('a','hello',[{content_type:'image/png',url:'fixture'}]);
+  await panel.live.flush();
+  assert.equal(rows().length,2);
+  assert.equal(rows()[0].media[0].sha256,fingerprint(image));
+  assert.equal(rows()[1].media[0].kind,'audio');
+  assert.equal(panel.snapshot().counts.sent,0);
+  await mode(true,true);
+  push('ok','question');
+  await panel.live.flush();
+  assert.equal(rows()[0].sender,null);
+  assert.equal(rows()[0].reply,rows()[1].id);
+  push('bad','unsent');
+  await panel.live.flush();
+  assert.equal(rows().length,5);
+  await panel.action('disconnect',{});
+  assert.throws(rows);
+  await connect();
+  push('ok','question');
+  await panel.live.flush();
+  assert.equal(rows().length,5);
+  assert.equal(panel.snapshot().counts.sent,1);
+  await mode(false,false);
+  push('revoked','no');
+  assert.throws(rows);
+  await mode(true,false);
+  assert.equal(rows().length,5);
+  assert.throws(()=>panel.groupMessages({group:'../other'}));
+  assert.throws(()=>panel.groupMessages({...query,limit:101}));
+});

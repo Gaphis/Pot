@@ -149,9 +149,8 @@ export function memberPanel({ act }, { scopeTitle }) {
           row.append(
             element('b', (f.basisLabel ? '回复偏好 · ' + f.basisLabel :
               f.kind === 'activity' ? '近期话题' : f.kind === 'communication' ? '本人表达习惯' : '长期特征') +
-              ' · ' + f.ref + ' · ' + f.topic),
+              ' · ' + f.topic),
             element('p', f.text),
-            ...f.evidence.map((e) => element('p', prettyDate(e.at) + ' · ' + e.excerpt, 'hint')),
             control('纠正', () => {
               const v = prompt('修正本条内容（最多 80 字）', f.text)?.trim();
               if (v && v !== f.text) submit(v);

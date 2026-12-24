@@ -31,6 +31,7 @@ async function atomic(path: string, data: Buffer | string) {
 // Original bytes and completed descriptions are content-addressed. Recognition history
 // is partitioned by conversation. No raw QQ identifiers or signed URLs go to disk.
 export class ImageCache {
+  onOriginal?: (message: Message, assetId: string, digest: string) => void;
   private readonly items = new Map<string, Item>();
   private readonly leftovers = new Map<string,number>();
   private readonly contexts = new Map<string, RecognitionContext>();
@@ -287,6 +288,7 @@ export class ImageCache {
       let files = this.bindings.get(message);
       if (!files) this.bindings.set(message, files = new Map());
       files.set(id, key);
+      this.onOriginal?.(message, id, key);
       return bytes;
     });
   }

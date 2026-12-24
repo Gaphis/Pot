@@ -286,17 +286,26 @@ test('forward OneBot probes identity and online status, filters and receives wit
   assert.deepEqual(idle.counts, { received: 1, replies: 0, sent: 0 });
   assert.equal(idle.usage.session.calls, 0);
   assert.equal(idle.allowSend, false);
+  assert.equal(idle.archiveGroups.length,1);
+  const group=idle.archiveGroups[0].key;
+  assert.match(group,/^[0-9a-f]{64}$/);
+  assert.deepEqual((await api('group-messages',{group,query:'测试'})).items.map(r=>r.text),['测试']);
+  assert.equal((await raw('group-messages',{group:'0'.repeat(64)})).status,400);
+  assert.equal((await raw('group-messages',{group},{Origin:'https://invalid.example'})).status,403);
   assert.equal((await raw('send-mode', { enabled: true })).status, 400);
   assert.deepEqual(calls.map(c => c.action).sort(), ['get_login_info', 'get_status']);
   ws.send(JSON.stringify({ post_type: 'meta_event', meta_event_type: 'heartbeat', status: { online: false } }));
   assert.match((await until(s => s.phase === 'retrying')).detail, /已离线/);
+  assert.equal((await raw('group-messages',{group})).status,400);
   const [again, request] = await once(server,'connection');
   assert.equal(request.headers.authorization,'Bearer demo-access');
   await until(s => s.phase === 'online');
   again.send(event(3));
   again.send(event(4));
   assert.equal((await until(s=>s.counts.received>=2)).counts.received,2);
+  assert.equal((await api('group-messages',{group})).items.length,2);
   await api('disconnect',{});
+  assert.equal((await raw('group-messages',{group})).status,400);
 });
 
 test('admin usage includes interest and main through the SDK with simulated DeepSeek cache hits', async t => {

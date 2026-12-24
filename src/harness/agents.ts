@@ -6,6 +6,7 @@ import { shortId, type GateHistory } from './gate-history.js';
 import { beijing, type ScheduleFeedback } from './timing.js';
 import type { DrawAccess } from './commands.js';
 import type { Config, Evidence, Message, Role, Trigger, TopicOption } from './contracts.js';
+import { voiceTurn } from './voice-tool.js';
 import { systemPrompt } from './models/prompts.js';
 import type { InterestHint } from './chat/topic-interest.js';
 
@@ -35,6 +36,7 @@ export interface ContextInput {
   mention?: MentionContext;
   followUp?: boolean;
   web?: WebEvidence;
+  voiceEnabled?: boolean;
   drawEnabled?: boolean;
   drawOptions?: { source: number; reference: DrawAccess['referenceKind'] | 'none' }[];
 }
@@ -78,6 +80,7 @@ export function buildContext(config: Config, role: Role, input: ContextInput, ou
       ? {
           today: day,
           interest: input.interest,
+          voiceReply: voiceTurn(input) ? {tool:'reply_voice', available:true} : undefined,
           lookupOffer: input.lookupOffer,
           now:
             input.scheduleEnabled || input.scheduleFeedback || input.scheduled
@@ -123,6 +126,11 @@ export function buildContext(config: Config, role: Role, input: ContextInput, ou
       main ? config.mainContextTokens : config.gateContextTokens,
       output,
       tail,
+      {
+        kib: main ? config.historyWindowKiB.main : config.historyWindowKiB.interest,
+        keep: config.recentMessages,
+        pins: main ? undefined : input.imageOptions?.map(option => option.messageId),
+      },
     );
   }
   const budget = config.maxContextChars;
@@ -214,5 +222,5 @@ export function buildContext(config: Config, role: Role, input: ContextInput, ou
     }
   }
   const sourceIds = input.triggers.slice(-data.triggers.length).map((m) => m.id);
-  return { system, content: JSON.stringify(data), sourceIds, record: undefined, compaction: undefined };
+  return { system, content: JSON.stringify(data), sourceIds, record: undefined, compaction: undefined, historyLayout: undefined };
 }

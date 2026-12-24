@@ -28,6 +28,7 @@ export const answerSchema = z
     profileHints: hints,
     text: z.string().trim().min(1).optional(),
     acceptLookup: z.literal(true).optional(),
+    voice: z.boolean().optional(),
     request: capabilitySchema.optional(),
     schedule: scheduleTool.optional(),
     webFetch: z
@@ -44,6 +45,8 @@ export const answerSchema = z
       })
       .optional(),
   })
+  .refine(value => !value.voice ||
+    (!!value.text && !value.acceptLookup && !value.schedule && !value.webFetch && !value.request && !value.draw))
   .refine((value) => !value.acceptLookup ||
     (!!value.text && !value.schedule && !value.webFetch && !value.request && !value.draw))
   .refine((value) =>

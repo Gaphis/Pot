@@ -92,6 +92,7 @@ const completion = modelSchema.extend({
   role:agentRole.optional(),
   webSearch:z.literal(true).optional(),
   scheduleTools:z.enum(['initial','update','cancel','result']).optional(),
+  voiceTool:z.literal(true).optional(),
   sessionId:z.uuidv4().optional(),
   jsonObject: z.boolean().optional(),
   captionId: z.uuidv4().optional(),

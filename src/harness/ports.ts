@@ -6,6 +6,7 @@ import type {
   ProfileStore,
   SearchBackend,
   TaskRunner,
+  VoiceProvider,
 } from './contracts.js';
 import type { imageSources, Detail, ImagePlan } from './image-query.js';
 import type { GateHistory, Timeline } from './gate-history.js';
@@ -27,6 +28,8 @@ export interface HarnessPorts {
   mentions?: MentionAgent;
   onlineSince?: () => number;
   output: OutputAdapter;
+  voice?: VoiceProvider;
+  onVoiceFallback?: (group: string, reason: string) => void;
   repeatImage?: Original;
   messages?: MessageStore;
   mainHistories?: Map<string, GateHistory>;

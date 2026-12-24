@@ -59,7 +59,7 @@ export function decode(config: Settings, frame: unknown): Message | undefined {
         const ref = id.safeParse(data.id);
         if (ref.success) result.replyToId = ref.data;
       }
-      if (['image', 'record', 'video', 'file'].includes(type)) {
+      if (['image', 'record', 'audio', 'video', 'file', 'forward', 'face', 'sticker'].includes(type) && result.attachments.length < 32) {
         result.attachments.push({ id: m.message_id + '.' + index, kind: type });
       }
     }
@@ -77,7 +77,7 @@ export function encode(config: Settings, reply: Reply) {
       !allowed(config, kind, peer)) throw new Error('Unexpected OneBot destination');
   const text = reply.segments.filter(s => s.type === 'text').map(s => s.text).join('\n');
   const images=reply.segments.filter(s=>s.type==='image');
-  if (images.length>1 || (!text.trim() && !images.length) || reply.segments.some(s=>s.type==='asset')) {
+  if (images.length>1 || (!text.trim() && !images.length) || reply.segments.some(s=>s.type==='asset'||s.type==='voice')) {
     throw new Error('Expected text or one image');
   }
   const group = kind === 'group';

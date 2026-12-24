@@ -138,6 +138,7 @@ export function messagePanel({ act }, labels) {
         ' · 已拦截 ' +
         web.blocked +
         ('partial' in web ? ' · 部分成功 ' + web.partial + ' · 已取消 ' + web.cancelled : '');
+    $('voiceStats').hidden = !state.voiceEnabled;
     const images = state.official && state.images;
     $('imageStats').hidden = !images;
     const vision = state.agentModels?.vision;

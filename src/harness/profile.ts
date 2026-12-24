@@ -30,7 +30,7 @@ export interface ProfileEvent {
 }
 export interface Fact {
   ref:string; kind:string; topic:string; text:string;
-  evidence:{ source:string; excerpt:string; at:number }[];
+  evidence:{ source:string; at:number }[];
 }
 export interface Profile {
   facts:Fact[]; summary:string[]; serial:number;
@@ -59,7 +59,12 @@ export function separateProfile(p:Profile,cutoff=0) {
 
 export function currentProfile(p:Profile,cutoff:number):Profile {
   const {stable,recent,summary,preferences}=separateProfile(p,cutoff);
-  return {serial:p.serial,facts:[...stable,...recent,...preferences],summary};
+  // Older snapshots may still contain excerpts. Do not carry them into
+  // the next draft, published version or readable profile.
+  const facts=[...stable,...recent,...preferences].map(f=>({
+    ...f,evidence:f.evidence.map(({source,at})=>({source,at})),
+  }));
+  return {serial:p.serial,facts,summary};
 }
 
 export function profileInput(profile:Profile,revision:number, stats:Stats, events:ProfileEvent[]) {
@@ -89,15 +94,27 @@ export function applyProfile(previous:Profile,events:ProfileEvent[],raw:string):
     old.delete(id);
     return item;
   }
-  function confirm(s:z.infer<typeof support>) {
+  function confirm(s:z.infer<typeof support>, conclusion?:string) {
     const e=events[Number(s.source.slice(1))-1];
     if(!e || !e.body.includes(s.excerpt))return reject();
-    return {source:e.source,at:e.at,excerpt:s.excerpt};
+    if(conclusion) {
+      // Reject full-sentence copies, including quotes with a short preface.
+      // Short names and phrases can legitimately coincide with the source.
+      const words=(text:string)=>text.replace(/[\s\p{P}]/gu,'');
+      const quote=words(s.excerpt);
+      const claim=words(conclusion);
+      const original=words(e.body);
+      if((original.length>=10 && claim.includes(original)) ||
+          (quote.length>=10 && claim.includes(quote) && /[「“『"]/.test(conclusion)))return reject();
+    }
+    // The quotation is used only to validate the model's claim. A scoped
+    // identifier and time are enough for withdrawal, deduplication and expiry.
+    return {source:e.source,at:e.at};
   }
   let serial=previous.serial;
   function add(f:z.infer<typeof proposal>['recent'][number],kind:string):Fact {
     if(new Set(f.evidence.map(e=>e.source)).size!==f.evidence.length)return reject();
-    const evidence=f.evidence.map(confirm);
+    const evidence=f.evidence.map(e=>confirm(e,kind==='address' ? undefined : f.text));
     return {topic:f.topic,text:f.text,kind,ref:'C'+String(++serial).padStart(2,'0'),evidence};
   }
   const facts=value.facts.map(f=>'keep' in f ? consume(f.keep) : add(f,f.kind));
@@ -145,44 +162,29 @@ export function readProfile(profile:Profile, level:0|1|2, query:string, member:s
 
 const md=(s:string)=>s.replace(/[\r\n\p{Cc}]/gu,' ').replaceAll('&','&amp;').replaceAll('<','&lt;')
   .replaceAll('>','&gt;').replace(/[\\`*_[\]|#]/g,'\\$&');
+const beijingTime = (ms:number) => new Date(ms+8*3600000).toISOString().slice(0,19).replace('T',' ');
+
 export function renderProfile(p:Profile,info:{name:string;member:string;scope:string;revision:number;
     at:number;from:number;to:number;stats:Stats}) {
   const {stable,recent,preferences}=separateProfile(p);
   const lines=['# '+md(info.name)+' 的群内画像','',
     '会话 '+info.scope+' · 成员 '+info.member+' · 第 '+info.revision+' 版',
-    '','更新时间 '+new Date(info.at).toISOString()+' · 本人序号 '+info.from+' 至 '+info.to,
+    '','上次刷新（北京时间）'+beijingTime(info.at),
     '','本次新增 '+info.stats.messages+' 条，正文 '+info.stats.original+' 条，纯转发 '+info.stats.forwardOnly+
-      ' 条，图片消息 '+info.stats.images+' 条，直接提及 '+info.stats.mentionsBot+' 条。',
-    '','## 长期特征','',selectFacts(p).map(f=>md(f.text)).join('。')||
-      (stable.length?'暂无摘要，详见下列条目。':'暂无足够的本人自述。')];
-  const sources=new Map<string,string>();
-  const rows:string[]=[];
-  function evidenceFor(f:Fact) {
-    const refs=f.evidence.map(e=>{
-      if(!sources.has(e.source)){
-        const id='E'+String(sources.size+1).padStart(2,'0');
-        sources.set(e.source,id);
-        rows.push('- '+id+' · '+new Date(e.at).toISOString()+' · '+(e.source.startsWith('manual-')?'本地纠正':'本人发言'));
-      }
-      return sources.get(e.source)!;
-    });
-    return refs.join('、');
-  }
-  for (const [heading,rows] of [
-    ['',stable.filter(f=>f.kind!=='communication')],
-    ['本人表达习惯',stable.filter(f=>f.kind==='communication')],
-  ] as const) {
-    if(!rows.length)continue;
-    if(heading)lines.push('','## '+heading);
-    lines.push('','| 条目 | 主题 | 长期信息 | 依据 |','| --- | --- | --- | --- |');
-    for(const f of rows) lines.push('| '+f.ref+' | '+md(f.topic)+' | '+md(f.text)+' | '+evidenceFor(f)+' |');
-  }
+      ' 条，图片消息 '+info.stats.images+' 条，直接提及 '+info.stats.mentionsBot+' 条。'];
+  const item=(f:Fact)=>md(f.topic)+' · '+md(f.text);
+  lines.push('','## 长期特征','');
+  const traits=stable.filter(f=>f.kind!=='communication');
+  if(!traits.length)lines.push('暂无足够的本人自述。');
+  for(const f of traits)lines.push('- '+item(f));
+  const style=stable.filter(f=>f.kind==='communication');
+  if(style.length)lines.push('','## 本人表达习惯','',...style.map(f=>'- '+item(f)));
   lines.push('','## 回复偏好','');
   const active=preferences.filter(f=>f.kind!=='replyPending');
   if(!active.length)lines.push('暂无明确要求或足够的反馈。');
-  for(const f of active)lines.push('- '+preferenceLabel(f.kind)+' · '+md(f.topic)+' · '+md(f.text)+' （'+f.ref+' · '+evidenceFor(f)+'）');
+  for(const f of active)lines.push('- '+preferenceLabel(f.kind)+' · '+item(f));
   lines.push('','## 近期话题','');
-  if(!recent.length) lines.push('暂无可用的近期话题。');
-  for(const f of recent) lines.push('- '+shortDate(observedAt(f))+' · '+md(f.topic)+' · '+md(f.text)+' （'+f.ref+' · '+evidenceFor(f)+'）');
-  return [...lines,'','## 来源索引','',...rows,''].join('\n');
+  if(!recent.length)lines.push('暂无可用的近期话题。');
+  for(const f of recent)lines.push('- '+shortDate(observedAt(f))+' · '+item(f));
+  return [...lines,''].join('\n');
 }

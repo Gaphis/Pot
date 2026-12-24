@@ -9,7 +9,8 @@ import { gateLabel, type AdminEvents } from '../events.js';
 import type { ImageView } from '../images.js';
 import type { MemberDirectory } from '../members.js';
 import type { PersonalityUpdates } from '../personality.js';
-import type { ProfileManager } from '../profiles.js';
+import type { GroupArchive } from '../../harness/group-archive.js';
+import { isProfileCommand, type ProfileManager } from '../profiles.js';
 import type { SessionMedia } from './media.js';
 
 interface IngressOptions {
@@ -18,6 +19,7 @@ interface IngressOptions {
   members: MemberDirectory;
   personality?: PersonalityUpdates;
   profiles: ProfileManager;
+  archive: GroupArchive;
   media: SessionMedia;
   drawings: DrawingQueues;
   ready: () => boolean;
@@ -82,6 +84,10 @@ export class MessageIngress {
         return;
       }
       redactPrivateCommands(message);
+      // Persist before the gate, profile extraction and overload checks. A
+      // replay after reconnect or restart must not trigger a second answer.
+      if (!(policy.managed && isProfileCommand(message.text)) &&
+          !this.options.archive.receive(message, sender?.refs, sender?.audioCount)) return;
       const member = policy.official
         ? members.observe(message.groupId, message.userId, message.timestamp ?? Date.now(), sender)
         : undefined;

@@ -9,6 +9,7 @@
   "drawing": { "maxWaiting": 5, "cooldownSeconds": 60 },
   "imageCache": { "maxMiB": 256, "hours": 168, "maxFiles": 2048 },
   "gateContextTokens": 256000,
+  "historyWindowKiB": { "interest": 48, "main": 64, "mention": 12 },
   "proactiveInterestThreshold": 8,
   "continuationInterestThreshold": 5,
   "directInterestThreshold": 5,

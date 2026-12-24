@@ -65,6 +65,14 @@ export function usagePanel({ scopeTitle }) {
       );
       if (recent && row.routing)
         name.append(element('small', row.routing === 'first' ? '本次运行首次使用该标识' : '沿用会话标识'));
+      if (recent && row.historyPrefix) {
+        const { blocks, matched, settingsChanged } = row.historyPrefix;
+        const status = matched == null ? '首次分段' : settingsChanged ? '指令或工具配置变化'
+          : '开头相同 ' + matched + ' / ' + blocks + ' 段';
+        name.append(element('small', '本地历史 · ' + status));
+      }
+      if (recent && typeof row.voiceDeclared === 'boolean')
+        name.append(element('small', row.voiceDeclared ? '已携带语音工具' : '请求缺少语音工具', row.voiceDeclared ? '' : 'error'));
       if (recent && row.failed) name.append(element('small', '失败', 'error'));
       if (row.retries) name.append(element('small', recent ? '重试' : '含重试 ' + row.retries + ' 次'));
       const values = [
@@ -96,7 +104,13 @@ export function usagePanel({ scopeTitle }) {
       number.format(state.mainContextTokens) +
       ' · @ 关联抽取 ' +
       number.format(state.mentionContextTokens ?? 256000) +
-      ' Token，分别在约 90% 时压缩';
+      ' Token，分别在约 90% 时压缩。';
+    const windows = state.historyWindowKiB;
+    if (windows) {
+      const sizes = [windows.interest, windows.main, windows.mention].map(n => n ? n + ' KiB' : '完整历史');
+      $('gateLimit').textContent += ' 每次随请求附带的历史目标依次为 ' + sizes.join('、') +
+        '。本轮消息和引用优先，较早内容只附摘录。';
+    }
     const table = document.createElement('table');
     const head = table.createTHead().insertRow();
     for (const title of [
@@ -104,6 +118,7 @@ export function usagePanel({ scopeTitle }) {
       '启动后恢复条数',
       '当前保留条数',
       '上次提交条数',
+      '上次省略原文条数',
       '上次输入 Token',
       '摘要覆盖条数',
       '压缩次数',
@@ -127,6 +142,7 @@ export function usagePanel({ scopeTitle }) {
         number.format(r.restored ?? 0),
         number.format(r.retained),
         number.format(r.messages),
+        number.format(r.omitted ?? 0),
         r.inputTokens == null ? '—' : number.format(r.inputTokens),
         number.format(r.summarized),
         number.format(r.compactions),

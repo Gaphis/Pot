@@ -81,3 +81,16 @@ export function digestHistory(previous: GateSummary | undefined, rows: readonly 
   }) : '';
   return {summary,source};
 }
+
+// A request window is a temporary view. Sample only a few older rows, so
+// preparing it never parses the entire retained timeline or calls a model.
+export function windowExcerpts(rows: readonly {json: string}[], bytes: number) {
+  const count = Math.min(rows.length, Math.max(1, Math.floor(bytes / 160)));
+  const lines: string[] = [];
+  for (let i = 0; i < count; i++) {
+    const at = count === 1 ? rows.length - 1 : Math.round(i * (rows.length - 1) / (count - 1));
+    const line = excerpt(rows[at]!.json);
+    if (line) lines.push(line);
+  }
+  return boundedText(sample(lines,bytes), bytes);
+}

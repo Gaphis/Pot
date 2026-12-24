@@ -15,6 +15,8 @@ export interface UsageEvent {
   retryCause?: string;
   gateGroup?: string;
   usage?: ModelResult['usage'];
+  historyPrefix?: ModelResult['historyPrefix'];
+  voiceDeclared?: boolean;
 }
 
 interface RunOptions {
@@ -25,6 +27,7 @@ interface RunOptions {
 }
 
 const outputErrors = new Set([
+  'VOICE_CAPABILITY',
   'INVALID_MAIN_JSON',
   'INVALID_MAIN_SCHEMA',
   'INVALID_MODEL_OUTPUT',
@@ -37,10 +40,12 @@ const outputErrors = new Set([
 // rejected text back into a prompt or forward it to a tool.
 function corrected(request: ModelRequest, code: string): ModelRequest {
   const hint =
-    code === 'INCOMPLETE'
+    code === 'VOICE_CAPABILITY'
+      ? '上一条未发送。当前会话的语音由本机 QQ 宿主合成，无需安装额外插件。若愿意用语音回答，调用 reply_voice 并提供台词。也可以按人设选择文字或婉拒，不要虚构技术原因。'
+      : code === 'INCOMPLETE'
       ? '上次超长，请压缩内容并完整输出。'
       : code === 'PROFILE_INVALID'
-        ? '按约定输出完整 JSON，逐字核对引文与编号。'
+        ? '按约定输出完整 JSON。topic 和 text 只写归纳，evidence 中逐字核对摘录与编号。'
         : request.role === 'main'
           ? '仅输出合法 JSON，text 必须是非空字符串。'
           : request.role === 'interest'
@@ -194,7 +199,7 @@ export class ModelExecutor {
   async run<T>(
     target: ModelTarget,
     original: ModelRequest,
-    validate: (result: ModelResult) => T,
+    validate: (result: ModelResult, attempt: number) => T,
     options: RunOptions = {},
   ): Promise<T> {
     const { role, signal } = original;
@@ -212,14 +217,18 @@ export class ModelExecutor {
       const routing = this.routing(target, request.cacheSessionId);
       const started = performance.now();
       let usage: ModelResult['usage'];
+      let historyPrefix: ModelResult['historyPrefix'];
+      let voiceDeclared: boolean | undefined;
       let failure: unknown;
       let failed = true;
       try {
         const result = await provider.complete(request, target);
         usage = result.usage;
+        historyPrefix = result.historyPrefix;
+        voiceDeclared = result.voiceDeclared;
         signal.throwIfAborted();
         if (!result.text?.trim()) throw new BridgeError('EMPTY_RESPONSE', 'Model returned empty output.');
-        const value = validate(result);
+        const value = validate(result, attempt);
         failed = false;
         return value;
       } catch (err) {
@@ -240,6 +249,8 @@ export class ModelExecutor {
           retryCause,
           gateGroup: options.gateGroup,
           durationMs: Math.round(performance.now() - started),
+          ...(historyPrefix && {historyPrefix}),
+          ...(voiceDeclared !== undefined && {voiceDeclared}),
           usage,
         };
         this.publish(event);

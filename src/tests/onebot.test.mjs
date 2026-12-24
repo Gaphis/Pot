@@ -68,8 +68,8 @@ test('independent OneBot deliveries match out-of-order echoes and fail pending s
   const send=id=>bot.send({groupId:'ob11:900:group:'+id,replyToId:'m',segments:[{type:'text',text:'hello'}]},
     new AbortController().signal);
   const a=send(3), b=send(4), c=send(6);
-  socket.emit('message',JSON.stringify({echo:frames[1].echo,status:'ok',retcode:0}));
-  await b;
+  socket.emit('message',JSON.stringify({echo:frames[1].echo,status:'ok',retcode:0,data:{message_id:-88}}));
+  assert.deepEqual(await b,{id:'-88'});
   const failed=Promise.all([a,c].map(p=>assert.rejects(p,{code:'ONEBOT_DISCONNECTED'})));
   socket.emit('close');
   await failed;

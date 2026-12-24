@@ -28,11 +28,14 @@ export interface DrawAccess {
 
 // Only call on regular messages. A copied/quoted credential is never a
 // registration, and must not become profile evidence or model input.
-export function redactPrivateCommands(message:Message) {
-  const redact=(s:string)=>s.replace(/\/draw\s+auth\b[^\r\n]*/gi,'/draw auth 〔已隐藏〕')
+export function redactPrivateText(s:string) {
+  return s.replace(/\/draw\s+auth\b[^\r\n]*/gi,'/draw auth 〔已隐藏〕')
     .replace(/\/update\s+personality\b[\s\S]*/i,'/update personality 〔已隐藏〕');
-  message.text=redact(message.text);
-  for (const row of message.embedded ?? []) row.text=redact(row.text);
+}
+
+export function redactPrivateCommands(message:Message) {
+  message.text=redactPrivateText(message.text);
+  for (const row of message.embedded ?? []) row.text=redactPrivateText(row.text);
 }
 
 // Only the outer event text is eligible. Never flatten quoted messages,

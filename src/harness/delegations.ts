@@ -1,10 +1,11 @@
 import { maxBackgroundRequests } from '../bridge/protocol.js';
-import type { Message, Segment } from './contracts.js';
+import type { Message, Segment, VoiceProvider } from './contracts.js';
 import { Scheduler, type Outcome, type Task } from './scheduler.js';
+import { passiveUntil } from './qq-reply.js';
 import type { WebProgress } from './web.js';
 
 const stages = {
-  acknowledging:'正在发回执',queued:'排队中',image:'核对原图',memory:'查找聊天记忆',
+  voice:'合成语音',acknowledging:'正在发回执',queued:'排队中',image:'核对原图',memory:'查找聊天记忆',
   search:'搜索来源',fetch:'读取网页',summary:'总结网页',asset:'处理附件',
   personality:'更新人设',writing:'整理回复',sending:'发送结果',
 };
@@ -46,6 +47,45 @@ export class Delegations {
   current({groupId,userId}:Message) {
     return [...this.jobs].filter(job=>job.groupId===groupId && job.userId===userId)
       .map(job=>job.name+' · '+stages[job.stage]+(job.web?' · 已读 '+job.web.pages+' 页':''));
+  }
+
+  // Speech is the reply itself. It uses the supervised background queue
+  // without a separate acknowledgment or another generation by Main.
+  async speak(task:Pick<Assignment,'message'|'allowed'|'send'|'sourceIds'>, voice:VoiceProvider,
+      transcript:string, signal:AbortSignal, fallback?:(group:string,reason:string)=>void):Promise<Outcome> {
+    signal.throwIfAborted();
+    if (!task.allowed()) return 'skipped';
+    const {groupId,userId,timestamp}=task.message;
+    const tooLong = [...transcript].length > 120;
+    if (tooLong || this.jobs.size>=8 || [...this.jobs].some(j=>j.name==='语音回复')) {
+      fallback?.(groupId, tooLong ? '语音过长' : '后台繁忙');
+      await task.send(text(transcript),signal);
+      return 'replied';
+    }
+    const deadline=passiveUntil(groupId,timestamp);
+    const job:Job={groupId,userId,name:'语音回复',stage:'queued',started:Date.now(),updated:Date.now()};
+    this.jobs.add(job);
+    this.changed();
+    const work=this.scheduler.schedule('direct',groupId,task.sourceIds,async abort=>{
+      const valid=()=>task.allowed() && !abort.aborted && (deadline===undefined || Date.now()<deadline);
+      if (!valid()) return 'skipped';
+      job.stage='voice'; job.updated=Date.now(); this.changed();
+      let segments:Segment[];
+      try {
+        const data=await voice.synthesize(transcript,abort);
+        segments=[{type:'voice',data,transcript}];
+      } catch {
+        if (!valid()) return 'skipped';
+        fallback?.(groupId,'本机合成失败');
+        segments=text(transcript);
+      }
+      if (!valid()) return 'skipped';
+      job.stage='sending'; job.updated=Date.now(); this.changed();
+      await task.send(segments,abort);
+      return 'replied';
+    });
+    void work.done.then(()=>{this.jobs.delete(job);this.changed();});
+    return 'deferred';
   }
 
   async submit(task:Assignment,signal:AbortSignal):Promise<Outcome> {

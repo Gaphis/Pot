@@ -8,6 +8,7 @@ import type { QQImage } from './images.js';
 import { SingleFlight } from '../../network/single-flight.js';
 import { qqAgent } from '../../network/qq.js';
 import { BridgeError } from '../../bridge/protocol.js';
+import { qqVoice } from './voice.js';
 import { imageType } from '../../bridge/image-file.js';
 import type { EmbeddedMessage, Message, OutputAdapter, Reply } from '../../harness/contracts.js';
 
@@ -33,6 +34,7 @@ const receiveScope = z.enum(['all', 'only_mention', 'mention_and_context']);
 export type ReceiveScope = z.infer<typeof receiveScope> | 'restricted' | 'unknown';
 export type Peer = { kind: 'group' | 'friend'; id: string };
 export type QQSender = {
+  audioCount?: number;
   replyIndex?:string;
   refs?: QQReferences;
   targets?: string[];
@@ -45,6 +47,7 @@ export type QQSender = {
 export type Hooks = {
   online: (name: string) => void;
   receive: (peer: Peer, message: Message, images?: QQImage[], sender?: QQSender) => void;
+  voice?: (message: Message) => void;
   interruptRepeat?: (groupId: string) => void;
   allowReply: (groupId: string) => boolean;
   membership: (group: string, joined: boolean) => void;
@@ -79,7 +82,7 @@ const incoming = element.extend({
   })).optional(),
 });
 
-export function translate(appId: string, type: string, payload: unknown) {
+export function translate(appId: string, type: string, payload: unknown, voice?: (message: Message) => void) {
   const direct = type === 'C2C_MESSAGE_CREATE';
   if (!direct && type !== 'GROUP_AT_MESSAGE_CREATE' && type !== 'GROUP_MESSAGE_CREATE') return;
   const parsed = incoming.safeParse(payload);
@@ -96,10 +99,14 @@ export function translate(appId: string, type: string, payload: unknown) {
   const images: QQImage[] = [];
   const embedded: EmbeddedMessage[] = [];
   const urls = new Map<string,Message['attachments'][number]>();
+  let audioCount = 0;
   let remainingElements = 64;
   let clipped = false;
   function attach(kind:string, url?:string, size?:number, path?:string, quoted=false) {
-    if (kind === 'voice' || kind.startsWith('audio/')) return;
+    if (kind === 'voice' || kind === 'audio' || kind.startsWith('audio/')) {
+      if (!path && !quoted && audioCount < 32) audioCount++;
+      return;
+    }
     const previous = url && urls.get(url);
     if (previous && path && previous.path === path) return;
     if (attachments.length >= 32) { clipped = true; return; }
@@ -151,7 +158,15 @@ export function translate(appId: string, type: string, payload: unknown) {
   }
   const body = collect(m,'',0,false);
   const text = body || (embedded.length ? (m.message_type === 103 ? '〔引用消息〕' : '〔聊天记录〕') : '');
-  if (!text && !attachments.length && m.attachments?.length) return;
+  if (!text && !attachments.length && m.attachments?.length) {
+    // Voice-only events never reach chat, recognition, or the text profile.
+    if (!direct && audioCount) voice?.({
+      groupId:['qq',appId,'group',peer.id].join(':'), id:m.id, userId, timestamp, mentionedBot,
+      explicit:false, isSelf:false, text:'',
+      attachments:Array.from({length:audioCount},(_,i)=>({id:'audio-'+i,kind:'audio'})),
+    });
+    return;
+  }
   if (!text && !mentionedBot && !attachments.length) return;
   const message: Message = {
     id:m.id, groupId:['qq',appId,peer.kind,peer.id].join(':'), userId, timestamp,
@@ -172,6 +187,7 @@ export function translate(appId: string, type: string, payload: unknown) {
   const targets = [...new Set(others.flatMap(p=>p.member_openid && !p.bot && p.scope!=='all' ? [p.member_openid] : []))];
   const replyIndex=m.message_scene?.ext?.map(x=>/^(?:msg_idx=|msgIdx:)([a-zA-Z0-9+/=_-]{1,512})$/.exec(x)?.[1]).find(Boolean);
   const sender: QQSender = {
+    ...(audioCount && {audioCount}),
     ...(replyIndex && {replyIndex}),
     ...(refs && {refs}),
     ...(targets.length && !direct ? {targets} : {}),
@@ -358,7 +374,7 @@ export class QQGateway implements OutputAdapter {
             if (group.success) this.hooks.membership(group.data, f.t === 'GROUP_ADD_ROBOT');
             return;
           }
-          const event = translate(this.account.appId, f.t, f.d);
+          const event = translate(this.account.appId, f.t, f.d, this.hooks.voice);
           if (event) this.hooks.receive(event.peer, event.message, event.images, event.sender);
           else if ((f.t === 'GROUP_MESSAGE_CREATE' || f.t === 'GROUP_AT_MESSAGE_CREATE') && !f.d?.author?.bot) {
             // Even a voice-only message, which is not transcribed, ends a run.
@@ -406,34 +422,46 @@ export class QQGateway implements OutputAdapter {
     const content = reply.segments.filter(s => s.type === 'text').map(s => s.text).join('\n');
     const images=reply.segments.filter(s=>s.type==='image');
     const image=images[0]?.data;
-    if (reply.segments.some(s=>s.type==='asset') || images.length>1 || (!image&&!content.trim())) {
-      throw new BridgeError('QQ_MEDIA','Expected text or one image.');
+    const voice=reply.segments.find(s=>s.type==='voice');
+    if (reply.segments.some(s=>s.type==='asset') || images.length>1 ||
+        (voice && reply.segments.length!==1) || (!voice&&!image&&!content.trim())) {
+      throw new BridgeError('QQ_MEDIA','Expected text, one image, or a standalone voice.');
     }
     const base = '/v2/' + (kind === 'group' ? 'groups' : 'users') + '/' + target;
     const abort=AbortSignal.any([this.abort.signal,signal]);
     try {
+      const audio = voice && await qqVoice(voice.data,abort);
       const token = await this.accessToken();
       if (abort.aborted || !this.hooks.allowReply(reply.groupId)) throw new BridgeError('QQ_DENIED', 'Reply blocked.');
-      const body:Json={msg_type:image?7:0};
+      const body:Json={msg_type:image||audio?7:0};
       if(!reply.proactive){
         body.msg_id=reply.replyToId;
         body.msg_seq=reply.sequence??1;
       }
       if(content.trim())body.content=content.replaceAll('<','＜');
-      // QQ's media API requires content even for an image-only delivery.
-      else if (image) body.content = ' ';
       if(reply.reference)body.message_reference={message_id:reply.reference};
-      if(image){
-        const mime=imageType(image);
-        if(image.length>=5*1024*1024 || !mime || (!reply.repeat && !['image/png','image/jpeg'].includes(mime))) {
-          throw new BridgeError('QQ_IMAGE_SIZE','Expected a PNG or JPEG under 5 MiB.');
+      if(image || audio){
+        let fileName = 'voice.silk';
+        if(image){
+          const mime=imageType(image);
+          if(image.length>=5*1024*1024 || !mime || (!reply.repeat && !['image/png','image/jpeg'].includes(mime))) {
+            throw new BridgeError('QQ_IMAGE_SIZE','Expected a PNG or JPEG under 5 MiB.');
+          }
+          fileName=(reply.repeat?'repeat.':'drawing.')+(mime==='image/jpeg'?'jpg':mime.slice('image/'.length));
         }
-        const file=await this.transport.api(base+'/files',token,{
-          file_type:1,srv_send_msg:false,file_name:(reply.repeat?'repeat.':'drawing.')+
-            (mime==='image/jpeg'?'jpg':mime.slice('image/'.length)),
-          file_data:image.toString('base64'),
-        },abort);
-        if(typeof file.file_info!=='string'||!file.file_info)throw new BridgeError('QQ_UPLOAD','Missing image receipt.');
+        let file:Json;
+        try {
+          file=await this.transport.api(base+'/files',token,{
+            file_type:audio?3:1,srv_send_msg:false,file_name:fileName,
+            file_data:(audio ?? image!).toString('base64'),
+          },abort);
+          if(typeof file.file_info!=='string'||!file.file_info)throw new BridgeError('QQ_UPLOAD','Missing media receipt.');
+        } catch(error) {
+          if (!audio) throw error;
+          if (abort.aborted || !this.hooks.allowReply(reply.groupId)) throw new BridgeError('QQ_DENIED','Voice cancelled.');
+          // /files never delivers a message. Only this stage is safe to fall back to text.
+          throw new BridgeError('QQ_VOICE_UPLOAD','QQ voice upload failed.');
+        }
         if(abort.aborted || !this.hooks.allowReply(reply.groupId))throw new BridgeError('QQ_DENIED','Reply blocked.');
         body.media={file_info:file.file_info};
       }

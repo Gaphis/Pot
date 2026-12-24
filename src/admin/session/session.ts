@@ -1,6 +1,7 @@
 import { BridgeError } from '../../bridge/protocol.js';
-import type { Config, Message, OutputAdapter } from '../../harness/contracts.js';
+import type { Config, Message, OutputAdapter, VoiceProvider } from '../../harness/contracts.js';
 import type { DrawingQueues } from '../../harness/drawings.js';
+import { GroupArchive, isGroup } from '../../harness/group-archive.js';
 import { Harness } from '../../harness/harness.js';
 import { MentionAgent } from '../../harness/mention.js';
 import type { ModelRouter } from '../../harness/models.js';
@@ -17,6 +18,7 @@ import type { MemberDirectory } from '../members.js';
 import { MessageIngress } from './ingress.js';
 import type { ModelContexts } from '../model-contexts.js';
 import type { PersonalityUpdates } from '../personality.js';
+import { hash } from '../profile-store.js';
 import { ProfileManager } from '../profiles.js';
 import type { Research } from './research.js';
 import { SessionMedia } from './media.js';
@@ -29,6 +31,7 @@ interface SessionOptions {
   access: ConversationAccess;
   connection: Connection;
   images?: ImageCache;
+  voice?: VoiceProvider;
   contexts?: ModelContexts;
   schedules: ScheduledTasks;
   members: MemberDirectory;
@@ -47,10 +50,14 @@ export class ChatSession {
   private readonly media: SessionMedia;
   private readonly inbox: MessageIngress;
   readonly profiles: ProfileManager;
+  readonly archive: GroupArchive;
 
   constructor(private readonly options: SessionOptions) {
     const { access, events, models, drawTokens, images, config, memoryRoot, members, drawings, personality } =
       options;
+    this.archive = new GroupArchive(memoryRoot, group => this.readableGroup(group), () =>
+      events.record('log', 'error', '群消息记录写入失败，请检查本机存储。聊天仍可继续。'));
+    if (images) images.onOriginal = (m, id, digest) => this.archive.image(m, id, digest);
     this.media = new SessionMedia(
       images,
       drawTokens,
@@ -72,9 +79,38 @@ export class ChatSession {
       drawings,
       personality,
       profiles: this.profiles,
+      archive: this.archive,
       media: this.media,
       ready: () => models.ready,
     });
+  }
+
+  private readableGroup(group: string) {
+    const {access, connection} = this.options;
+    if (!this.host || connection.phase !== 'online' || !isGroup(group) || access.isBlocked(group)) return false;
+    if (access.managed) return access.canRead(group);
+    if (access.privateOnly) return false;
+    return access.official ? access.has(group) : this.destinations.includes(group);
+  }
+
+  archiveGroups() {
+    const {access} = this.options;
+    return (access.official ? access.knownGroups() : this.destinations).filter(id => this.readableGroup(id));
+  }
+
+  archiveKeys() {
+    return this.archiveGroups().map(group => ({
+      key: hash(group), scope: gateLabel(group),
+      label: this.options.access.managed ? undefined : '群 ' + group.split(':').at(-1),
+    }));
+  }
+
+  recordVoice(message: Message) {
+    this.archive.receive(message);
+  }
+
+  get voiceEnabled() {
+    return this.options.access.official && !!this.options.voice;
   }
 
   get live() {
@@ -126,6 +162,9 @@ export class ChatSession {
       mainHistories: history?.mainHistories,
       models,
       drawings,
+      voice: official ? this.options.voice : undefined,
+      onVoiceFallback: (group,reason) => events.record('log','note',
+        gateLabel(group) + ' · 语音转文字回复 · ' + reason),
       drawingImages: images,
       schedules,
       onlineSince: () => connection.onlineSince,
@@ -133,14 +172,14 @@ export class ChatSession {
         models,
         config,
         contexts ? (group) => contexts.open(group, 'mention') : undefined,
-        (group, mode, count) =>
+        (group, mode, count, reason) =>
           events.record(
             'live',
             'note',
             [
               '@ 关联抽取',
               gateLabel(group),
-              mode === 'analyzed' ? '相关发言 ' + count + ' 条' : '抽取失败，使用近期原文 ' + count + ' 条',
+              mode === 'analyzed' ? '相关发言 ' + count + ' 条' : (reason ?? '抽取失败') + '，使用近期原文 ' + count + ' 条',
             ].join(' · '),
           ),
       ),
@@ -184,15 +223,33 @@ export class ChatSession {
             throw new BridgeError('QQ_DENIED', 'Reply no longer permitted.');
           events.counts.replies++;
           events.changed();
-          const receipt = await transport.send(reply, signal);
+          let delivered;
+          let voiceFallback = false;
+          try {
+            delivered = await transport.send(reply, signal);
+          } catch (error) {
+            const audio = reply.segments[0];
+            // These failures happen before /messages. A missing or ambiguous
+            // final QQ receipt must never result in a second delivery.
+            if (!official || audio?.type !== 'voice' || !audio.transcript || signal.aborted ||
+                !canReply(reply.groupId) || this.adapter !== transport ||
+                !(error instanceof BridgeError) || !['QQ_VOICE_FORMAT','QQ_VOICE_UPLOAD'].includes(error.code)) throw error;
+            events.record('log','note',gateLabel(reply.groupId) + ' · 语音转文字回复 · ' + error.code);
+            voiceFallback = true;
+            reply = {...reply,segments:[{type:'text',text:audio.transcript}]};
+            delivered = await transport.send(reply,signal);
+          }
+          const receipt = this.host === host && this.adapter === transport
+            ? this.archive.sent(reply, delivered) : delivered;
           if (official && receipt?.reference && !signal.aborted) {
             await this.media.remember(reply, receipt, () => !signal.aborted && canReply(reply.groupId));
           }
           events.counts.sent++;
-          const text = reply.segments.map((seg) => (seg.type === 'text' ? seg.text : '〔附件〕')).join(' ');
-          const action = reply.repeat ? '自动复读' : '已发送';
+          const text = reply.segments.map(seg => seg.type === 'text' ? seg.text :
+            seg.type === 'voice' ? seg.transcript ?? '〔语音〕' : '〔附件〕').join(' ');
+          const action = reply.repeat ? '自动复读' : reply.segments.some(s=>s.type==='voice') ? '已发送语音' : '已发送';
           events.record('live', 'bot', text, managed ? action + ' · ' + gateLabel(reply.groupId) : action);
-          return receipt;
+          return voiceFallback && receipt ? {...receipt,voiceFallback:true as const} : receipt;
         },
       },
     });
@@ -221,6 +278,7 @@ export class ChatSession {
   }
 
   forget(groupId: string) {
+    this.archive.close(groupId);
     this.forgetSchedules(groupId);
     this.options.contexts?.forget(groupId);
     (this.host ?? this.paused)?.forget(groupId);
@@ -230,6 +288,7 @@ export class ChatSession {
   async stop(reconnecting: boolean) {
     this.options.schedules.bind([]);
     this.profiles.stop();
+    this.archive.close();
     this.options.drawTokens.close();
     if (!reconnecting) this.media.quotes.forget();
     const host = this.host ?? this.paused;

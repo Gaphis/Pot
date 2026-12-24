@@ -37,6 +37,7 @@ test('v1 activities are excluded from long-term summaries, stored and recalled o
   const stmt=db.prepare('SELECT state FROM members WHERE key=?');
   const old=JSON.parse(stmt.get(key).state);
   old.profile.summary=['C01'];
+  old.profile.facts[0].evidence[0].excerpt=ask; // Pre-migration data.
   db.prepare('UPDATE members SET state=? WHERE key=?').run(JSON.stringify(old),key);
   db.close();
   store=new GroupProfiles(base,room,6,7);
@@ -48,7 +49,9 @@ test('v1 activities are excluded from long-term summaries, stored and recalled o
   const view=store.detail(key);
   assert.equal(view.revision,1);
   assert.equal(view.cursor,1);
-  assert.equal(view.facts[0].evidence[0].excerpt,ask);
+  assert.equal(Object.hasOwn(view.facts[0],'evidence'),false);
+  assert.ok(!JSON.stringify(view).includes(ask));
+  assert.doesNotMatch(view.markdown,/来源索引|本人序号|C01|E01/);
   assert.doesNotMatch(view.markdown.split('## 近期话题')[0],/示例游戏/);
   assert.match(view.markdown.split('## 近期话题')[1],/示例游戏/);
   const file=join(path,'members',key+'.md');

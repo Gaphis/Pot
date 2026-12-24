@@ -23,7 +23,7 @@ const stored = z.object({
 });
 type Row = z.infer<typeof row>;
 type Counts = z.infer<typeof counters>;
-type Sample = Row & { time: number; durationMs: number; routing?:UsageEvent['routing'] };
+type Sample = Row & { time: number; durationMs: number; routing?:UsageEvent['routing']; historyPrefix?:UsageEvent['historyPrefix']; voiceDeclared?:boolean };
 
 function empty(): Counts {
   return { calls: 0, failed: 0, missing: 0, retries:0, uncached: 0, cacheRead: 0, cacheWrite: 0,
@@ -117,7 +117,9 @@ export class UsageMeter {
       }
       increment(item, delta);
     }
-    this.recent.unshift({ time: Date.now(), role, task, routing:event.routing, provider, model, gateGroup, durationMs, ...delta });
+    this.recent.unshift({ time: Date.now(), role, task, routing:event.routing, provider, model, gateGroup, durationMs,
+      ...(event.historyPrefix && {historyPrefix:event.historyPrefix}),
+      ...(event.voiceDeclared !== undefined && {voiceDeclared:event.voiceDeclared}), ...delta });
     if (this.recent.length > 20) this.recent.pop();
     this.writer?.changed();
   }

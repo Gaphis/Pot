@@ -141,8 +141,21 @@
         <div id="messages"></div>
       </div>
       <div id="liveFooter"><span id="liveHint"></span></div>
+      <details class="moreInfo" id="archivePanel">
+        <summary>群消息记录</summary>
+        <p class="hint">只显示已授权群聊。正文保存在本机，附件仅记类型和标识。清空实时消息不会删除群记录。</p>
+        <form id="archiveForm" class="actions" autocomplete="off">
+          <select id="archiveGroup" aria-label="选择群聊"></select>
+          <div class="input"><i data-i="search"></i><input type="search" id="archiveQuery" aria-label="查找群消息" placeholder="搜索本群消息正文" maxlength="128"></div>
+          <button class="primary" type="submit" id="archiveSubmit">查询</button>
+        </form>
+        <p id="archiveStatus" class="hint" role="status"></p>
+        <div id="archiveRows"></div>
+        <button class="outline" type="button" id="archiveOlder" hidden>更早的消息</button>
+      </details>
       <details class="moreInfo"><summary>处理状态与统计</summary>
         <p class="hint" id="aggregation"></p>
+        <p class="hint" id="voiceStats" hidden>本地语音已启用 · 主模型可选择发送语音，合成失败时改发文字。</p>
         <p class="hint" id="imageStats" hidden></p><p class="hint" id="searchStats" hidden></p>
         <div id="observation" hidden>
         <div><strong>只读会话 · 不回复</strong></div>
@@ -157,7 +170,7 @@
         <div id="qqAccess" hidden>
             <h3 class="dialoguesTitle">会话权限</h3>
             <div id="dialogues"></div>
-            <p class="hint">允许读取后，处理新消息、识别原图并更新画像。只有两项均开启才会回复。设置自动保存。</p>
+            <p class="hint">允许读取后，群消息正文会长期保存在本机，附件只在记录中保留标识。可识别原图并更新画像。只有两项均开启才会回复。设置自动保存。</p>
             <h3 class="profileHeading">成员画像</h3>
             <p class="hint" id="profileQueue"></p>
             <form id="profileLimitForm" class="actions" hidden>
@@ -219,6 +232,7 @@
       </div>
       <div id="latestUsage" hidden>
         <h3>最近调用 <small>本次运行 · 最多 20 条</small></h3>
+        <p class="hint">本地历史显示同一会话相邻请求开头一致的完整历史段数。实际命中率按模型服务返回的缓存读取量计算。</p>
         <div class="tableWrap" id="usageEvents"></div>
       </div>
       <p class="hint">对话命中率只统计门控与主回复，单独的绘图接单、队满说明和成图配文计入总量。未细分的旧记录保留原口径。沿用会话标识仍可能未命中，实际复用量见缓存读。读图的本机复用见实时消息。今日按北京时间计算。</p>
@@ -351,7 +365,7 @@
     <h3 id="preferenceTitle">回复偏好</h3>
     <div id="memberPreferences"></div>
   </section>
-  <details class="moreInfo"><summary>完整画像与来源索引</summary><pre id="memberMD"></pre></details>
+  <details class="moreInfo"><summary>完整画像</summary><pre id="memberMD"></pre></details>
   <div id="facts"></div>
   <div class="actions"><button id="refreshProfile" class="primary">申请刷新</button><button id="reloadProfile" class="outline">重新读取</button><button id="deleteProfile" class="outline">删除画像</button></div>
 </dialog>

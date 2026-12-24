@@ -120,6 +120,27 @@ test('QQ uses real TLS and WebSocket I/O, validates gateway origins and redacts 
   assert.equal(upgrades,1);
 });
 
+test('QQ media requests omit the text field for an image-only repeat on the wire',async t=>{
+  const sent=[];
+  if(!await localQQ(t,async(req,res)=>{
+    let data='';
+    for await(const chunk of req)data+=chunk;
+    if(req.url==='/app/getAppAccessToken')return res.end(JSON.stringify({access_token:'local',expires_in:7200}));
+    if(req.url==='/v2/groups/G/files')return res.end(JSON.stringify({file_info:'fixture-image'}));
+    if(req.url==='/v2/groups/G/messages')sent.push(JSON.parse(data));
+    res.end(JSON.stringify({id:'sent-'+sent.length}));
+  }))return;
+  const gateway=new QQGateway({appId:'123',appSecret:'local'},{allowReply:()=>true});
+  t.after(()=>gateway.close());
+  const base={groupId:'qq:123:group:G',replyToId:'a',sourceIds:['a'],repeat:true};
+  const image={type:'image',data:png};
+  for(const segments of [[image],[{type:'text',text:'配文'},image],[{type:'text',text:'第一行\n第二行'}]])
+    await gateway.send({...base,segments},AbortSignal.timeout(4000));
+  assert.deepEqual(sent[0],{msg_id:'a',msg_seq:1,msg_type:7,media:{file_info:'fixture-image'}});
+  assert.equal(sent[1].content,'配文');
+  assert.equal(sent[2].content,'第一行\n第二行');
+});
+
 test('QQ child environment removes inherited provider keys and inherited proxy credentials',()=>{
   const parent={DEEPSEEK_API_KEY:'fake',OPENAI_API_KEY:'fake',ONEBOT_ACCESS_TOKEN:'fake',
     HTTPS_PROXY:'http://fake@127.0.0.1',npm_config_proxy:'fake',ALL_PROXY:'fake',LANG:'zh_CN'};
@@ -204,4 +225,33 @@ test('Controller recovers a real QQ socket after missed heartbeat, resumes in or
   assert.equal(tokens,3);
   assert.equal(handshakes[2].d.seq,4);
   assert.equal(panel.snapshot().sending,false);
+});
+
+test('QQ group and direct voices use the private media receipt and never send transcript text', async t=>{
+  const calls=[];
+  if(!await localQQ(t,async(req,res)=>{
+    const chunks=[];
+    for await(const chunk of req)chunks.push(chunk);
+    if(req.url==='/app/getAppAccessToken')return res.end('{"access_token":"fixture","expires_in":7200}');
+    const body=JSON.parse(Buffer.concat(chunks));
+    calls.push({path:req.url,body});
+    if(req.url.endsWith('/files'))return res.end('{"file_info":"scoped-ticket"}');
+    res.end('{"id":"voice-response"}');
+  }))return;
+  const gateway=new QQGateway({appId:'123',appSecret:'local'},{allowReply:()=>true});
+  t.after(()=>gateway.close());
+  const data=Buffer.from([2,...Buffer.from('#!SILK_V3'),3,0,1,2,3]);
+  for(const [scope,route] of [['group:G','groups/G'],['friend:U','users/U']]){
+    const result=await gateway.send({
+      groupId:'qq:123:'+scope,sourceIds:['m'],replyToId:'m',
+      segments:[{type:'voice',data,transcript:'never put this into QQ text'}],
+    },AbortSignal.timeout(3000));
+    assert.equal(result.id,'voice-response');
+    assert.deepEqual(calls.at(-2),{path:'/v2/'+route+'/files',body:{
+      file_name:'voice.silk',file_type:3,srv_send_msg:false,file_data:data.toString('base64'),
+    }});
+    assert.deepEqual(calls.at(-1),{path:'/v2/'+route+'/messages',body:{
+      msg_type:7,msg_id:'m',msg_seq:1,media:{file_info:'scoped-ticket'},
+    }});
+  }
 });

@@ -82,6 +82,12 @@ export const configSchema = personaSchema.extend({
     maxMiB: z.int().min(32).max(4096), hours: z.int().min(1).max(720).transform(h => Math.min(h, mediaMaxHours)),
     maxFiles: z.int().min(1).max(10000),
   }).default({ maxMiB: 256, hours: mediaMaxHours, maxFiles: 2048 }),
+  // Soft request windows, independent of the full timeline's token ceiling.
+  historyWindowKiB: z.strictObject({
+    interest: z.int().min(0).max(4096).default(48),
+    main: z.int().min(0).max(4096).default(64),
+    mention: z.int().min(0).max(4096).default(12),
+  }).prefault({}),
   mainContextTokens: z.int().min(2048).max(256000).default(256000),
   gateContextTokens: z.int().min(2048).max(256000).default(256000),
   proactiveInterestThreshold: z.int().min(0).max(10).default(8),
@@ -98,8 +104,11 @@ export interface ModelRequest {
   role: Role | 'vision' | 'detail' | 'compact' | 'mainCompact' | 'web' | 'mention' | 'personality';
   webSearch?: true;
   scheduleTools?:import('./timing.js').SchedulePhase;
+  voiceTool?:true;
   onProgress?: () => void;
   cacheSessionId?:string;
+  // Host-generated boundaries within the serialized, time-scoped messages.
+  historyLayout?: { past: number; linked: number };
   imageSha256?: string | string[];
   // Transient generated image, never serialized into a bridge frame.
   drawing?:Buffer;
@@ -110,6 +119,9 @@ export interface ModelRequest {
 }
 export interface ModelResult {
   text: string;
+  voiceDeclared?: boolean;
+  // Local comparison only. The provider's reported cache reads remain authoritative.
+  historyPrefix?: { blocks: number; matched?: number; settingsChanged?: boolean };
   sources?: WebLink[];
   samples?: number;
   usage?: TokenUsage;
@@ -151,7 +163,14 @@ export interface TaskRunner {
   supports?(name:string):boolean;
   run(groupId: string, request: CapabilityRequest, signal: AbortSignal): Promise<AssetRef>;
 }
-export type Segment = { type: 'text'; text: string } | { type: 'asset'; asset: AssetRef } | {type:'image';data:Buffer};
+export type Segment =
+  | { type: 'text'; text: string }
+  | { type: 'asset'; asset: AssetRef }
+  | { type: 'image'; data: Buffer }
+  | { type: 'voice'; data: Buffer; transcript?: string };
+export interface VoiceProvider {
+  synthesize(text: string, signal: AbortSignal): Promise<Buffer>;
+}
 export type Reply = {
   groupId: string;
   repeat?: true;
@@ -159,5 +178,5 @@ export type Reply = {
   segments: Segment[];
 } & ({proactive?:false;replyToId:string;sequence?:1|2;reference?:string} |
      {proactive:true;replyToId?:never;sequence?:never;reference?:never});
-export interface Delivery { id:string; reference?:string }
+export interface Delivery { id:string; reference?:string; voiceFallback?:true }
 export interface OutputAdapter { send(reply: Reply, signal: AbortSignal): Promise<void | Delivery> }

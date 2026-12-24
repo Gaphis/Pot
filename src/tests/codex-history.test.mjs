@@ -1,0 +1,118 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createPi } from '../../bin/bridge/pi.js';
+import { requestSchema } from '../../bin/bridge/protocol.js';
+import { loadConfig } from '../../bin/harness/config.js';
+import { messageSchema } from '../../bin/harness/contracts.js';
+import { GateHistory } from '../../bin/harness/gate-history.js';
+import { codexHistory, HistoryPrefixes } from '../../bin/harness/codex-history.js';
+import { PiProvider } from '../../bin/harness/pi-provider.js';
+import { ModelRouter } from '../../bin/harness/models.js';
+import { UsageMeter } from '../../bin/harness/usage.js';
+
+const cfg = loadConfig(new URL('../../config/harness.json',import.meta.url));
+const target = {provider:'openai-codex',model:'gpt-6-luna',ready:true,reasoning:'none',images:true,search:false};
+const row = (id,text,extra={})=>messageSchema.parse({
+  groupId:'qq:123:group:fixture',id:String(id),text,userId:'a',timestamp:1700000000000,...extra,
+});
+
+function history(role) {
+  const h=new GateHistory(role);
+  for(let i=0;i<400;i++)h.append(row(i,'聊天样本 '+i+'，请检查图书馆的书架位置和书籍种类。'.repeat(2)));
+  return h;
+}
+
+function setup(fail=false) {
+  const calls=[], meter=new UsageMeter();
+  const runtime={
+    getModel:(provider,id)=>({provider,id,reasoning:false,input:['text'],api:'openai-codex-responses'}),
+    async completeSimple(_,ctx,options) {
+      const parts=ctx.messages.map(m=>{
+        assert.equal(m.role,'user');
+        return JSON.parse(m.content);
+      });
+      options.onProviderStreamEvent({response:{usage:{input_tokens_details:{cached_tokens:0}}}});
+      const tail=parts.at(-1);
+      calls.push({parts,id:options.sessionId,system:ctx.systemPrompt});
+      const value=tail.recentIds ? {summary:'',sourceIndexes:[]} :
+        tail.kind==='batch' ? {reply:false,needRag:false} : {text:'ok'};
+      return {stopReason:'stop',content:[{type:'text',text:fail&&calls.length===1?'malformed':JSON.stringify(value)}],
+        usage:{input:1200,cacheRead:0,cacheWrite:0,output:5,totalTokens:1205}};
+    },
+  };
+  const pi=createPi({deepseek:false,openai:false},undefined,{runtime,selection:target});
+  const provider=Object.assign(Object.create(PiProvider.prototype),{native:true,
+    async exchange(method,params,signal,timeout,decode){
+      const frame=requestSchema.parse({id:'fixture',method,params});
+      const result=await pi.complete(frame.params,signal);
+      return decode(result,result.usage);
+    },
+  });
+  const router=new ModelRouter({...cfg,outputRetries:1},'deepseek',{'openai-codex':provider},e=>meter.record(e),target);
+  return {router,calls,meter};
+}
+
+for(const role of ['main','interest','mention'])test(role+' keeps Codex history blocks stable when a distant quote is pinned',async()=>{
+  const h=history(role), {router,calls,meter}=setup();
+  const ask=async m=>{
+    h.append(m);
+    const signal=AbortSignal.timeout(2000);
+    return role==='mention'?router.extractMention(h,m,h.preceding(m,10).map(x=>x.id),signal):
+      router.ask(role,{kind:role==='main'?'direct':'batch',triggers:[m],gateHistory:h,mainHistory:h,
+        profile:role==='main'?'temporary '+m.id:undefined,scheduleEnabled:role==='main'},signal);
+  };
+  await ask(row('a','first turn'));
+  await ask(row('b','quoted turn',{replyToId:'0'}));
+  assert.equal(calls.length,2);
+  const [a,b]=calls;
+  assert.equal(a.id,b.id);
+  assert.equal(a.system,b.system);
+  assert.ok(a.parts.length>=2);
+  assert.deepEqual(b.parts.slice(0,a.parts.length-1),a.parts.slice(0,-1));
+  assert.ok(b.parts.slice(0,-1).every(p=>!p.triggerIds && !p.profile && !p.kind && !p.linkedHistory));
+  const current=b.parts.at(-1);
+  assert.deepEqual(current.triggerIds,['b']);
+  assert.equal(current.linkedHistory[0].id,'0');
+  assert.equal(current.messages.at(-1).text,'quoted turn');
+  if(role==='main') assert.equal(current.profile,'temporary b');
+  if(role==='mention') assert.equal(current.recentIds[0],'0');
+  assert.ok(!JSON.stringify(b).includes('temporary a'));
+  const ids=b.parts.flatMap(p=>p.messages.map(m=>m.id));
+  assert.equal(new Set(ids).size,ids.length);
+  assert.equal(ids.length+current.linkedHistory.length,h.stats().messages);
+  assert.ok(!ids.includes('0'));
+  const stats=meter.snapshot();
+  assert.equal(stats.recent[0].historyPrefix.matched,a.parts.length-1);
+  assert.equal(stats.recent[0].hitRate,0); // Local equality is never billed as a hit.
+  assert.doesNotMatch(JSON.stringify(stats),/first turn|quoted turn|temporary|fixture/);
+});
+
+test('a retry changes only the final message and never replays a later turn',async()=>{
+  const h=history('main'), {router,calls,meter}=setup(true);
+  const first=row('one','ask'), last=row('two','next');
+  h.append(first);h.append(last);h.append(row('future','must stay hidden'));
+  await router.ask('main',{kind:'direct',triggers:[first,last],mainHistory:h},AbortSignal.timeout(2000));
+  assert.equal(calls.length,2);
+  assert.deepEqual(calls[0].parts.slice(0,-1),calls[1].parts.slice(0,-1));
+  for(const call of calls) {
+    assert.deepEqual(call.parts.at(-1).triggerIds,['one','two']);
+    assert.deepEqual(call.parts.at(-1).messages.slice(-2).map(m=>m.id),['one','two']);
+    assert.doesNotMatch(JSON.stringify(call.parts),/must stay hidden/);
+  }
+  assert.ok(calls[1].parts.at(-1).outputRetry);
+  assert.equal(meter.snapshot().session.main.retries,1);
+});
+
+test('history comparison separates sessions and settings and stops matching at the first changed block',()=>{
+  const prefixes=new HistoryPrefixes();
+  const compare=(session,content,tools)=>prefixes.compare(session,target,'system',tools,
+    [...content,'tail'].map(content=>({content})));
+  assert.equal(compare('a','abc').matched,undefined);
+  assert.equal(compare('b','abc').matched,undefined);
+  assert.equal(compare('a','axc').matched,1);
+  assert.ok(compare('a','axc','initial').settingsChanged);
+  assert.equal(compare('a','axc','initial').matched,3);
+  for(const request of [{role:'web'},{role:'main',imageSha256:'a'.repeat(64)},{role:'main',drawing:Buffer.from('abc')}]){
+    assert.equal(codexHistory({...request,cacheSessionId:'test',content:'x'.repeat(50000),historyLayout:{past:1,linked:0}}),undefined);
+  }
+});
