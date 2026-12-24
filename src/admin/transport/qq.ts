@@ -220,14 +220,14 @@ export class QQConnection {
           sending: onlineAt ? access.sending : resumeSending,
           monitoring: onlineAt ? access.monitoring : resumeMonitoring,
         };
-        void this.link.disconnect(reason);
-        if (retryable)
+        const resume = () =>
           state.scheduleRetry(
             reason,
             index,
             () => this.connectOfficial(login, hasSavedLogin, next),
             minimumDelay,
           );
+        return this.link.disconnect(reason, retryable ? resume : undefined);
       },
     });
     this.gateway = gateway;

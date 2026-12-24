@@ -70,7 +70,7 @@ test('media, caption, retrieval, profile and image tool calls cannot replace eit
   await bot.flush();
   const gates=seen.filter(r=>r.name==='interest');
   assert.ok(gates[2].id && gates[2].id===gates[3].id && gates[2].id!==gates[0].id);
-  assert.equal(JSON.parse(gates[3].content).recent.length,1);
+  assert.deepEqual(JSON.parse(gates[3].content).recent.map(m=>m.text),['hello','好的']);
   assert.ok(gates[3].content.indexOf('"recent"')<gates[3].content.indexOf('"triggers"'));
 });
 

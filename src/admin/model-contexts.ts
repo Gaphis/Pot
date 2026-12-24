@@ -8,6 +8,7 @@ import { hash } from './profile-store.js';
 import { openForMachine, sealForMachine } from './qq-login.js';
 
 const envelope = z.strictObject({ scheme: z.enum(['dpapi','local-key']), sealed: z.base64().max(16384) });
+const writeWarning = '模型上下文写入失败，请检查本机存储。';
 const maxBytes = 10 * 1024 * 1024;
 
 // Bind ciphertext to the account, conversation and role. The machine protector
@@ -18,6 +19,7 @@ export class ModelContexts {
   private readonly active = new Map<string, GateHistory>();
   private readonly dirty = new Set<string>();
   private timer?: NodeJS.Timeout;
+  private retryDelay = 3000;
   private writing = Promise.resolve();
   warning = '';
 
@@ -82,8 +84,7 @@ export class ModelContexts {
     const key = this.unlock();
     const changed = (history: GateHistory) => {
       if (!key || this.active.get(id) !== history) return;
-      this.dirty.add(id);
-      this.timer ??= setTimeout(() => { void this.flush(); }, 3000).unref();
+      this.schedule(id, 3000);
     };
     let history: GateHistory | undefined;
     const file = this.path(id);
@@ -110,6 +111,11 @@ export class ModelContexts {
     return history;
   }
 
+  private schedule(id: string, delay: number) {
+    this.dirty.add(id);
+    this.timer ??= setTimeout(() => { void this.flush(); }, delay).unref();
+  }
+
   forget(group: string) {
     for (const role of ['interest','main','mention']) {
       const id = hash(JSON.stringify([group,role]));
@@ -126,6 +132,7 @@ export class ModelContexts {
     const ids = [...this.dirty];
     this.dirty.clear();
     this.writing = this.writing.then(async () => {
+      let failed = false;
       for (const id of ids) {
         const history = this.active.get(id);
         if (!history || !this.key) continue;
@@ -142,9 +149,16 @@ export class ModelContexts {
           // A permission change during write must never resurrect a deleted conversation.
           if (this.active.get(id) === history) renameSync(tmp,file);
         } catch {
-          this.warning = '模型上下文写入失败，请检查本机存储。';
-          if (this.active.get(id) === history) this.dirty.add(id);
+          this.warning = writeWarning;
+          if (this.active.get(id) === history) {
+            failed = true;
+            this.schedule(id, this.retryDelay);
+          }
         } finally { await rm(tmp,{force:true}).catch(()=>{}); }
+      }
+      this.retryDelay = failed ? Math.min(60000, this.retryDelay * 2) : 3000;
+      if (!failed && ids.length && !this.dirty.size && this.warning === writeWarning) {
+        this.warning = '';
       }
     });
     return this.writing;

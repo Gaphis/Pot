@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { messageSchema, type Message, type Delivery } from '../contracts.js';
+import { messageSchema, type Message, type Delivery, type AssetRef } from '../contracts.js';
 import { GateHistory } from '../gate-history.js';
 import { InMemoryMessages } from '../services.js';
 import type { HarnessPorts } from '../ports.js';
@@ -56,12 +56,17 @@ export class Conversations {
       .slice(-limit);
   }
 
-  admit(last: Message, triggers: Message[]) {
-    let history = this.main.get(last.groupId);
+  mainFor(groupId: string) {
+    let history = this.main.get(groupId);
     if (!history) {
-      history = this.storage.openHistory?.(last.groupId, 'main') ?? new GateHistory('main');
-      this.main.set(last.groupId, history);
+      history = this.storage.openHistory?.(groupId, 'main') ?? new GateHistory('main');
+      this.main.set(groupId, history);
     }
+    return history;
+  }
+
+  admit(last: Message, triggers: Message[]) {
+    const history = this.mainFor(last.groupId);
     history.admit(triggers, this.position(last));
     return history;
   }
@@ -75,22 +80,27 @@ export class Conversations {
   // Do not recreate a forgotten conversation when an old receipt arrives.
   delivered(
     groupId: string,
-    history: GateHistory | undefined,
+    history: GateHistory,
     receipt: Delivery | void,
     text: string,
     replyToId?: string,
+    attachments?: AssetRef[],
   ) {
-    if (!history || this.main.get(groupId) !== history) return;
-    history.append(
-      messageSchema.parse({
-        groupId,
-        id: receipt?.id ?? 'sent-' + randomUUID(),
-        userId: this.botId,
-        isSelf: true,
-        replyToId,
-        text,
-      }),
-    );
+    if (this.main.get(groupId) !== history) return;
+    const message = messageSchema.parse({
+      groupId,
+      id: receipt?.id ?? 'sent-' + randomUUID(),
+      userId: this.botId,
+      isSelf: true,
+      replyToId,
+      text,
+      attachments,
+    });
+    // Record at delivery time. The same object lets late image descriptions
+    // refresh every timeline without treating the reply as a new trigger.
+    if (!this.append(message)) return;
+    history.append(message);
+    return message;
   }
 
   forget(groupId: string) {

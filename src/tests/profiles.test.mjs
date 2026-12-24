@@ -375,7 +375,7 @@ test('switching a room from read-only to replies keeps its main history free of 
   assert.deepEqual(sent.map(r => r.replyToId), ['2', '4']);
   const data = role => requests.filter(r => r.role === role).at(-1).data;
   const texts = role => data(role).messages.map(m => m.text);
-  assert.deepEqual(texts('interest'), ['只读一', '第一问', '只读二', '追问']);
+  assert.deepEqual(texts('interest'), ['只读一', '第一问', 'ok', '只读二', '追问']);
   assert.deepEqual(texts('main'), ['第一问', 'ok', '追问']);
   assert.deepEqual(data('main').triggerIds, ['4']);
   assert.equal(panel.snapshot().mainContexts[0].messages, 3);

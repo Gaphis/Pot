@@ -36,7 +36,7 @@ export class Harness {
     this.drawings = ports.drawings ?? new DrawingQueues(config.drawing, ports.draw);
     this.images = new ImagePreparation(this.conversations, ports.onTask);
     this.timers = new ScheduledReplies(ports, this.background, this.conversations);
-    const drawing = new DrawingHandler(config, ports, this.drawings, this.conversations);
+    const drawing = new DrawingHandler(config, ports, this.drawings, this.conversations, this.images);
     this.commands = new CommandHandler(ports, drawing, this.delegations);
     const retrieval = new Retrieval(ports, this.images, this.delegations);
     const chat = new ChatReplies(
@@ -47,8 +47,9 @@ export class Harness {
       drawing,
       this.timers,
     );
-    const gate = new InterestGate(ports, this.conversations, this.images, this.drawings, (turn, signal) =>
-      chat.respond(turn, signal),
+    const gate = new InterestGate(
+      config, ports, this.conversations, this.images, this.drawings,
+      (turn, signal) => chat.respond(turn, signal),
     );
     this.batches = new MessageBatches(config, ports, this.conversations, this.images, (turn, signal) =>
       gate.run(turn, signal, (group, id, run) => {
@@ -131,19 +132,21 @@ export class Harness {
       await Promise.all([this.images.scheduler.idle(), this.mentions?.scheduler.idle()]);
     } while (this.scheduler.busy || this.images.scheduler.busy || this.mentions?.scheduler.busy);
     await Promise.all([this.background.idle(), this.drawings.idle()]);
+    // A delivered drawing may have queued a silent fallback description.
+    await this.images.scheduler.idle();
   }
 
-  cancelGroups(matches: (groupId: string) => boolean) {
+  cancelGroups(matches: (groupId: string) => boolean, preserveDrawings = false) {
     this.batches.cancel(matches);
-    this.drawings.cancelGroups(matches);
+    if (!preserveDrawings) this.drawings.cancelGroups(matches);
     this.images.scheduler.cancelAll(matches);
     this.mentions?.scheduler.cancelAll(matches);
     this.background.cancelAll(matches);
   }
 
   // A disconnected transport cannot deliver replies. Drop its windows before stopping Pi.
-  async stop() {
-    this.cancelGroups(() => true);
+  async stop(preserveDrawings = false) {
+    this.cancelGroups(() => true, preserveDrawings);
     await Promise.all([
       this.scheduler.idle(),
       this.images.scheduler.idle(),

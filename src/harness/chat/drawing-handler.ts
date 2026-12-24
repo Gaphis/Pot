@@ -1,12 +1,13 @@
 import type { Config, Segment } from '../contracts.js';
 import type { GateHistory } from '../gate-history.js';
 import type { Conversations } from './conversations.js';
+import type { ImagePreparation } from './image-preparation.js';
 import type { DrawAccess, DrawingRequest } from '../commands.js';
 import type { DrawingQueues } from '../drawings.js';
-import type { HarnessPorts } from '../ports.js';
+import type { HarnessPorts, SelectedTurn } from '../ports.js';
 import type { Outcome } from '../scheduler.js';
 
-type DrawingPorts = Pick<HarnessPorts, 'models' | 'output' | 'gateOnly' | 'canDraw'>;
+type DrawingPorts = Pick<HarnessPorts, 'models' | 'output' | 'gateOnly' | 'canDraw' | 'drawingImages'>;
 
 // Both slash commands and Main use the same admission and delivery rules.
 export class DrawingHandler {
@@ -15,12 +16,13 @@ export class DrawingHandler {
     private readonly ports: DrawingPorts,
     readonly queues: DrawingQueues,
     private readonly history: Pick<Conversations, 'delivered'>,
+    private readonly images: Pick<ImagePreparation, 'register' | 'describeLater'>,
   ) {}
   async submit(
     request: DrawingRequest,
     access: DrawAccess | undefined,
     signal: AbortSignal,
-    delegation?: { ack: string; history: GateHistory; mode: 'generate' | 'edit' },
+    delegation?: { ack: string; history: GateHistory; mode: 'generate' | 'edit'; trackReply: SelectedTurn['trackReply'] },
   ): Promise<Outcome> {
     const { groupId, messageId: id, model } = request;
     const loadReference = this.queues.acceptsReference(request) ? access?.loadReference : undefined;
@@ -30,7 +32,10 @@ export class DrawingHandler {
       this.ports.gateOnly?.(groupId) === undefined &&
       (!model || !!access?.registered()) &&
       (this.ports.canDraw?.(groupId) ?? true);
-    const send = async (segments: Segment[], sequence: 1 | 2, abort: AbortSignal, quote = false) => {
+    const send = async (
+      segments: Segment[], sequence: 1 | 2, abort: AbortSignal, quote = false, description?: string,
+    ) => {
+      if (sequence === 2) await this.queues.waitForTransport(abort);
       abort.throwIfAborted();
       if (!allowed()) return;
       const receipt = await this.ports.output.send(
@@ -45,9 +50,18 @@ export class DrawingHandler {
         abort,
       );
 
-      if (delegation && !abort.aborted) {
-        const text = segments.map((s) => (s.type === 'text' ? s.text : '〔图片〕')).join(' ');
-        this.history.delivered(groupId, delegation.history, receipt, text, id);
+      if (!delegation) return;
+      const text = segments.map((s) => (s.type === 'text' ? s.text : '〔图片〕')).join(' ');
+      const image = segments.find((s) => s.type === 'image');
+      const attachments = image ? [{ id: 'drawing', kind: 'image', description }] : [];
+      const message = this.history.delivered(groupId, delegation.history, receipt, text, id, attachments);
+      if (message) delegation.trackReply(message);
+      if (message && image && this.ports.drawingImages && !abort.aborted && allowed()) {
+        const prepare = await this.ports.drawingImages.bindDrawing(message, image.data);
+        if (prepare && !abort.aborted && allowed()) {
+          this.images.register(message, prepare);
+          this.images.describeLater(message);
+        }
       }
     };
     const text = (content: string): Segment => ({ type: 'text', text: content });
@@ -78,13 +92,13 @@ export class DrawingHandler {
       abort: AbortSignal,
       image?: Buffer,
     ) => {
+      const cached = image && this.ports.drawingImages?.cachedDrawing(groupId, image);
       try {
-        return await this.ports.models.drawingText(stage, prompt, waiting, abort, image, groupId);
+        return await this.ports.models.drawingText(stage, prompt, waiting, abort, image, groupId, cached);
       } catch {
         abort.throwIfAborted();
-        return { accepted: '这张图我接下了。', finished: '画好了。', full: '绘图队列已经满了，请稍后再试。' }[
-          stage
-        ];
+        const fallback = { accepted: '这张图我接下了。', finished: '画好了。', full: '绘图队列已经满了，请稍后再试。' };
+        return { text: fallback[stage], description: cached };
       }
     };
     const ticket = this.queues.offer(
@@ -102,9 +116,10 @@ export class DrawingHandler {
           return;
         }
         const segments: Segment[] = [];
-        if (!model) segments.push(text(await say('finished', 0, abort, image)));
+        const caption = model ? undefined : await say('finished', 0, abort, image);
+        if (caption) segments.push(text(caption.text));
         segments.push({ type: 'image', data: image });
-        await send(segments, 2, abort);
+        await send(segments, 2, abort, false, caption?.description);
       },
       delegation ? loadReference : undefined,
     );
@@ -117,7 +132,7 @@ export class DrawingHandler {
       );
     } else if (ticket.status === 'full') {
       const reason = await say('full', this.config.drawing.maxWaiting, signal);
-      await send([text(reason)], 1, signal, true);
+      await send([text(reason.text)], 1, signal, true);
     } else if (ticket.status === 'accepted') {
       try {
         // Explicit /draw commands validate references before saying they started.
@@ -138,7 +153,7 @@ export class DrawingHandler {
         }
         const ack = model
           ? '已开始绘图'
-          : (delegation?.ack ?? (await say('accepted', ticket.waiting, signal)));
+          : (delegation?.ack ?? (await say('accepted', ticket.waiting, signal)).text);
         await send([text(ack)], 1, signal, !model);
         signal.throwIfAborted();
         if (!allowed()) {

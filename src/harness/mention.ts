@@ -13,7 +13,7 @@ const analysis=z.strictObject({
 });
 export type MentionContext =
   | {mode:'analyzed';summary:string;sourceIds:string[]}
-  | {mode:'fallback';messages:{id:string;userId?:string;text:string;replyToId?:string}[]};
+  | {mode:'fallback';messages:{id:string;userId?:string;text:string;replyToId?:string;isSelf?:boolean}[]};
 
 export function parseAnalysis(text:string,recentIds:string[]):MentionContext {
   const result=analysis.safeParse(JSON.parse(text.trim().replace(/^\x60{3}(?:json)?\s*|\s*\x60{3}$/gi,''))).data;
@@ -56,7 +56,8 @@ export class MentionAgent {
       const messages=recent.slice(-Math.min(10,Math.max(1,Math.floor(budget/300))));
       const share=Math.max(80,Math.floor(budget/messages.length)-100);
       return {mode:'fallback',messages:messages.map(m=>({
-        id:m.id,userId:m.userId,replyToId:m.replyToId,text:boundedText(m.text,share),
+        id:m.id,userId:m.userId,replyToId:m.replyToId,isSelf:m.isSelf,
+        text:boundedText([m.text,...(m.attachments??[]).map(a=>a.description)].filter(Boolean).join(' '),share),
       }))};
     };
     const pending:{value?:MentionContext;resume?:()=>void;cancel?:()=>void}={};

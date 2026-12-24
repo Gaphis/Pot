@@ -124,7 +124,7 @@ test('short outages restore only already-authorized private replies; explicit di
   connections[0].hooks.online('A');
   await a.action('qq-access', { groups: [], friends: ['F1'] });
   await a.action('send-mode', { enabled: true });
-  connections[0].hooks.failed('offline', true);
+  await connections[0].hooks.failed('offline', true);
   assert.equal(a.snapshot().phase, 'retrying');
   assert.equal(a.snapshot().sending, false);
   t.mock.timers.tick(1999);
@@ -151,7 +151,7 @@ test('bad credentials stop immediately while network failures keep retrying at a
   await a.action('qq-connect',first);
   for (const seconds of [2,5,10,30,60,120,240,300,300,300]) {
     const before = connections.length;
-    connections.at(-1).hooks.failed('offline', true);
+    await connections.at(-1).hooks.failed('offline', true);
     assert.equal(a.snapshot().phase,'retrying');
     t.mock.timers.tick(seconds*700);
     assert.equal(connections.length,before);
@@ -170,7 +170,7 @@ test('a transient first-handshake failure keeps the new credential in memory unt
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const a = panel();
   await a.action('qq-connect', first);
-  connections[0].hooks.failed('gateway unavailable', true);
+  await connections[0].hooks.failed('gateway unavailable', true);
   assert.equal(a.snapshot().phase, 'retrying');
   assert.equal(store.exists, false);
   t.mock.timers.tick(2000);
@@ -199,9 +199,9 @@ test('confirmed QQ delivery survives a network retry for groups and DMs, without
   receive('group', 'm1', 'G');
   receive('group', 'other', 'outside');
   await new Promise(resolve => setImmediate(resolve));
-  connections[0].hooks.failed('network', true);
+  await connections[0].hooks.failed('network', true);
   t.mock.timers.tick(2000);
-  connections[1].hooks.failed('network', true);
+  await connections[1].hooks.failed('network', true);
   t.mock.timers.tick(5000);
   connections[2].hooks.online('A');
   assert.equal(bot.snapshot().sending, true);
@@ -212,7 +212,7 @@ test('confirmed QQ delivery survives a network retry for groups and DMs, without
   assert.deepEqual(sent, [['qq:20001:group:G', 'm1'], ['qq:20001:group:G', 'm2'], ['qq:20001:friend:F', 'm3']]);
   assert.deepEqual(bot.snapshot().counts, { received: 4, replies: 3, sent: 3 });
   await bot.action('send-mode', { enabled: false });
-  connections[2].hooks.failed('network', true);
+  await connections[2].hooks.failed('network', true);
   t.mock.timers.tick(10000);
   connections[3].hooks.online('A');
   assert.equal(bot.snapshot().sending, false);
@@ -240,7 +240,7 @@ test('QQ status measures time since READY, including a new READY after network r
   await bot.action('send-mode',{enabled:true});
   t.mock.timers.tick(20000);
   await status('s1');
-  connections[0].hooks.failed('network',true);
+  await connections[0].hooks.failed('network',true);
   t.mock.timers.tick(2000);
   connections[1].hooks.online('A');
   t.mock.timers.tick(3000);

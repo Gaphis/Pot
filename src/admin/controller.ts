@@ -97,6 +97,7 @@ type Action = (body: unknown) => void | Promise<void>;
 export class Controller {
   private readonly events = new AdminEvents();
   private readonly connection = new Connection(this.events);
+  private resume?: () => void;
   private readonly access: ConversationAccess;
   private readonly chat: ChatSession;
   private readonly qq: QQConnection;
@@ -194,7 +195,7 @@ export class Controller {
       access: this.access,
       chat: this.chat,
       events,
-      disconnect: (reason) => this.disconnect(reason),
+      disconnect: (reason, resume) => this.disconnect(reason, resume),
     };
     this.qq = new QQConnection(link, new QQLoginStore(dir));
     this.onebot = new OneBotConnection(link, file, initialUrl);
@@ -337,14 +338,25 @@ export class Controller {
     await this.meter.flush();
   }
 
-  async disconnect(reason = '') {
+  async disconnect(reason = '', resume?: () => void) {
+    this.resume = resume;
     this.connection.stop(reason);
+    if (resume) this.connection.phase = 'retrying';
     this.qq.close();
     this.onebot.close();
     this.access.disconnect();
-    const stopped = this.chat.stop(!!reason);
+    const stopped = this.chat.stop(!!resume);
     this.events.record('log', reason ? 'error' : 'system', reason || '已停止连接。');
-    await stopped;
-    await Promise.all([this.contexts?.flush(), this.members.flush(), this.meter.flush()]);
+    try {
+      await stopped;
+      await Promise.all([this.contexts?.flush(), this.members.flush(), this.meter.flush()]);
+    } catch {
+      this.events.record('log', 'error', '断开连接时未能完整保存会话状态。');
+    }
+    // A manual disconnect or a later connection failure supersedes this retry.
+    if (resume && this.resume === resume && this.connection.phase === 'retrying') {
+      this.resume = undefined;
+      resume();
+    }
   }
 }

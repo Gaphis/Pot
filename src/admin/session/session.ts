@@ -38,10 +38,11 @@ interface SessionOptions {
   research: Research;
 }
 
-// The console owns durable services. Only the live harness is replaced on
-// reconnect. Outstanding callbacks must still belong to the current harness.
+// Only an automatic retry of the verified session may resume a paused host.
 export class ChatSession {
   private host?: Harness;
+  private paused?: Harness;
+  private adapter?: OutputAdapter;
   private destinations: string[] = [];
   private readonly media: SessionMedia;
   private readonly inbox: MessageIngress;
@@ -105,6 +106,19 @@ export class ChatSession {
     } = this.options;
     const { official, managed } = access;
     this.destinations = destinations;
+    this.adapter = adapter;
+    const paused = this.paused;
+    this.paused = undefined;
+    if (paused && history?.messages === paused.messages) {
+      this.host = paused;
+      this.sync();
+      drawings.resume();
+      return;
+    }
+    if (paused) {
+      void paused.stop();
+      drawings.resume();
+    }
     const canReply = (id: string): boolean => this.host === host && access.allowedReply(id);
     const host: Harness = new Harness(config, {
       messages: history?.messages ?? new InMemoryMessages(256),
@@ -112,6 +126,7 @@ export class ChatSession {
       mainHistories: history?.mainHistories,
       models,
       drawings,
+      drawingImages: images,
       schedules,
       onlineSince: () => connection.onlineSince,
       mentions: new MentionAgent(
@@ -164,11 +179,12 @@ export class ChatSession {
       },
       output: {
         send: async (reply, signal) => {
-          if (signal.aborted || !canReply(reply.groupId))
+          const transport = this.adapter;
+          if (!transport || signal.aborted || !canReply(reply.groupId))
             throw new BridgeError('QQ_DENIED', 'Reply no longer permitted.');
           events.counts.replies++;
           events.changed();
-          const receipt = await adapter.send(reply, signal);
+          const receipt = await transport.send(reply, signal);
           if (official && receipt?.reference && !signal.aborted) {
             await this.media.remember(reply, receipt, () => !signal.aborted && canReply(reply.groupId));
           }
@@ -212,9 +228,14 @@ export class ChatSession {
     this.profiles.stop();
     this.options.drawTokens.close();
     if (!reconnecting) this.media.quotes.forget();
-    const host = this.host;
+    const host = this.host ?? this.paused;
+    this.adapter = undefined;
     this.host = undefined;
+    this.paused = reconnecting ? host : undefined;
     this.destinations = [];
-    await host?.stop();
+    if (this.paused) this.options.drawings.pause();
+    const stopped = host?.stop(reconnecting);
+    if (!reconnecting) this.options.drawings.resume();
+    await stopped;
   }
 }

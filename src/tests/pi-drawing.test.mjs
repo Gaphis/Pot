@@ -102,11 +102,12 @@ function chat({decide,observe=false,failAck=false}={}){
   const models=new ModelRouter(config,'deepseek',{deepseek:{async complete(r){
     const input=JSON.parse(r.content);
     requests.push({role:r.role,input});
-    if(r.role==='interest')return {text:JSON.stringify({reply:true,needRag:false})};
+    if(r.role==='interest')return {text:JSON.stringify({reply:true,needRag:false,reason:'直接请求'})};
     if(input.stage){
       assert.equal(input.stage,'finished');
       assert.deepEqual(r.drawing,generated);
-      return {text:'{"text":"画好了！"}'};
+      assert.match(r.system,/description/);
+      return {text:'{"text":"画好了！","description":"灰猫戴着蓝色帽子"}'};
     }
     return {text:JSON.stringify(decide(input,++main))};
   }}});
@@ -134,7 +135,16 @@ test('an aggregated delegation targets the selected speaker, quotes once and nev
   assert.equal(receive('1','帮我画只小猫').status,'duplicate');
   receive('3','谢谢');
   await bot.flush();
-  assert.deepEqual(requests.at(-1).input.messages.filter(m=>m.isSelf).map(m=>m.text),['我来画！','画好了！ 〔图片〕']);
+  assert.equal(sent[1].segments[0].text,'画好了！');
+  assert.doesNotMatch(JSON.stringify(sent),/灰猫/);
+  for(const turn of requests.slice(-2)){
+    const mine=turn.input.messages.filter(m=>m.isSelf);
+    assert.deepEqual(mine.map(m=>m.text),['我来画！','画好了！ 〔图片〕']);
+    assert.equal(mine[1].replyToId,'1');
+    assert.equal(mine[1].attachments[0].description,'灰猫戴着蓝色帽子');
+    assert.deepEqual(turn.input.triggerIds,['3']);
+    assert.doesNotMatch(JSON.stringify(turn.input),/戴帽子的小猫|base64|Buffer/);
+  }
   assert.equal(jobs.length,1);
 });
 

@@ -96,7 +96,10 @@ test('reusable per-group analysis sessions persist encrypted, exclude future mes
   assert.deepEqual(analyses[0].data.messages.map(m=>m.id),['1','2']);
   const second=analyses.find(r=>r.data.triggerIds[0]==='4');
   assert.equal(second.id,analyses[0].id);
-  assert.deepEqual(second.data.recentIds,['1','2','3']);
+  const reply=second.data.messages.find(m=>m.isSelf);
+  assert.equal(reply.text,'回复 2');
+  assert.equal(reply.replyToId,'2');
+  assert.deepEqual(second.data.recentIds,['1','2','3',reply.id]);
   assert.notEqual(analyses.find(r=>r.data.triggerIds[0]==='10').id,second.id);
   await store.flush();
   const restored=new ModelContexts(dir,7);
@@ -105,7 +108,10 @@ test('reusable per-group analysis sessions persist encrypted, exclude future mes
   await b.host.flush();
   const after=b.requests.find(r=>r.role==='mention');
   assert.equal(after.id,second.id);
-  assert.deepEqual(after.data.recentIds,['1','2','3','4']);
+  const answer=after.data.messages.at(-2);
+  assert.equal(answer.isSelf,true);
+  assert.equal(answer.text,'回复 4');
+  assert.deepEqual(after.data.recentIds,['1','2','3',reply.id,'4',answer.id]);
   restored.forget(group);
   await restored.flush();
   const clean=new ModelContexts(dir,7).open(group,'mention');
@@ -185,4 +191,29 @@ test('the independent 256K timeline compacts before the cap, retains a recent su
   assert.equal(requests[1].data.historySummary.text,'旧主题摘要');
   assert.deepEqual(requests[1].data.messages.slice(-11,-1).map(m=>m.id),ids);
   assert.ok(Buffer.byteLength(JSON.stringify(requests[1].data))<mentionContextTokens);
+});
+
+test('an overtaken @ keeps the earlier main summary and prefix without reordering or reading later turns',async()=>{
+  const started=Promise.withResolvers(), release=Promise.withResolvers();
+  const {host,requests}=setup({analysis:async data=>{
+    started.resolve();
+    await release.promise;
+    return json({summary:'追问',sourceIds:data.recentIds.slice(-1)});
+  }});
+  host.receive(chat('first','原问题',{explicit:true}));
+  await host.flush();
+  const main=host.mainHistories.get(group);
+  main.summary={covered:5,text:'原先的讨论'};
+  host.receive(question('ask','为什么'));
+  await started.promise;
+  await host.scheduler.idle();
+  host.receive(chat('next','插队的问题',{explicit:true}));
+  await host.scheduler.idle();
+  release.resolve();
+  await host.flush();
+  const view=requests.find(r=>r.role==='main' && r.data.triggerIds[0]==='ask').data;
+  assert.deepEqual(view.messages.map(m=>m.text),['原问题','回复 first','为什么']);
+  assert.equal(view.historySummary.text,'原先的讨论');
+  assert.deepEqual(main.snapshot().rows.map(row=>JSON.parse(row).text),
+    ['原问题','回复 first','为什么','插队的问题','回复 next','回复 ask']);
 });

@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setImmediate as tick } from 'node:timers/promises';
 import { ImageCache } from '../../bin/admin/images.js';
+import { Harness } from '../../bin/harness/harness.js';
+import { MentionAgent } from '../../bin/harness/mention.js';
 import { Controller } from '../../bin/admin/controller.js';
 import { QQGateway, translate } from '../../bin/plugin/qq/gateway.js';
 import { imageUrl,downloadImage } from '../../bin/plugin/qq/images.js';
@@ -167,11 +169,11 @@ test('Pi receives the unmodified file in original detail, without a public link 
   assert.deepEqual(await router.describeImage(digest,new AbortController().signal),{summary:'original received',samples:1});
   assert.equal(events[0].role,'vision');
   assert.equal(events[0].usage.totalTokens,9);
-  assert.equal(await router.drawingText('finished','雪山',0,AbortSignal.timeout(5000),png),'已结合成图回复');
+  assert.equal((await router.drawingText('finished','雪山',0,AbortSignal.timeout(5000),png)).text,'已结合成图回复');
   assert.equal(events.at(-1).role,'main');
   assert.deepEqual(readFileSync(join(dir,digest+'.bin')),png);
   rmSync(join(dir,digest+'.bin'));
-  assert.equal(await router.drawingText('finished','雪山',0,AbortSignal.timeout(5000),png),'已结合成图回复');
+  assert.equal((await router.drawingText('finished','雪山',0,AbortSignal.timeout(5000),png)).text,'已结合成图回复');
   assert.deepEqual(readdirSync(dir),[]);
   await assert.rejects(router.describeImage('0'.repeat(64),new AbortController().signal),{code:'IMAGE_UNAVAILABLE'});
 });
@@ -182,7 +184,7 @@ test('a monitored image is described before the gate, never sent, and repeated b
   const provider={async complete(req) {
     requests.push(req);
     if(req.role==='vision')return {text:'一杯手冲咖啡', usage:{input:9,output:2}};
-    if(req.role==='interest')return {text:'{"reply":true,"needRag":false,"reason":"兴趣命中"}', usage:{input:7,output:1}};
+    if(req.role==='interest')return {text:'{"reply":true,"needRag":false,"reason":"感兴趣","interestScore":9}', usage:{input:7,output:1}};
     return {text:'{"text":"知道了"}',usage:{input:5,output:1}};
   }};
   const models=new ModelRouter(config,'deepseek',{deepseek:provider});
@@ -366,6 +368,84 @@ test('old GIF descriptions upgrade once and reuse the result after restarting', 
   }
 });
 
+test('Main reuses a scoped drawing description and the quoted output wins over its reference image',async t=>{
+  const { ImagePreparation } = await import('../../bin/harness/chat/image-preparation.js');
+  const { Conversations } = await import('../../bin/harness/chat/conversations.js');
+  const { messageSchema } = await import('../../bin/harness/contracts.js');
+  const models = new ModelRouter(config,'deepseek',{deepseek:{async complete(r){
+    assert.equal(r.role,'main');
+    assert.equal(r.drawing,undefined);
+    assert.equal(JSON.parse(r.content).description,'蓝色的天空');
+    return {text:'{"text":"画好了！","description":"没有看到的东西"}'};
+  }}});
+  const cache=new ImageCache(workspace(t),config.imageCache,models,async()=>png);
+  t.after(()=>cache.close());
+  const history=new Conversations('bot',{});
+  const prepare=new ImagePreparation(history);
+  const source=messageSchema.parse({groupId:'room',id:'source',userId:'alice',text:'改图',
+    attachments:[{id:'in',kind:'image'}]});
+  history.append(source);
+  const reply=history.delivered('room',history.admit(source,[source]),{id:'out'},'画好啦','source',
+    [{kind:'image',id:'drawing',description:'蓝色的天空'}]);
+  assert.equal(await cache.bindDrawing(reply,png),undefined);
+  assert.equal(cache.cachedDrawing('other',png),undefined);
+  const cached=cache.cachedDrawing('room',png);
+  const caption=await models.drawingText('finished','天空',0,AbortSignal.timeout(500),png,'room',cached);
+  assert.deepEqual(caption,{text:'画好了！',description:'蓝色的天空'});
+  assert.equal(prepare.imageParent({...source,id:'ask',replyToId:'out',quoteSourceId:'source'}),reply);
+  assert.deepEqual(await cache.original(reply,'drawing',undefined,AbortSignal.timeout(500)),png);
+  t.mock.method(models,'roleReady',()=>false);
+  const reupload = async groupId => {
+    const copy = {groupId,attachments:[{id:'x',kind:'image'}]};
+    await cache.enrich(copy,[{id:'x',url}],AbortSignal.timeout(500),undefined,()=>{});
+    return copy.attachments[0].description;
+  };
+  assert.equal(await reupload('room'),'蓝色的天空');
+  assert.equal(await reupload('other'),undefined);
+  assert.equal(cache.snapshot().reused,1);
+});
+
+test('a missing drawing description is filled silently after delivery in all three timelines', {timeout:3000},async t=>{
+  const sent=[], started=Promise.withResolvers(), finish=Promise.withResolvers();
+  let calls=0;
+  const models=new ModelRouter(config,'deepseek',{deepseek:{async complete(r){
+    if(r.role==='vision'){
+      ++calls;
+      started.resolve();
+      await finish.promise;
+      return {text:'画面里有一只白猫'};
+    }
+    const data=JSON.parse(r.content);
+    if(r.role==='interest')return {text:JSON.stringify({reply:data.triggerIds[0]==='ask',needRag:false,reason:'直接请求'})};
+    if(data.stage)return {text:'{"text":"看看这张"}'};
+    return {text:JSON.stringify({text:'我来画',draw:{source:0,mode:'generate',prompt:'猫'}})};
+  }}});
+  const cache=new ImageCache(workspace(t),config.imageCache,models);
+  t.after(()=>cache.close());
+  const mentions=new MentionAgent(models,config);
+  const bot=new Harness(config,{models,mentions,drawingImages:cache,
+    draw:{codex:{async generate(){return png;}}},
+    output:{async send(r){sent.push(r);return {id:'sent-'+sent.length};}}});
+  const msg=id=>({id,groupId:'room',userId:'alice',text:id});
+  bot.receive(msg('ask'));
+  const work=bot.flush();
+  await started.promise;
+  assert.equal(sent.length,2);
+  assert.equal(sent[1].segments[0].text,'看看这张');
+  bot.receive({...msg('next'),explicit:true});
+  await bot.scheduler.idle();
+  finish.resolve();
+  await work;
+  assert.equal(calls,1);
+  for(const histories of [bot.gateHistories,bot.mainHistories,mentions.histories]){
+    const rows=histories.get('room').snapshot().rows.map(s=>JSON.parse(s));
+    const image=rows.filter(m=>m.id==='sent-2');
+    assert.equal(image.length,1);
+    assert.equal(image[0].attachments[0].description,'画面里有一只白猫');
+  }
+  assert.equal(cache.cachedDrawing('room',png),'画面里有一只白猫');
+});
+
 test('QQ edits bind the current original or quoted drawing without registration, never a photo from another room',async t=>{
   const {references}=await import('../../bin/plugin/qq/references.js');
   const dir=workspace(t),generated=Buffer.concat([png,Buffer.from('drawing')]);
@@ -373,7 +453,7 @@ test('QQ edits bind the current original or quoted drawing without registration,
   const models=new ModelRouter(config,'deepseek',{deepseek:{async complete(req){
     assert.doesNotMatch(req.content,/private-test-parameter|rkey=|base64,/);
     if(req.role==='vision')return {text:'海报'};
-    if(req.role==='interest')return {text:'{"reply":true,"needRag":false}'};
+    if(req.role==='interest')return {text:'{"reply":true,"needRag":false,"reason":"直接请求"}'};
     const input=JSON.parse(req.content);
     if(input.stage)return {text:'{"text":"收到"}'};
     options.push(input.drawOptions);
@@ -493,4 +573,37 @@ test('SnapRef resolves only the quoted QQ original, including a pending image an
   assert.equal(jobs.length,5);
   assert.match(sent.at(-1).segments[0].text,/引用的原图/);
   assert.doesNotMatch(JSON.stringify(panel.snapshot()),/private-test-parameter|rkey=|base64,/);
+});
+
+test('switching vision models invalidates warm results and isolates a late previous completion',async t=>{
+  const entered=Promise.withResolvers(), release=Promise.withResolvers();
+  let version='v1';
+  const calls=[];
+  const models={
+    ready:true, get visionCacheVersion(){return version;},
+    async describeImage(){
+      const current=version;
+      calls.push(current);
+      if(current==='v2'){entered.resolve();await release.promise;}
+      return {summary:current,samples:1};
+    },
+  };
+  const cache=new ImageCache(workspace(t),config.imageCache,models,async()=>png);
+  t.after(()=>cache.close());
+  const run=async()=>{
+    const message={groupId:'room',attachments:[{id:'x'}]};
+    await cache.enrich(message,[source],AbortSignal.timeout(2000),undefined,()=>{});
+    return message.attachments[0].description;
+  };
+  assert.equal(await run(),'v1');
+  version='v2';
+  const late=run();
+  await entered.promise;
+  version='v3';
+  assert.equal(await run(),'v3');
+  release.resolve();
+  assert.equal(await late,undefined);
+  assert.equal(await run(),'v3');
+  assert.deepEqual(calls,['v1','v2','v3']);
+  assert.equal(cache.snapshot().files,1);
 });

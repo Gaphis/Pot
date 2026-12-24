@@ -6,7 +6,7 @@ import {fingerprint,imageType,readImage} from '../bridge/image-file.js';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
-import { agentRole,BridgeError,maxBridgeRequests,piSelection,piTargetFor,usageSchema,webResults,webLinks,webFetchResult,webFetchTask,type WebFetchTask,type PiSelection } from '../bridge/protocol.js';
+import { agentRole,BridgeError,maxBridgeRequests,maxFrameBytes,piSelection,piTargetFor,usageSchema,webResults,webLinks,webFetchResult,webFetchTask,type WebFetchTask,type PiSelection } from '../bridge/protocol.js';
 import type { ModelProvider, ModelRequest, ModelResult, ModelTarget } from './contracts.js';
 
 type Frame = {id:string; progress?:true; result?:Record<string,unknown>; error?:{code:string;message:string;usage?:unknown}};
@@ -60,12 +60,16 @@ export class PiProvider implements ModelProvider {
     const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
     const closed = new Promise<void>(resolve => child.once('close', () => resolve()));
     const pending = new Map<string,Pending>();
-    const worker = { child, pending, closed, started: Date.now() };
+    const worker = { child, pending, closed, started: Date.now(), draining: false };
     let noise = 0;
     lines.on('line', line => {
       let frame: Frame | undefined;
       try { frame = JSON.parse(line); } catch { /* A diagnostic can precede a valid response. */ }
       if (typeof frame?.id === 'string' && frame.id.startsWith('cancel-')) return;
+      if (frame?.id === null && frame.error?.code === 'TOO_LARGE' && pending.size === 1) {
+        const [entry] = pending;
+        if (entry) frame.id = entry[0];
+      }
       const request = frame && pending.get(frame.id);
       if (!request || !frame) {
         if (pending.size && ++noise > 16) {
@@ -133,7 +137,7 @@ export class PiProvider implements ModelProvider {
     const result=await this.exchange('selection',undefined,AbortSignal.timeout(12000),12000,
       data=>piSelection.parse(data)).catch(error => {
         // An invalid startup handshake can leave a live but unusable process.
-        if (!(error instanceof BridgeError && error.code === 'BUSY')) worker.child.kill('SIGKILL');
+        if (!worker.pending.size && !(error instanceof BridgeError && error.code === 'BUSY')) worker.child.kill('SIGKILL');
         throw error;
       });
     this.enabled.clear();
@@ -228,20 +232,28 @@ export class PiProvider implements ModelProvider {
     const {child, pending} = worker;
     if (this.stopped || (!this.healthy && method !== 'selection' && method !== 'hello') ||
         !child.stdin.writable) throw new BridgeError('BRIDGE_EXIT','Pi bridge unavailable.');
-    if (pending.size >= maxBridgeRequests) throw new BridgeError('BUSY','Bridge capacity reached.');
+    if (worker.draining || pending.size >= maxBridgeRequests) throw new BridgeError('BUSY','Bridge capacity reached.');
     signal.throwIfAborted();
     const id = String(++this.sequence);
-    const send = (frame: object) => child.stdin.write(JSON.stringify(frame) + '\n');
+    const line = JSON.stringify({ id, method, params });
+    if (Buffer.byteLength(line) > maxFrameBytes) throw new BridgeError('TOO_LARGE', 'Request exceeds 4 MiB.');
     const cancel = () => {
-      send({ id: 'cancel-' + id, method: 'cancel', params: { id } });
+      if (child.stdin.writable) child.stdin.write(JSON.stringify({ id: 'cancel-' + id, method: 'cancel', params: { id } }) + '\n');
       if(method==='draw')setTimeout(()=>child.kill('SIGKILL'),3000).unref();
     };
-    // The bridge times out the SDK call. Also bound the wait for a stalled process.
-    const watchdog = setTimeout(() => child.kill('SIGKILL'), timeoutMs + 5000);
+    // An unresponsive SDK call may still own a bridge slot. Retire the worker
+    // after its other bounded requests settle, never replay paid work.
+    const watchdog = setTimeout(() => {
+      const item = pending.get(id);
+      if (!item) return;
+      worker.draining = true;
+      cancel();
+      item.reject(new BridgeError(signal.aborted ? 'CANCELLED' : 'TIMEOUT', 'Pi bridge deadline exceeded.'));
+    }, timeoutMs + 5000);
     try {
       const frame = await new Promise<Frame>((resolve,reject) => {
         pending.set(id,{resolve,reject,progress});
-        send({ id, method, params });
+        child.stdin.write(line + '\n');
         signal.addEventListener('abort', cancel, { once: true });
       });
       const usage = usageSchema.safeParse(frame.error?.usage ?? frame.result?.usage).data;
@@ -251,6 +263,7 @@ export class PiProvider implements ModelProvider {
       return decode(frame.result,usage);
     } finally {
       pending.delete(id);
+      if (worker.draining && !pending.size) child.kill('SIGKILL');
       clearTimeout(watchdog);
       signal.removeEventListener('abort', cancel);
     }

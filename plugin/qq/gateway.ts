@@ -196,15 +196,16 @@ async function api(path: string, token: string, body: Json | undefined, signal: 
       headers: { 'Content-Type': 'application/json', 'User-Agent': 'Pot/0.1',
         ...(token ? { Authorization: 'QQBot ' + token } : {}) },
     }, res => {
-      let raw = '';
-      res.setEncoding('utf8');
+      const chunks: Buffer[] = [];
+      let size = 0;
       res.on('data', chunk => {
-        raw += chunk;
-        if (raw.length > 1048576) res.destroy(new Error('Oversize response'));
+        size += chunk.length;
+        if (size > 1048576) return res.destroy(new Error('Oversize response'));
+        chunks.push(chunk);
       });
       res.on('error', reject);
       res.on('end', () => {
-        try { resolve({ status: res.statusCode ?? 0, data: JSON.parse(raw) }); }
+        try { resolve({ status: res.statusCode ?? 0, data: JSON.parse(Buffer.concat(chunks, size).toString('utf8')) }); }
         catch { reject(new QQFailure('腾讯接口返回异常，HTTP ' + res.statusCode, undefined, res.statusCode)); }
       });
     });

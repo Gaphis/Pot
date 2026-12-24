@@ -193,6 +193,9 @@ test('missing key, malformed input and unsupported fields do not stop subsequent
   assert.equal((await call(complete('a', 'hi', ds))).error.code, 'NO_KEY');
   assert.equal((await call('{')).error.code, 'PARSE_ERROR');
   assert.equal((await call('x'.repeat(4 * 1024 * 1024 + 1))).error.code, 'TOO_LARGE');
+  const tooBig=await call({id:'oversize',method:'complete',params:{text:'x'.repeat(4194304)}});
+  assert.equal(tooBig.id,'oversize');
+  assert.equal(tooBig.error.code,'TOO_LARGE');
   for (const extra of [{ apiKey: 'offline-fixture' }, { tools: [] }, { messages: [] }, { timeoutMs: -1 }]) {
     const reply = await call(complete('b', 'hi', extra));
     assert.equal(reply.id, 'b');

@@ -1,6 +1,14 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {Readable} from 'node:stream';
+import http from 'node:http';
+import net from 'node:net';
+import tls from 'node:tls';
+import {syncBuiltinESMExports} from 'node:module';
+import {localTls} from './local-tls.mjs';
+import dns from 'node:dns/promises';
+import {once} from 'node:events';
+import {gzipSync,brotliCompressSync,deflateSync} from 'node:zlib';
 import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
@@ -340,4 +348,98 @@ test('distinguish no search, incomplete search, empty results, failed pages and 
     assert.equal(result.summary,status==='partial'?summary:undefined);
   }
   assert.doesNotMatch(JSON.stringify(logs),/secret/);
+});
+
+test('real WebFetch sockets pin DNS through CONNECT, recheck redirects, respect NO_PROXY and decode bounded pages',
+  {timeout:5000}, async t=>{
+  const proxy=http.createServer();
+  const direct=http.createServer((req,res)=>{
+    res.writeHead(200,{'content-type':'text/plain'});
+    res.end('direct');
+  });
+  for(const listener of [proxy,direct]){
+    listener.listen(0,'127.0.0.1');
+    await once(listener,'listening');
+    t.after(()=>{listener.closeAllConnections();listener.close();});
+  }
+  const env={no_proxy:'bypass.example.org',http_proxy:'http://127.0.0.1:'+proxy.address().port};
+  for(const [name,value] of Object.entries(env)){
+    const old=process.env[name];
+    process.env[name]=value;
+    t.after(()=>{if(old==null)delete process.env[name];else process.env[name]=old;});
+  }
+  const hosts=[], connections=[];
+  t.mock.method(dns,'lookup',async host=>{
+    hosts.push(host);
+    const records=[{address:'1.1.1.1',family:4}];
+    if(host==='mixed.example.org')records.push({address:'127.0.0.1',family:4});
+    return records;
+  });
+  t.mock.method(http.Agent.prototype,'createConnection',function(opts){
+    assert.equal(opts.host,'1.1.1.1');
+    return net.connect(direct.address().port,'127.0.0.1');
+  });
+  proxy.on('connect',(req,socket)=>{
+    connections.push(req.url);
+    socket.on('error',()=>{});
+    socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+    socket.once('data',data=>{
+      const head=data.toString();
+      assert.match(head,/host: docs.example.org/i);
+      const path=head.split(' ')[1];
+      if(path==='/redirect'){
+        socket.end('HTTP/1.1 302 Found\r\nLocation: http://mixed.example.org/private\r\nContent-Length: 0\r\n\r\n');
+        return;
+      }
+      const encoding=path==='/br'?'br':path==='/deflate'?'deflate':'gzip';
+      const zip=encoding==='gzip'?gzipSync:encoding==='br'?brotliCompressSync:deflateSync;
+      const body=zip(path==='/large'?Buffer.alloc(2097153):'文档正文');
+      socket.end(Buffer.concat([Buffer.from('HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=unknown-42\r\nContent-Encoding: '+
+        encoding+'\r\nContent-Length: '+body.length+'\r\n\r\n'),body]));
+    });
+  });
+  const page=path=>webFetch({url:'http://docs.example.org/'+path,timeout:2},signal());
+  for(const encoding of ['gzip','br','deflate'])assert.equal((await page(encoding)).content,'文档正文');
+  await assert.rejects(page('large'),{code:'WEBFETCH_SIZE'});
+  await assert.rejects(page('redirect'),{code:'WEBFETCH_BLOCKED'});
+  assert.equal((await webFetch({url:'http://bypass.example.org/'},signal())).content,'direct');
+  assert.deepEqual(connections,Array(5).fill('1.1.1.1:80'));
+  assert.deepEqual(hosts.slice(-2),['mixed.example.org','bypass.example.org']);
+});
+
+test('HTTPS through a local WebFetch proxy preserves TLS SNI and Host without forwarding proxy credentials',
+  {timeout:5000},async t=>{
+  const fixture=await localTls(t,(req,res)=>{
+    assert.equal(req.socket.servername,'docs.example.org');
+    assert.equal(req.headers.host,'docs.example.org');
+    assert.equal(req.headers['proxy-authorization'],undefined);
+    res.writeHead(200,{'content-type':'text/plain'}).end('trusted page');
+  });
+  if(!fixture)return;
+  const proxy=http.createServer();
+  proxy.on('connect',(req,client)=>{
+    assert.equal(req.url,'1.1.1.1:443');
+    assert.ok(req.headers['proxy-authorization']);
+    const upstream=net.connect(fixture.server.address().port,'127.0.0.1',()=>{
+      client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      client.pipe(upstream).pipe(client);
+    });
+    client.on('error',()=>upstream.destroy());
+    upstream.on('error',()=>client.destroy());
+  });
+  proxy.listen(0,'127.0.0.1');
+  await once(proxy,'listening');
+  t.after(()=>proxy.close());
+  for(const [name,value] of Object.entries({no_proxy:'',https_proxy:'http://user:fixture@127.0.0.1:'+proxy.address().port})){
+    const old=process.env[name];
+    process.env[name]=value;
+    t.after(()=>{if(old==null)delete process.env[name];else process.env[name]=old;});
+  }
+  t.mock.method(dns,'lookup',async()=>[{family:4,address:'1.1.1.1'}]);
+  const connect=tls.connect;
+  const mocked=t.mock.method(tls,'connect',options=>connect({...options,ca:fixture.ca}));
+  syncBuiltinESMExports();
+  t.after(()=>{mocked.mock.restore();syncBuiltinESMExports();});
+  const result=await webFetch({url:'https://docs.example.org/test',timeout:2},signal());
+  assert.equal(result.content,'trusted page');
 });

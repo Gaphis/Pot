@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { renameSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { ModelContexts } from '../../bin/admin/model-contexts.js';
 import { GateHistory } from '../../bin/harness/gate-history.js';
 import { ModelRouter } from '../../bin/harness/models.js';
@@ -61,8 +61,10 @@ test('a new host restores the same model IDs and prior context without replaying
   await b.host.flush();
   assert.deepEqual(b.calls.map(c=>c.id),a.calls.map(c=>c.id));
   assert.deepEqual(b.calls.map(c=>c.data.triggerIds),[['second'],['second']]);
-  assert.deepEqual(b.calls[0].data.messages.map(m=>m.text),['first private turn','new turn']);
+  assert.deepEqual(b.calls[0].data.messages.map(m=>m.text),['first private turn','confirmed test answer','new turn']);
   assert.deepEqual(b.calls[1].data.messages.map(m=>m.text),['first private turn','confirmed test answer','new turn']);
+  assert.equal(b.host.gateHistories.get(groupId).stats().restored,2);
+  assert.equal(b.calls[0].data.messages[1].isSelf,true);
   assert.equal(b.host.mainHistories.get(groupId).stats().restored,2);
   assert.equal(b.sent.length,1);
   b.host.receive({...message('third','another room'),groupId:'qq:456:group:private-group'});
@@ -114,4 +116,25 @@ test('invalid or expired snapshots start fresh and never supply corrupted model 
   const b=start(dir);
   for(const role of ['interest','main'])assert.equal(b.store.open(groupId,role).stats().retained,0);
   assert.match(b.store.warning,/无法恢复/);
+});
+
+test('a failed snapshot retries without another message and never restores a forgotten group',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const dir=workspace(t), store=new ModelContexts(dir,7);
+  const keep=store.open(groupId,'main');
+  keep.append(message('1','keep'));
+  store.open('remove','interest').append({...message('2','remove'),groupId:'remove'});
+  const saved=dir+'-moved';
+  renameSync(dir,saved);
+  try {
+    await store.flush();
+    assert.match(store.warning,/写入失败/);
+  } finally { renameSync(saved,dir); }
+  store.forget('remove');
+  t.mock.timers.tick(3000);
+  await store.writing;
+  assert.equal(store.warning,'');
+  const next=new ModelContexts(dir,7);
+  assert.equal(next.open(groupId,'main').restored,1);
+  assert.equal(next.open('remove','interest').restored,0);
 });

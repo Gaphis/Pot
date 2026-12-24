@@ -4,7 +4,7 @@ import { capabilitySchema } from '../contracts.js';
 import { imageHint } from '../image-query.js';
 import { scheduleTool } from '../timing.js';
 
-export const reasons = ['直接请求', '被点名', '兴趣命中', '群聊问句', '明确要求安静', '普通闲聊'] as const;
+export const reasons = ['直接请求', '被点名', '延续对话', '感兴趣', '群聊问句', '明确要求安静', '普通闲聊'] as const;
 const hints = z.array(z.int().min(0).max(63)).max(3).optional().catch(undefined);
 export const decisionSchema = z.strictObject({
   focus: z.array(z.int().min(0).max(63)).max(64).optional(),
@@ -17,6 +17,8 @@ export const decisionSchema = z.strictObject({
     .optional()
     .catch(undefined),
   reply: z.boolean(),
+  interestScore: z.int().min(0).max(10).optional().catch(undefined),
+  continueFrom: z.string().min(1).max(64).optional().catch(undefined),
   needRag: z.boolean(),
   reason: z.enum(reasons).optional().catch(undefined),
 });
@@ -24,6 +26,7 @@ export const answerSchema = z
   .strictObject({
     profileHints: hints,
     text: z.string().trim().min(1).optional(),
+    acceptLookup: z.literal(true).optional(),
     request: capabilitySchema.optional(),
     schedule: scheduleTool.optional(),
     webFetch: z
@@ -40,6 +43,8 @@ export const answerSchema = z
       })
       .optional(),
   })
+  .refine((value) => !value.acceptLookup ||
+    (!!value.text && !value.schedule && !value.webFetch && !value.request && !value.draw))
   .refine((value) =>
     value.schedule
       ? !value.webFetch && !value.request && !value.draw && !value.profileHints

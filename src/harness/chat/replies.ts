@@ -65,18 +65,19 @@ export class ChatReplies {
     const { models, capabilities, output } = this.ports;
     signal.throwIfAborted();
     if (!allowed()) return 'skipped';
-    const history = this.conversations.admit(last, context.triggers);
+    const live = turn.deferred?.live ?? this.conversations.admit(last, context.triggers);
+    const history = turn.deferred?.view ?? live;
     this.prepare(turn);
     const sourceIds = context.triggers.map((m) => m.id);
     const reference = turn.access.get(last)?.reference;
-    const send = async (segments: Segment[], abort: AbortSignal, sequence?: 1 | 2) => {
+    const send = async (segments: Segment[], abort: AbortSignal, sequence?: 1 | 2, replyToId = last.id) => {
       abort.throwIfAborted();
       if (!allowed()) throw new BridgeError('QQ_DENIED', 'Reply no longer permitted.');
       const receipt = await output.send(
         {
           groupId,
-          replyToId: last.id,
-          sourceIds,
+          replyToId,
+          sourceIds: replyToId === last.id ? sourceIds : [replyToId],
           segments,
           ...(sequence && { sequence, reference: sequence === 1 ? reference : undefined }),
         },
@@ -84,7 +85,9 @@ export class ChatReplies {
       );
       const text = segments.map((s) => (s.type === 'text' ? s.text : '〔附件〕')).join(' ');
 
-      this.conversations.delivered(groupId, history, receipt, text, last.id);
+      const attachments = segments.flatMap((s) => (s.type === 'asset' ? [s.asset] : []));
+      const delivered = this.conversations.delivered(groupId, live, receipt, text, replyToId, attachments);
+      if (delivered) turn.trackReply(delivered);
     };
     const assignment = { message: last, sourceIds, send, allowed };
     const askMain = async (timeline: GateHistory, abort: AbortSignal, followUp = false) => {
@@ -102,6 +105,7 @@ export class ChatReplies {
             drawEnabled: false,
             drawOptions: undefined,
             pendingTasks: undefined,
+            lookupOffer: undefined,
           }),
         },
         abort,
@@ -117,10 +121,17 @@ export class ChatReplies {
       { history, send, ask: askMain },
       signal,
     );
-    if (name) return delegate(name + '查询', '我去翻一下' + name + '，看完回你。');
-    await gather(signal);
+    if (name && context.interest?.mode === 'direct' && context.interest.lowInterest) {
+      // Ask Main before acknowledging a lookup the gate suggested on a low-interest request.
+      context.lookupOffer = name;
+    } else if (name) {
+      return delegate(name + '查询', '我去翻一下' + name + '，看完回你。');
+    } else {
+      await gather(signal);
+    }
     const answer = await askMain(history, signal);
     if (!allowed() || context.triggers.every((m) => repeated(m))) return 'skipped';
+    if (answer.acceptLookup && context.lookupOffer) return delegate(name + '查询', answer.text);
     if (answer.schedule) {
       const tool = answer.schedule;
       const sender = context.triggers[tool.source];
@@ -136,12 +147,7 @@ export class ChatReplies {
       signal.throwIfAborted();
       if (!allowed()) return 'skipped';
       // The host reports the persisted result, never a model's predicted success.
-      if (sender === last) await send([{ type: 'text', text }], signal);
-      else
-        await output.send(
-          { groupId, replyToId: sender.id, sourceIds: [sender.id], segments: [{ type: 'text', text }] },
-          signal,
-        );
+      await send([{ type: 'text', text }], signal, undefined, sender.id);
       return 'replied';
     }
     if (answer.webFetch) {
@@ -173,7 +179,7 @@ export class ChatReplies {
         { groupId, messageId: trigger.id, userId: trigger.userId, prompt },
         turn.access.get(trigger),
         signal,
-        { ack: answer.text, history, mode },
+        { ack: answer.text, history: live, mode, trackReply: turn.trackReply },
       );
     }
     const request = answer.request;

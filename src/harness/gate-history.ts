@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { BridgeError, maxFrameBytes, type TokenUsage } from '../bridge/protocol.js';
 import type { Message, Trigger } from './contracts.js';
+import { savedTopics, TopicInterest } from './chat/topic-interest.js';
 
 import { boundedText, digestHistory, type Compaction, type GateSummary } from './gate-summary.js';
 
@@ -50,6 +51,7 @@ const savedTimeline = z.strictObject({
   session: z.uuidv4(), compact: z.uuidv4(),
   summary: z.object({ covered: z.int().nonnegative(), text: z.string().max(4096) }).optional(),
   rows: z.array(z.string()),
+  topics: savedTopics.optional(),
 });
 
 // Only used when the current triggers alone exceed the remaining budget. Keep valid JSON
@@ -72,6 +74,7 @@ function fit(message: Message, seq: number, budget: number): Row {
 
 /** One ordered timeline per conversation. Only the final selector changes between batches. */
 export class GateHistory {
+  readonly topics?: TopicInterest;
   readonly cacheSessionId: string;
   readonly compactSessionId: string;
   readonly restored: number;
@@ -80,6 +83,7 @@ export class GateHistory {
   constructor(private readonly mode: Timeline = 'interest', saved?: unknown,
       private readonly changed?: (timeline: GateHistory) => void) {
     const state = saved === undefined ? undefined : savedTimeline.parse(saved);
+    if (mode === 'interest') this.topics = new TopicInterest(state?.topics);
     this.cacheSessionId = state?.session ?? randomUUID();
     this.compactSessionId = state?.compact ?? randomUUID();
     this.restored = state?.rows.length ?? 0;
@@ -98,7 +102,7 @@ export class GateHistory {
 
   snapshot() {
     return { version: 1, mode: this.mode, session: this.cacheSessionId, compact: this.compactSessionId,
-      summary: this.summary, rows: this.rows.map(row => row.json) };
+      summary: this.summary, topics: this.topics?.snapshot(), rows: this.rows.map(row => row.json) };
   }
 
   // Bootstrap a new analysis session from the already permitted group prefix.
@@ -177,7 +181,7 @@ export class GateHistory {
 
   private fold(n:number, maxBytes:number) {
     const retired = this.rows.splice(0,n);
-    const result = digestHistory(this.summary,retired,maxBytes,this.mode==='main');
+    const result = digestHistory(this.summary,retired,maxBytes);
     this.summary = result.summary;
     this.checkpoint = undefined;
     this.compactions++;
@@ -252,7 +256,7 @@ export class GateHistory {
       const older = start-first;
       cut = Math.min(older, Math.max(cut,Math.ceil(older/2)));
       if (stale) {
-        history = digestHistory(history,rows.slice(0,cut),summaryBytes,this.mode==='main').summary;
+        history = digestHistory(history,rows.slice(0,cut),summaryBytes).summary;
       } else {
         const {summary,source} = this.fold(cut,summaryBytes);
         history = summary;

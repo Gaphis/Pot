@@ -64,5 +64,5 @@ export interface TransportContext {
   events: AdminEvents;
   access: ConversationAccess;
   chat: Pick<ChatSession, 'history' | 'receive' | 'start' | 'live' | 'sync' | 'forget' | 'forgetSchedules'>;
-  disconnect: (reason?: string) => Promise<void>;
+  disconnect: (reason?: string, resume?: () => void) => Promise<void>;
 }

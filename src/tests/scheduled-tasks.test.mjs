@@ -156,7 +156,7 @@ function bot(t,respond,ports={}){
   const models=new ModelRouter(cfg,'deepseek',{deepseek:{async complete(req){
     const data=JSON.parse(req.content);
     calls.push({role:req.role,data,system:req.system,tools:req.scheduleTools});
-    return req.role==='interest'?json({reply:true,needRag:false}):respond(data,req);
+    return req.role==='interest'?json({reply:true,needRag:false,reason:'直接请求'}):respond(data,req);
   }}});
   const host=new Harness(cfg,{models,schedules:tasks,output:{async send(r){sent.push(r);}},...ports});
   tasks.bind([room],host.runScheduled.bind(host));
@@ -477,4 +477,19 @@ test('the date guard applies to an update, but does not reinterpret a stored rec
   assert.equal(tasks.snapshot().rows[0].due,Date.parse('2030-04-18T11:30:00+08:00'));
   tasks.execute(sender('update',{text:'改到明早七点'}),{...op('update',id),when:{at:'2030-04-19 07:00'}});
   assert.equal(tasks.snapshot().rows[0].due,Date.parse('2030-04-18T07:00:00+08:00'));
+});
+
+test('a timer for an earlier message in a batch records its actual target in both histories',async t=>{
+  const {host,sent}=bot(t,()=>json({schedule:create({afterSeconds:5})}));
+  host.receive(sender('first',{text:'五秒后提醒我喝水'}));
+  host.receive(sender('last',{text:'谢谢'}));
+  await host.flush();
+  assert.equal(sent.length,1);
+  assert.equal(sent[0].replyToId,'first');
+  for(const histories of [host.gateHistories,host.mainHistories]){
+    const reply=JSON.parse(histories.get(room).snapshot().rows.at(-1));
+    assert.ok(reply.isSelf);
+    assert.equal(reply.replyToId,'first');
+    assert.equal(reply.text,sent[0].segments[0].text);
+  }
 });

@@ -14,7 +14,7 @@ function start(t,fail=false){
     calls.push({role:req.role,data,content:req.content,session:req.cacheSessionId});
     if(req.role==='interest'){
       const focus=(data.triggerIds??data.triggers.map(m=>m.id)).map((id,i)=>id.startsWith('skip')?-1:i).filter(i=>i>=0);
-      return {text:JSON.stringify({reply:!!focus.length,needRag:false,focus})};
+      return {text:JSON.stringify({reply:!!focus.length,needRag:false,interestScore:9,focus})};
     }
     if(req.role==='mainCompact')return {text:'summary of admitted turns'};
     const text='response-'+data.triggerIds.at(-1);
@@ -48,7 +48,13 @@ test('Main is a stable admitted-only timeline, separate for groups and for priva
   assert.equal(mains[3].data.profile,'ephemeral-profile');
   assert.equal(mains[3].content.split('ephemeral-profile').length,2);
   assert.doesNotMatch(mains[3].content,/unrelated|batch noise|other group|private question/);
-  assert.ok(calls.filter(c=>c.role==='interest').every(c=>!c.content.includes('response-')));
+  const gates=calls.filter(c=>c.role==='interest');
+  assert.ok(gates.slice(0,-1).every(c=>!c.content.includes('response-')));
+  const last=gates.at(-1).data;
+  assert.deepEqual(last.messages.map(m=>m.text),['unrelated','first','batch noise','response-2','follow-up']);
+  assert.equal(last.messages.at(-2).isSelf,true);
+  assert.equal(last.messages.at(-2).replyToId,'2');
+  assert.deepEqual(last.triggerIds,['6']);
 });
 
 test('cache sessions follow each group and role history and rotate when a history is cleared',async()=>{
@@ -101,7 +107,9 @@ test('failed outbound text never enters main history, late batches do not see a 
   await bot.flush();
   const main=calls.filter(r=>r.role==='main');
   assert.doesNotMatch(main.at(-1).content,/future @|response-3/);
-  assert.ok(main.every(r=>!r.content.includes('response-1')));
+  assert.ok(calls.every(r=>!r.content.includes('response-1')));
+  const lateGate=calls.filter(r=>r.role==='interest').at(-1);
+  assert.doesNotMatch(lateGate.content,/future @|response-3/);
 });
 
 test('supplemental evidence counts against the main budget and never persists in the prefix',()=>{

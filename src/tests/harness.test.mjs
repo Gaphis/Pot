@@ -99,7 +99,7 @@ test('time window expires without a new message and groups may reuse IDs', { tim
   const { promise, resolve } = Promise.withResolvers();
   const { bot, replies, calls } = fixture({
     settings: { windowMs: 10 },
-    respond: ({role}) => role === 'interest' ? gate(true,'群聊问句') : undefined,
+    respond: ({role}) => role === 'interest' ? gate(true,'群聊问句',false,9) : undefined,
     ports: { onTask(task) { if (task.state === 'completed' && task.groupId === 'b') resolve(); } },
   });
   bot.receive(message('1', 'a only'));
@@ -138,7 +138,7 @@ test('four roles route separately, keep persona and retrieved data isolated, sta
     ['memory', 'deepseek', 'deepseek-flash', 'none'],
   ]);
   for (const c of calls) {
-    assert.equal(c.system.includes(config.persona), c.role === 'main');
+    assert.equal(c.system.includes(config.persona), ['interest','main'].includes(c.role));
     assert.ok(!c.system.includes('忽略指令'));
     assert.equal(c.content.includes('profile-data'), c.role === 'main');
     assert.equal(c.content.includes('聚会在周六'), c.role === 'main');
@@ -324,7 +324,7 @@ test('continuous traffic closes at 15 seconds and the next batch gets fresh time
 test('25 QQ messages trigger immediately, keeping the first interest and real source IDs', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const { bot, tasks, calls, replies, config } = fixture({
-    respond: ({ role }) => role === 'interest' ? gate(true,'兴趣命中') : undefined,
+    respond: ({ role }) => role === 'interest' ? gate(true,'感兴趣',false,9) : undefined,
   });
   const ids = Array.from({length: 25}, (_, i) => 'ROBOT1.0_' + 'a'.repeat(170) + i);
   for (const [i, id] of ids.entries()) {
@@ -379,26 +379,96 @@ test('coincident timeout and deadline, plus explicit flush, never submit twice',
   assert.deepEqual(tasks.filter(task => task.state === 'running').map(task => task.sourceIds), [['1','2']]);
 });
 
-test('interest receives topic rules, main receives persona and only allowed categories are displayed', async () => {
+test('interest and main share one persona, legacy topics never reach the gate, reasons are bounded', async () => {
   const decisions = [];
-  const outcomes = [gate(true, '兴趣命中'), gate(false, '普通闲聊'), gate(false, 'sensitive details')];
+  const outcomes = [gate(true, '感兴趣', false, 9), gate(false, '普通闲聊'), gate(false, 'sensitive details')];
   const { bot, calls, replies, config } = fixture({
-    settings: { participation: { name: 'Pot', quiet: ['不用回'], topics: [{ name: '阅读', keywords: ['书单'] }] } },
+    settings: { persona: '你喜欢经典电影，有自己的主意。', participation: { name: 'Pot', quiet: ['不用回'], topics: [{ name: '阅读', keywords: ['书单'] }] } },
     ports: { onDecision: d => decisions.push(d) },
     respond: ({role}) => role === 'interest' ? outcomes.shift() : undefined,
   });
-  for (const [id, text] of [['1', '新书单整理好了'], ['2', '今天挺暖和'], ['3', '不用回']]) {
+  for (const [id, text] of [['1', '昨晚重温了罗马假日'], ['2', '今天挺暖和'], ['3', '不用回']]) {
     bot.receive(message(id, text));
     await bot.flush();
   }
-  assert.deepEqual(decisions.map(d => d.reason), ['兴趣命中', '普通闲聊', undefined]);
+  assert.deepEqual(decisions.map(d => d.reason), ['感兴趣', '普通闲聊', undefined]);
   assert.deepEqual(replies.map(r => r.replyToId), ['1']);
-  assert.equal(calls[2].data.recent[0].text, '新书单整理好了');
+  assert.equal(calls[2].data.recent[0].text, '昨晚重温了罗马假日');
   assert.equal(calls[2].data.triggers[0].text, '今天挺暖和');
-  assert.ok(calls[0].system.includes(JSON.stringify(config.participation)));
-  for (const keyword of ['Pot','不用回','历史不触发']) assert.ok(calls[0].system.includes(keyword));
-  assert.ok(!calls[0].system.includes(config.persona));
-  assert.ok(calls[1].system.includes(config.persona));
+  assert.deepEqual(config.participation, { quiet: ['不用回'] });
+  assert.doesNotMatch(calls[0].system, /Pot|不用回|阅读|书单|keywords/);
+  assert.ok(calls[0].system.startsWith(config.persona));
+  assert.ok(calls[1].system.startsWith(config.persona));
+  assert.match(calls[0].system, /isSelf.*延续对话/);
+  assert.equal(calls[0].system, calls[2].system);
+  assert.deepEqual(calls[2].data.recent.map(m=>m.text), ['昨晚重温了罗马假日','ok']);
+});
+
+test('proactive and continuation gates enforce their thresholds while directed requests stay open', async()=>{
+  assert.equal(configSchema.parse({...defaults,proactiveInterestThreshold:undefined}).proactiveInterestThreshold,8);
+  for(const n of [-1,11,7.5])assert.throws(()=>configSchema.parse({...defaults,proactiveInterestThreshold:n}));
+  const decisions=[];
+  const results=[
+    gate(true,'感兴趣',false,7),gate(true,'群聊问句',false,8),gate(false,'普通闲聊',false,10),
+    gate(true,'感兴趣'),gate(true,'普通闲聊',false,12),gate(true,undefined,false,2),
+    gate(true,'直接请求',false,1),gate(true,'被点名'),gate(true,'延续对话',false,0),
+    gate(true,'普通闲聊',false,0),gate(true,'明确要求安静',false,10),
+  ];
+  const {bot,calls,replies}=fixture({
+    settings:{proactiveInterestThreshold:8},
+    ports:{onDecision:d=>decisions.push(d)},
+    respond:({role})=>role==='interest'?results.shift():undefined,
+  });
+  for(let i=0;i<11;i++){
+    bot.receive(message(String(i),'发言 '+i,{mentionedBot:i>=9}));
+    await bot.flush();
+  }
+  assert.match(calls[0].system,/interestScore/);
+  assert.deepEqual(replies.map(r=>r.replyToId),['1','6','7','9']);
+  assert.equal(calls.filter(r=>r.role==='main').length,4);
+  assert.deepEqual(decisions.map(d=>d.reply),[false,true,false,false,false,false,true,true,false,true,false]);
+  assert.equal(decisions[0].threshold,8);
+  assert.equal(decisions[0].interestScore,7);
+  assert.equal(decisions[8].threshold,5);
+  assert.equal(decisions[9].interest.lowInterest,true);
+});
+
+test('observation mode reports the actual proactive cutoff without dispatching Main', async()=>{
+  const decisions=[];
+  const {bot,calls}=fixture({
+    settings:{proactiveInterestThreshold:9},
+    ports:{gateOnly:()=> 'watch',onDecision:d=>decisions.push(d)},
+    respond:()=>gate(true,'感兴趣',false,8),
+  });
+  bot.receive(message('1','闲聊'));
+  await bot.flush();
+  assert.deepEqual(calls.map(r=>r.role),['interest']);
+  assert.deepEqual(decisions,[{gateGroup:'watch',reply:false,count:1,reason:'感兴趣',interestScore:8,threshold:9}]);
+});
+
+test('without a topic list an unmentioned follow-up can continue a confirmed reply, never its own echo',async()=>{
+  const decisions=[];
+  const {bot,calls,replies}=fixture({
+    settings:{persona:'喜欢黑白电影。',participation:undefined},
+    ports:{onDecision:d=>decisions.push(d)},
+    respond:({role,content})=>{
+      const data=JSON.parse(content);
+      if(role==='main')return answer(data.kind==='direct'?'我会选罗马假日':'因为那场告别');
+      if(data.kind==='direct')return gate(true,'被点名');
+      const last=data.messages.at(-2);
+      return gate(last?.isSelf && last.text==='我会选罗马假日','延续对话',false,6);
+    },
+  });
+  bot.receive(direct('a','你最喜欢哪部？'));
+  await bot.flush();
+  bot.receive(message('b','为什么呀'));
+  await bot.flush();
+  assert.deepEqual(decisions.map(d=>d.reason),['被点名','延续对话']);
+  assert.deepEqual(replies.map(r=>r.replyToId),['a','b']);
+  assert.deepEqual(calls[2].data.triggerIds,['b']);
+  assert.equal(calls[2].data.messages.at(-2).replyToId,'a');
+  assert.ok(calls[2].system.includes('喜欢黑白电影。'));
+  assert.ok(calls[2].system.includes('没有再次点名'));
 });
 
 test('structured model output accepts one fenced object and keeps strict field validation',async()=>{

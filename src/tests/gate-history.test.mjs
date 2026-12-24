@@ -217,7 +217,8 @@ test('consecutive rotations combine the previous digest without re-triggering qu
     const request=JSON.parse(summary.source);
     if (!n) assert.match(request.excerpts,/old-interest/);
     else assert.equal(request.previous,'summary '+n);
-    assert.doesNotMatch(summary.source,/do-not-carry|self-notes/);
+    assert.doesNotMatch(summary.source,/do-not-carry/);
+    if (!n) assert.match(request.excerpts,/机器人 self-notes/);
     const data=JSON.parse(summary.refine('summary '+ ++n));
     assert.equal(data.historySummary.covered+data.messages.length,i+3);
     assert.deepEqual(data.triggerIds,[String(i)]);
@@ -282,7 +283,7 @@ test('cancelling a running summary preserves the local digest and prevents the g
   const started=Promise.withResolvers();
   const history=new GateHistory(), stop=new AbortController();
   const calls=[];
-  const models=new ModelRouter({...config,gateContextTokens:4096},'deepseek',{deepseek:{
+  const models=new ModelRouter({...config,persona:'喜欢聊天。',gateContextTokens:4096},'deepseek',{deepseek:{
     async complete(request) {
       calls.push(request.role);
       if(request.role==='compact') {

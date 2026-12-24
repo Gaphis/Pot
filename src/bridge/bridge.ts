@@ -68,7 +68,11 @@ async function complete(id: string, params: Completion | DrawParams | WebFetchTa
 }
 
 function handle(line: string) {
-  if (Buffer.byteLength(line) > maxFrameBytes) return fail(null, 'TOO_LARGE', 'Request exceeds 4 MiB.');
+  if (Buffer.byteLength(line) > maxFrameBytes) {
+    // Managed frames put the ID first. Do not parse an oversized payload.
+    const id = /^\s*\{\s*"id"\s*:\s*"([\w.-]{1,128})"\s*[,}]/.exec(line.slice(0,256))?.[1];
+    return fail(id ?? null, 'TOO_LARGE', 'Request exceeds 4 MiB.');
+  }
   let raw: unknown;
   try {
     raw = JSON.parse(line);

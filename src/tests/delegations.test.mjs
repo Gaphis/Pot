@@ -70,6 +70,10 @@ test('a confirmed receipt precedes research, later chat sees scoped progress, fi
   host.receive(message('after'));
   await host.flush();
   assert.equal(main('after').data.messages.at(-2).text,'核对完了');
+  const gate=calls.find(c=>c.role==='interest' && c.id==='after').data;
+  assert.deepEqual(gate.messages.filter(m=>m.isSelf && m.replyToId==='web').map(m=>m.text),[ack,'核对完了']);
+  assert.deepEqual(gate.triggerIds,['after']);
+  assert.doesNotMatch(JSON.stringify(gate),/temporary evidence|pendingTasks/);
   assert.doesNotMatch(JSON.stringify(main('after').data),/temporary evidence|pendingTasks/);
 });
 

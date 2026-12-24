@@ -38,15 +38,19 @@ const routes = z.strictObject({ main: target, interest: target, rag: target, mem
 export type Role = keyof z.infer<typeof routes>;
 export type ModelTarget = z.infer<typeof target>;
 const phrase = z.string().trim().min(1).max(64);
+// Older manifests also contained an extracted name and topic list. Keep
+// accepting them on read, but only the static repeater needs a local policy.
+const participation = z.strictObject({
+  quiet: z.array(phrase).max(20),
+  name: phrase.optional(),
+  topics: z.array(z.strictObject({
+    name: phrase, keywords: z.array(phrase).min(1).max(20),
+  })).max(12).optional(),
+}).transform(({ quiet }) => ({ quiet }));
+
 export const personaSchema = z.strictObject({
   persona: z.string().min(1).max(8192),
-  participation: z.strictObject({
-    name: phrase,
-    quiet: z.array(phrase).max(20),
-    topics: z.array(z.strictObject({
-      name: phrase, keywords: z.array(phrase).min(1).max(20),
-    })).max(12),
-  }).optional(),
+  participation: participation.optional(),
 });
 export const configSchema = personaSchema.extend({
   botId: id,
@@ -70,6 +74,9 @@ export const configSchema = personaSchema.extend({
   }).default({ maxMiB: 256, hours: 168, maxFiles: 2048 }),
   mainContextTokens: z.int().min(2048).max(256000).default(256000),
   gateContextTokens: z.int().min(2048).max(256000).default(256000),
+  proactiveInterestThreshold: z.int().min(0).max(10).default(8),
+  continuationInterestThreshold: z.int().min(1).max(10).default(5),
+  directInterestThreshold: z.int().min(0).max(10).default(5),
   recentMessages: z.int().min(0).max(100), maxContextChars: z.int().min(1024).max(65536),
   timeoutMs: z.int().min(1).max(300000),
   outputRetries: z.int().min(0).max(3).default(1),

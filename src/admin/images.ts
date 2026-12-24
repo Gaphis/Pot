@@ -6,6 +6,7 @@ import { fingerprint, gifInfo, imageLimit, imageType, readImage } from '../bridg
 import { BridgeError, maxImageBatch } from '../bridge/protocol.js';
 import type { Detail, ImagePlan, Finding } from '../harness/image-query.js';
 import type { Config, Message } from '../harness/contracts.js';
+import type { Prepare } from '../harness/ports.js';
 import { RecognitionContext, recognitionScope } from '../harness/recognition.js';
 import type { ModelRouter } from '../harness/models.js';
 import { downloadImage, type QQImage } from '../plugin/qq/images.js';
@@ -40,7 +41,8 @@ export class ImageCache {
   private bytes = 0;
   private warning = '';
   private readonly cleanup: NodeJS.Timeout;
-  private readonly version:string;
+  private version:string;
+  private revision = 0;
 
   constructor(private readonly root: string, private readonly limits: Config['imageCache'],
       private readonly models: VisionModels, private readonly download = downloadImage) {
@@ -90,6 +92,25 @@ export class ImageCache {
       this.contexts.set(scope,context);
     }
     return context;
+  }
+
+  // Model changes invalidate derived data, never originals or their message bindings.
+  private refreshVersion() {
+    const version = this.models.visionCacheVersion ?? 'deepseek-flash/original/v1';
+    if (version !== this.version) {
+      this.version = version;
+      ++this.revision;
+      this.details.clear();
+      this.contexts.clear();
+      this.pending.clear();
+      for (const item of this.items.values()) {
+        delete item.scope;
+        delete item.summary;
+        delete item.samples;
+        delete item.retryAt;
+      }
+    }
+    return this.revision;
   }
 
   close() { clearInterval(this.cleanup); }
@@ -156,6 +177,51 @@ export class ImageCache {
     return digest;
   }
 
+  private cachedSummary(groupId: string, digest: string) {
+    this.refreshVersion();
+    const item = this.items.get(digest);
+    if (!item || item.created < Date.now() - this.limits.hours * 3600000) return;
+    return this.contexts.get(recognitionScope(groupId))?.recall('image', digest) ?? item.summary;
+  }
+
+  cachedDrawing(groupId: string, bytes: Buffer) {
+    return this.cachedSummary(groupId, fingerprint(bytes));
+  }
+
+  // The caption model has seen the request. Keep its visual summary scoped to
+  // this room, separate from globally reusable image-only vision results.
+  async bindDrawing(message: Message, bytes: Buffer): Promise<Prepare | undefined> {
+    const asset = message.attachments[0];
+    if (!asset || !message.isSelf) return;
+    try {
+      this.refreshVersion();
+      const digest = await this.rememberDrawing(bytes);
+      this.bindings.set(message, new Map([[asset.id, digest]]));
+      if (asset.description) {
+        this.context(recognitionScope(message.groupId)).remember('image', digest, asset.description);
+        return;
+      }
+      // No visual result from Main. Defer to the ordinary recognition queue
+      // without keeping the full image alive or delaying delivery.
+      return async (current, signal) => {
+        signal.throwIfAborted();
+        const cached = this.cachedSummary(current.groupId, digest);
+        if (cached) {
+          asset.description = cached;
+          return;
+        }
+        if (this.models.roleReady?.('vision') === false) return;
+        const { bytes } = await this.read(digest);
+        signal.throwIfAborted();
+        const summary = await this.sharedRecognition(current.groupId, bytes, digest, signal);
+        signal.throwIfAborted();
+        asset.description = summary;
+      };
+    } catch {
+      this.warning = '成图缓存失败，已发送的配文和摘要仍保留在会话中。';
+    }
+  }
+
   async original(message:Message,id:string,sources:QQImage[]|undefined,signal:AbortSignal) {
     signal.throwIfAborted();
     if(!message.attachments.some(a=>a.id===id))return;
@@ -179,9 +245,29 @@ export class ImageCache {
     try { return await task; } finally { loading.delete(id); }
   }
 
+  // Share in-flight work only inside a conversation, never its cancellation across rooms.
+  private async sharedRecognition(
+    groupId: string, bytes: Buffer, digest: string, signal: AbortSignal, group?: string,
+  ) {
+    this.refreshVersion();
+    let pending = this.pending.get(digest);
+    if (!pending) this.pending.set(digest, pending = new Map());
+    const running = pending.get(groupId);
+    if (running) return running;
+    const task = this.recognize(bytes, digest, signal, recognitionScope(groupId), group);
+    pending.set(groupId, task);
+    try {
+      return await task;
+    } finally {
+      pending.delete(groupId);
+      if (!pending.size && this.pending.get(digest) === pending) this.pending.delete(digest);
+    }
+  }
+
   private async recognize(bytes: Buffer, digest: string, signal: AbortSignal, scope: string, group?: string) {
     const item=await this.store(bytes,digest);
     signal.throwIfAborted();
+    const revision = this.refreshVersion();
     const context = this.context(scope);
     const cached = context.recall('image',digest) ?? item.summary;
     if (cached) return cached;
@@ -192,6 +278,7 @@ export class ImageCache {
       const summary = (samples === 1 && (gifInfo(bytes)?.frames ?? 0) > 1
         ? '〔动图仅识别静态画面〕' + result.summary : result.summary).slice(0,480);
       signal.throwIfAborted();
+      if (revision !== this.refreshVersion()) throw new Error('Recognition model changed.');
       context.remember('image',digest,summary);
       item.samples = samples;
       item.scope = scope;
@@ -201,13 +288,14 @@ export class ImageCache {
       catch { this.warning = '图片摘要无法写入，本次运行仍可复用。'; }
       return summary;
     } catch (err) {
-      if (!signal.aborted) item.retryAt = Date.now() + 300000;
+      if (!signal.aborted && revision === this.refreshVersion()) item.retryAt = Date.now() + 300000;
       throw err;
     }
   }
 
   async detail(current:Message, plan:Extract<ImagePlan,{action:'inspect'}>,signal:AbortSignal,
       report:(via:'cache'|'model',count:number)=>void):Promise<Detail> {
+    const revision = this.refreshVersion();
     const missing:Finding={status:'missing',basis:'无法在当前会话定位原图，请重新引用或发送图片。'};
     const {message,query,selected}=plan;
     if (message.groupId!==current.groupId || !selected.length ||
@@ -241,6 +329,7 @@ export class ImageCache {
           ? [await this.models.inspectImage(digests[0]!,query,signal,scope)]
           : await this.models.inspectAlbum(digests,query,signal,scope);
         signal.throwIfAborted();
+        if (revision !== this.refreshVersion()) throw new Error('Recognition model changed.');
         this.details.set(key,{digests,results});
         if(this.details.size>256)this.details.delete(this.details.keys().next().value!);
       }
@@ -276,35 +365,23 @@ export class ImageCache {
         digest = fingerprint(bytes);
         this.prune();
         const frames = type === 'image/gif' ? gifInfo(bytes)?.frames : undefined;
-        if(this.models.roleReady?.('vision')===false){
-          report({digest,summary:'原图已缓存，识别模型未就绪。',frames,path:asset.path});
-          continue;
-        }
         const old = this.items.get(digest);
         // Only the old single-frame GIF descriptions need a one-time upgrade.
         if (frames && frames > 1 && old?.summary && !old.samples) {
           if (old.scope) this.contexts.get(old.scope)?.forget('image',digest);
           old.summary = undefined;
         }
-        // Share a completed cache entry, never another conversation's cancellation signal.
-        let pending = this.pending.get(digest);
-        if (!pending) this.pending.set(digest,pending=new Map());
-        const running = pending.get(message.groupId);
-        const reused = !!running || !!this.items.get(digest)?.summary;
-        const task = running ?? this.recognize(bytes,digest,signal,recognitionScope(message.groupId),group);
-        if (!running) pending.set(message.groupId,task);
-        try {
-          const summary = await task;
-          signal.throwIfAborted();
-          asset.description = summary;
-          if (reused) this.counters.reused++;
-          report({digest,summary,reused,frames,samples:this.items.get(digest)?.samples,...(asset.path && {path:asset.path})});
-        } finally {
-          if (!running) {
-            pending.delete(message.groupId);
-            if (!pending.size) this.pending.delete(digest);
-          }
+        const cached = this.cachedSummary(message.groupId, digest);
+        const reused = !!cached || !!this.pending.get(digest)?.has(message.groupId);
+        if (!reused && this.models.roleReady?.('vision') === false) {
+          report({digest,summary:'原图已缓存，识别模型未就绪。',frames,path:asset.path});
+          continue;
         }
+        const summary = cached ?? await this.sharedRecognition(message.groupId, bytes, digest, signal, group);
+        signal.throwIfAborted();
+        asset.description = summary;
+        if (reused) this.counters.reused++;
+        report({digest,summary,reused,frames,samples:this.items.get(digest)?.samples,...(asset.path && {path:asset.path})});
       } catch (err) {
         signal.throwIfAborted();
         this.counters.failed++;

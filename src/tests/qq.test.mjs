@@ -354,7 +354,7 @@ test('observation is independent from sending, even for mentions, positive gates
   assert.equal(state.monitoring,true);
   await panel.meter.flush();
   assert.doesNotMatch(readFileSync(join(dir,'token-usage.local.json'),'utf8'),/GroupToObserve|quiet|group_openid/);
-  hooks.failed('disconnect',true);
+  await hooks.failed('disconnect',true);
   t.mock.timers.tick(2000);
   assert.equal(panel.snapshot().monitoring,true);
   assert.deepEqual(panel.snapshot().gateContexts,state.gateContexts);

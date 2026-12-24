@@ -18,7 +18,7 @@ export class ScheduledReplies {
   constructor(
     private readonly ports: SchedulePorts,
     private readonly background: Scheduler,
-    private readonly history: Pick<Conversations, 'main' | 'delivered'>,
+    private readonly history: Pick<Conversations, 'mainFor' | 'delivered'>,
   ) {}
   // A management request gets exactly one scoped lookup and at most one
   // mutation. No tool arguments or internal keys are appended to chat history.
@@ -42,6 +42,7 @@ export class ScheduledReplies {
         {
           kind: context.kind,
           triggers: context.triggers,
+          interest: context.interest,
           mainHistory: history,
           scheduleEnabled: manage,
           scheduleFeedback: feedback,
@@ -181,8 +182,8 @@ export class ScheduledReplies {
       job.replyTo && job.expires && Date.now() < job.expires
         ? { replyToId: job.replyTo, sequence: 2 as const }
         : { proactive: true as const };
+    const history = this.history.mainFor(groupId);
     const receipt = await this.ports.output.send({ groupId, ...target, sourceIds: [], segments }, signal);
-
-    this.history.delivered(groupId, this.history.main.get(groupId), receipt, content);
+    this.history.delivered(groupId, history, receipt, content, target.replyToId);
   }
 }

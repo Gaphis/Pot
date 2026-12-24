@@ -14,10 +14,9 @@ import {PersonalityUpdates} from '../../bin/admin/personality.js';
 import {memberKey} from '../../bin/admin/members.js';
 
 const policy={name:'小星',quiet:['请安静'],topics:[{name:'旧爱好',keywords:['桌游']},{name:'电影',keywords:['老电影']}]};
-const card={persona:'# 小星\n\n喜欢桌游。\n也爱看老电影。',participation:policy};
+const card={persona:'# 小星\n\n喜欢桌游。\n也爱看老电影。',participation:{quiet:policy.quiet}};
 const request='把桌游改成钢琴。';
-const patch={mode:'patch',edits:[{before:'喜欢桌游。',after:'喜欢钢琴。'}],
-  participation:{remove:['旧爱好'],upsert:[{name:'音乐',keywords:['钢琴']}]}};
+const patch={mode:'patch',edits:[{before:'喜欢桌游。',after:'喜欢钢琴。'}]};
 const changed=JSON.stringify(patch);
 function local(t){
   const folder=mkdtempSync(join(tmpdir(),'pot-personality-'));
@@ -41,17 +40,18 @@ test('only the outer command is actionable, including multiline text after a rea
 
 test('full card uses the original Markdown, partial edits preserve unrelated text, names and quiet settings',()=>{
   const replacement='# 小蓝\n我爱下雨天。';
-  const result=applyPersonality(card,replacement,JSON.stringify({mode:'replace',participation:{name:'小蓝',topics:[]}}));
-  assert.deepEqual(result.card,{persona:replacement,participation:{name:'小蓝',topics:[],quiet:policy.quiet}});
+  const result=applyPersonality(card,replacement,JSON.stringify({mode:'replace'}));
+  assert.deepEqual(result.card,{persona:replacement,participation:card.participation});
   const updated=applyPersonality(card,request,changed).card;
   assert.equal(updated.persona,card.persona.replace('桌游','钢琴'));
-  assert.deepEqual(updated.participation,{...policy,topics:[policy.topics[1],patch.participation.upsert[0]]});
+  assert.deepEqual(updated.participation,card.participation);
   const style=applyPersonality(card,'少用标点',JSON.stringify({mode:'patch',edits:[],append:'少用标点。'}));
   assert.deepEqual(style.card.participation,card.participation);
   assert.equal(style.card.persona,card.persona+'\n\n少用标点。');
   assert.equal(applyPersonality(card,'?',JSON.stringify({mode:'clarify'})),undefined);
   for(const plan of [
     {...patch,ref:'../secret.md'},
+    {mode:'patch',edits:[]},
     {...patch,participation:{quiet:[]}},
     {...patch,participation:{remove:['不存在']}},
     {...patch,participation:{upsert:[{name:'新话题',keywords:[]}]}},
@@ -98,7 +98,8 @@ test('a committed change switches the entire card, keeps a rollback copy, and ca
   assert.equal(outcome.restart,runtime.restart);
   const current=readPersonality(configFile);
   assert.equal(current.card.persona,card.persona.replace('桌游','钢琴'));
-  assert.equal(current.card.participation.topics.at(-1).name,'音乐');
+  assert.deepEqual(current.card.participation,card.participation);
+  assert.deepEqual(JSON.parse(current.raw),{ref:'persona.next.local.md',participation:card.participation});
   const previous=JSON.parse(readFileSync(join(folder,'persona.previous.local.json'),'utf8'));
   assert.deepEqual(previous.participation,policy);
   assert.equal(readFileSync(join(folder,previous.ref),'utf8').trimEnd(),card.persona);
@@ -185,7 +186,7 @@ test('QQ authorization uses the selected sender, stays silent for other admins a
   await start.promise;
   assert.deepEqual(events,[1,'model']);
   assert.equal(calls.at(-1).model.model,'editor');
-  assert.equal(calls.at(-1).data.request,request);
+  assert.deepEqual(calls.at(-1).data,{current:card.persona,request});
   assert.doesNotMatch(JSON.stringify(calls.at(-1)),/ordinary chat|actual-openid|qq:123|请安静/);
   assert.equal(panel.live.messages.get(groupId,'accepted'),undefined);
   assert.doesNotMatch(JSON.stringify(panel.snapshot()),/把桌游改成|喜欢桌游。|喜欢钢琴。/);

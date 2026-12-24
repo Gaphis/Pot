@@ -22,12 +22,12 @@ export function boundedText(text: string, bytes: number) {
   return text.slice(0, end);
 }
 
-function excerpt(json: string, includeBot: boolean) {
+function excerpt(json: string) {
   const message = JSON.parse(json) as Message;
-  if (message.isSelf && !includeBot) return '';
   // Only the outer speaker's words are eligible. Never flatten quoted records or
   // repeat OCR, signed image links or forwarded names as statements by this user.
-  const text = message.text.replace(/\s+/g,' ').trim();
+  const image = message.isSelf && message.attachments?.find(a => a.description)?.description;
+  const text = [message.text, image].filter(Boolean).join(' ').replace(/\s+/g,' ').trim();
   if (!text || /^〔(?:附件|图片|表情包|聊天记录|合并转发|引用消息)〕$/.test(text)) return '';
   return (message.isSelf ? '机器人' : message.userId ?? '') + ' ' + boundedText(text, 240);
 }
@@ -48,8 +48,8 @@ function sample(lines: string[], budget: number) {
   return output.join('\n');
 }
 
-export function digestHistory(previous: GateSummary | undefined, rows: readonly {json:string}[], bytes: number, includeBot = false) {
-  const lines = rows.map(row => excerpt(row.json,includeBot)).filter(Boolean);
+export function digestHistory(previous: GateSummary | undefined, rows: readonly {json:string}[], bytes: number) {
+  const lines = rows.map(row => excerpt(row.json)).filter(Boolean);
   const carry = previous?.text ?? '';
   const retained = boundedText(carry,lines.length ? Math.floor(bytes/3) : bytes);
   const space = bytes - Buffer.byteLength(JSON.stringify(retained)) - 4;

@@ -93,7 +93,7 @@ test('the gate sees titles only and cannot use another focused speaker’s refer
     requests.push({role:request.role,data});
     if(request.role==='interest'){
       const id=data.triggerIds.at(-1);
-      return {text:JSON.stringify({reply:true,needRag:false,
+      return {text:JSON.stringify({reply:true,needRag:false,interestScore:9,
         recentRefs:id==='1'?[]:['C01','C99'],focus:id==='4'?[0]:undefined})};
     }
     return {text:'{"text":"ok"}'};

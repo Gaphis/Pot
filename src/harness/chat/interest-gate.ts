@@ -5,6 +5,8 @@ import type { ImagePreparation } from './image-preparation.js';
 import { imageSources } from '../image-query.js';
 import type { HarnessPorts, Turn, SelectedTurn } from '../ports.js';
 import type { Outcome } from '../scheduler.js';
+import { shortId } from '../gate-history.js';
+import { TopicInterest, type InterestPolicy } from './topic-interest.js';
 
 type GatePorts = Pick<
   HarnessPorts,
@@ -28,8 +30,9 @@ type Resume = (groupId: string, id: string, run: (signal: AbortSignal) => Promis
 
 export class InterestGate {
   constructor(
+    private readonly policy: InterestPolicy,
     private readonly ports: GatePorts,
-    private readonly history: Pick<Conversations, 'gates'>,
+    private readonly history: Pick<Conversations, 'gates' | 'admit'>,
     private readonly images: Pick<ImagePreparation, 'imageParent'>,
     private readonly drawings: Pick<DrawingQueues, 'regularAvailable'>,
     private readonly reply: Respond,
@@ -75,11 +78,25 @@ export class InterestGate {
         pendingMention?.cancel?.();
         throw error;
       });
-    const decision = gate.decision ?? structured(gate.text, decisionSchema);
+    const result = gate.decision ?? structured(gate.text, decisionSchema);
+    const selectedIds = result.focus?.length ? new Set(result.focus.map(i => gate.sourceIds[i])) : undefined;
+    const focused = selectedIds ? context.triggers.filter(m => selectedIds.has(m.id)) : context.triggers;
+    last = focused.at(-1) ?? last;
+    const linked = last.replyToId || result.continueFrom || result.reason === '延续对话';
+    const recentSelf = linked ? gateHistory?.preceding(last, 64).filter(m => m.isSelf) ?? [] : [];
+    const interest = (gateHistory?.topics ?? new TopicInterest()).plan(
+      this.policy, context.kind, result,
+      last.replyToId ? shortId(last.replyToId, last.groupId) : undefined, recentSelf,
+    );
+    const decision = { ...result, reply: interest.reply };
+    context.interest = interest.hint;
     this.ports.onDecision?.({
       reply: decision.reply,
       count: context.triggers.length,
       reason: decision.reason,
+      interestScore: interest.score,
+      threshold: interest.threshold,
+      ...(interest.hint && { interest: interest.hint }),
       gateGroup,
     });
     const suggest = (hints: number[] | undefined, ids: string[]) => {
@@ -96,14 +113,7 @@ export class InterestGate {
       return 'skipped';
     }
 
-    if (decision.focus?.length && context.triggers.length > 1) {
-      const selected = new Set(decision.focus.map((i) => gate.sourceIds[i]));
-      const focused = context.triggers.filter((m) => selected.has(m.id));
-      if (focused.length) {
-        context.triggers = focused;
-        last = focused.at(-1)!;
-      }
-    }
+    if (focused.length) context.triggers = focused;
     const { groupId, userId } = last;
     // Topic references are local to the speaker who owned the gate options.
     const recentRefs =
@@ -112,15 +122,22 @@ export class InterestGate {
         : undefined;
     // If analysis is slower than the gate, let the room handle its next
     // turn now. Re-enter the foreground only to answer this original @.
+    const selected: SelectedTurn = {
+      context, access, repeated, last, decision, suggest, recentRefs, allowed, sources,
+      trackReply: message => interest.delivered(shortId(message.id, groupId)),
+    };
     const respond = async (signal: AbortSignal): Promise<Outcome> => {
       context.mention = pendingMention?.value;
-
-      return this.reply(
-        { context, access, repeated, last, decision, suggest, recentRefs, allowed, sources },
-        signal,
-      );
+      return this.reply(selected, signal);
     };
     if (!pendingMention || pendingMention.value) return respond(signal);
+    signal.throwIfAborted();
+    if (!allowed()) {
+      pendingMention.cancel?.();
+      return 'skipped';
+    }
+    const live = this.history.admit(last, context.triggers);
+    selected.deferred = { live, view: live.fork(context.triggers) };
     pendingMention.resume = () => {
       if (!signal.aborted && allowed()) resume(groupId, last.id, respond);
     };

@@ -29,7 +29,11 @@ function fixture(t, native=false) {
     "  const send=result=>console.log(JSON.stringify({id,result}));",
     "  if(method==='hello'){send({protocolVersion:1});continue;}",
     "  if(method==='selection'){send({provider:'deepseek',model:'fixture',ready:true,images:false,search:false,reasoning:'none'});continue;}",
+    "  if(method==='cancel'){send({accepted:true});continue;}",
     "  const text=params.messages[0].content;",
+    "  if(text==='slow'){setTimeout(()=>send({text:'completed',stopReason:'stop'}),5350);continue;}",
+    "  if(text==='anonymous'){console.log(JSON.stringify({id:null,error:{code:'TOO_LARGE',message:'limit'}}));continue;}",
+
     "  if(text==='crash')process.exit(3);",
     "  if(text==='stall')continue;",
     "  if(text==='noise'){console.log('sdk diagnostic');console.log(JSON.stringify({id:'older',result:{text:'stale'}}));}",
@@ -91,9 +95,28 @@ test('native Pi rechecks selection after idle death, intentional close cancels p
 
 test('watchdog terminates a stalled worker and verifies its replacement before accepting requests',async t=>{
   const {pi,router,events}=fixture(t);
-  await assert.rejects(pi.complete(request('stall',5),target),{code:'BRIDGE_EXIT'});
+  await assert.rejects(pi.complete(request('stall',5),target),{code:'TIMEOUT'});
   await until(()=>!router.ready);
   await until(()=>router.ready);
   assert.equal((await pi.complete(request('after watchdog'),target)).text,'ok');
-  assert.deepEqual(events(),['boot','complete','boot','hello','complete']);
+  assert.deepEqual(events().filter(e=>e!=='cancel'),['boot','complete','boot','hello','complete']);
+});
+
+test('a stalled ID cannot terminate a concurrent completion or replay its work',{timeout:11000},async t=>{
+  const {pi,events}=fixture(t);
+  const stuck=assert.rejects(pi.complete(request('stall',5),target),{code:'TIMEOUT'});
+  const slow=pi.complete(request('slow',7000),target);
+  await stuck;
+  assert.equal((await slow).text,'completed');
+  await until(()=>events().includes('hello'));
+  assert.equal(events().filter(x=>x==='complete').length,2);
+  assert.ok(events().includes('cancel'));
+});
+
+test('oversize checks include JSON escaping and anonymous size failures return promptly',{timeout:2500},async t=>{
+  const {pi,events}=fixture(t);
+  await assert.rejects(pi.complete(request('"'.repeat(2100000)),target),{code:'TOO_LARGE'});
+  await assert.rejects(pi.complete(request('anonymous'),target),{code:'TOO_LARGE'});
+  assert.equal((await pi.complete(request('fresh'),target)).text,'ok');
+  assert.deepEqual(events(),['boot','complete','complete']);
 });

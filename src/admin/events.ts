@@ -113,7 +113,14 @@ export class AdminEvents {
     this.version++;
   }
 
-  readonly onDecision: NonNullable<HarnessPorts['onDecision']> = ({ reply, reason, count, gateGroup }) => {
+  readonly onDecision: NonNullable<HarnessPorts['onDecision']> = ({
+    reply, reason, count, gateGroup, interestScore, threshold, interest,
+  }) => {
+    const score = threshold === undefined ? undefined
+      : interestScore === undefined ? '未评分'
+      : `兴趣 ${interestScore}/10（${interest?.mode === 'direct' ? '提示线' : '门槛'} ${threshold}）`;
+    const hint = !reply || gateGroup ? undefined : interest?.windDown ? '本轮自然收尾' : interest?.lowInterest && interest.mode === 'direct'
+      ? '低兴趣，交给主回复决定' : undefined;
     if (gateGroup) {
       const stats = this.decisions.get(gateGroup) ?? { passed: 0, skipped: 0, messages: 0 };
       stats[reply ? 'passed' : 'skipped']++;
@@ -122,14 +129,14 @@ export class AdminEvents {
       this.record(
         'live',
         'note',
-        ['仅门控 ' + gateGroup, count + ' 条', reply ? '通过，未回复' : '跳过', reason]
+        ['仅门控 ' + gateGroup, count + ' 条', reply ? '通过，未回复' : '跳过', reason, score, hint]
           .filter(Boolean)
           .join(' · '),
       );
       return;
     }
     const action = reply ? '兴趣门控通过' : '兴趣门控跳过了这批消息';
-    this.record('live', 'note', [action, count + ' 条', reason].filter(Boolean).join(' · '));
+    this.record('live', 'note', [action, count + ' 条', reason, score, hint].filter(Boolean).join(' · '));
   };
 
   readonly onSkip: NonNullable<HarnessPorts['onSkip']> = (group, reason, count) => {

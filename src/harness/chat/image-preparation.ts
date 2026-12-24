@@ -39,6 +39,12 @@ export class ImagePreparation {
   }
 
   imageParent(message: Message) {
+    // A quoted drawing belongs to the bot's reply, even if the original
+    // request included a different picture as a reference.
+    if (message.replyToId && message.quoteSourceId) {
+      const reply = this.history.messages.get(message.groupId, message.replyToId);
+      if (reply?.isSelf && reply.attachments.some(isImage)) return reply;
+    }
     let id = message.quoteSourceId ?? message.replyToId;
     // Only walk explicit links in this conversation. A bot reply can in turn
     // refer to a user who quoted a photo or a previous answer.

@@ -121,6 +121,8 @@ test('revoked conversations reject late receipts even after the same group is ad
     ['2', 'ok'],
   );
   assert.equal(old.stats().retained, 1);
+  assert.deepEqual(storage.gates.get(room).snapshot().rows.map(r => JSON.parse(r).id), ['2', 'ok']);
+  assert.equal(storage.append(msg('ok', {isSelf:true})), false);
 });
 
 test('automatic captions and targeted reads share one loader, cancelled work can be prepared again', async () => {

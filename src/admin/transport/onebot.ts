@@ -125,16 +125,17 @@ export class OneBotConnection {
         session.history = history;
         if (Date.now() - this.link.state.onlineSince >= 60000) session.attempt = 0;
       }
-      void this.link.disconnect(message);
-      if (!retryable) return;
-      this.onebot = session;
-      if (this.prefs.mode === 'reverse') {
-        this.link.state.phase = 'waiting';
-        this.link.state.detail = message + ' 等待协议端重新连接。';
-        this.link.events.record('log', 'system', this.link.state.detail);
-      } else {
-        this.link.state.scheduleRetry(message, session.attempt++, () => this.connectOneBot());
-      }
+      const resume = () => {
+        this.onebot = session;
+        if (this.prefs.mode === 'reverse') {
+          this.link.state.phase = 'waiting';
+          this.link.state.detail = message + ' 等待协议端重新连接。';
+          this.link.events.record('log', 'system', this.link.state.detail);
+        } else {
+          this.link.state.scheduleRetry(message, session.attempt++, () => this.connectOneBot());
+        }
+      };
+      return this.link.disconnect(message, retryable ? resume : undefined);
     };
     socket.once('unexpected-response', (_, response) => {
       response.resume();

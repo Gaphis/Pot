@@ -46,6 +46,10 @@ export interface HarnessPorts {
   capabilities?: TaskRunner;
   draw?: DrawingProviders;
   drawings?: DrawingQueues;
+  drawingImages?: {
+    cachedDrawing(groupId: string, bytes: Buffer): string | undefined;
+    bindDrawing(message: Message, bytes: Buffer): Promise<Prepare | undefined>;
+  };
   inspect?: (current: Message, plan: ImagePlan, signal: AbortSignal) => Promise<Detail | undefined>;
   profileEnabled?: (groupId: string) => boolean;
   profileHint?: (message: Message) => void;
@@ -56,7 +60,11 @@ export interface HarnessPorts {
   canReply?: (groupId: string) => boolean;
   onProgress?: () => void;
   canDraw?: (groupId: string) => boolean;
-  onDecision?: (event: { reply: boolean; reason?: string; count: number; gateGroup?: string }) => void;
+  onDecision?: (event: {
+    reply: boolean; reason?: string; count: number; gateGroup?: string;
+    interestScore?: number; threshold?: number;
+    interest?: ContextInput['interest'];
+  }) => void;
 }
 
 export type Prepare = (message: Message, signal: AbortSignal) => Promise<void>;
@@ -69,6 +77,9 @@ export interface Turn {
 }
 
 export interface SelectedTurn extends Turn {
+  trackReply: (message: Message) => void;
+  // Delayed mentions keep their original read view, but receipts go to the live timeline.
+  deferred?: { live: GateHistory; view: GateHistory };
   last: Message;
   allowed: () => boolean;
   decision: ReturnType<typeof decisionSchema.parse>;

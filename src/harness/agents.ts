@@ -7,11 +7,14 @@ import { beijing, type ScheduleFeedback } from './timing.js';
 import type { DrawAccess } from './commands.js';
 import type { Config, Evidence, Message, Role, Trigger, TopicOption } from './contracts.js';
 import { systemPrompt } from './models/prompts.js';
+import type { InterestHint } from './chat/topic-interest.js';
 
 export { answerSchema, decisionSchema, structured } from './models/output.js';
 
 export interface ContextInput {
   kind: Trigger;
+  interest?: InterestHint;
+  lookupOffer?: string;
   gateHistory?: GateHistory;
   mainHistory?: GateHistory;
   triggers: Message[];
@@ -56,6 +59,8 @@ export function buildContext(config: Config, role: Role, input: ContextInput, ou
     const extra = main
       ? {
           today: day,
+          interest: input.interest,
+          lookupOffer: input.lookupOffer,
           now:
             input.scheduleEnabled || input.scheduleFeedback || input.scheduled
               ? beijing(Date.now())
@@ -106,6 +111,8 @@ export function buildContext(config: Config, role: Role, input: ContextInput, ou
   const main = role === 'main';
   const data = {
     kind: input.kind,
+    interest: main ? input.interest : undefined,
+    lookupOffer: main ? input.lookupOffer : undefined,
     // A private gate keeps short history. Append the new question after it.
     recent: [] as ContextMessage[],
     imageOptions: role === 'interest' ? input.imageOptions : undefined,

@@ -1,4 +1,9 @@
-import { lookup } from 'node:dns/promises';
+import dns from 'node:dns/promises';
+import type { LookupAddress } from 'node:dns';
+import { Transform, Writable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { createGunzip, createInflate, createBrotliDecompress } from 'node:zlib';
+import { HttpsProxyAgent } from 'https-proxy-agent';
 import http, { type IncomingMessage } from 'node:http';
 import https from 'node:https';
 import { createRequire } from 'node:module';
@@ -19,28 +24,77 @@ export function publicAddress(address: string) {
   return ip.range() === 'unicast' && (ip.kind() === 'ipv4' || (ip.toByteArray()[0]! & 0xe0) === 0x20);
 }
 
-// Resolve as part of socket creation and use the checked address directly.
-// A fresh agent prevents connection reuse, proxy inheritance and a second DNS lookup.
-function getPage(url: URL, signal: AbortSignal) {
-  const client = url.protocol === 'https:' ? https : http;
-  return new Promise<IncomingMessage>((resolve,reject) => {
-    const req = client.get(url, {
-      signal, agent:false, maxHeaderSize:32768,
-      headers: { Accept:'text/html, text/plain, text/markdown, application/json, application/xml',
-        'User-Agent':'Pot-WebFetch/1.0', 'Accept-Encoding':'identity' },
-      lookup(host, options, done) {
-        void lookup(host,{all:true}).then(records=>{
-          if (!records.length || records.some(r=>!publicAddress(r.address))) {
-            done(blocked(),''); return;
-          }
-          if (options.all) return done(null,records);
-          const record = records.find(r=>r.family===4) ?? records[0]!;
-          done(null,record.address,record.family);
-        },error=>done(error,''));
-      },
-    },resolve);
-    req.on('error',reject);
+// Pi normalizes its own settings into the environment before handling requests.
+// Match exclusions against the requested hostname, never against its pinned IP.
+function proxyFor(url: URL) {
+  const env = process.env;
+  const port = url.protocol === 'https:' ? '443' : '80';
+  const excluded = (env.no_proxy ?? env.NO_PROXY ?? '').toLowerCase().split(/[,\s]+/);
+  for (const pattern of excluded) {
+    const [name, targetPort] = pattern.split(':');
+    if (!name || (targetPort && targetPort !== port)) continue;
+    const host = name.replace(/^\*?\./, '');
+    if (name === '*' || url.hostname === host || url.hostname.endsWith('.' + host)) return;
+  }
+  const fallback = env.all_proxy || env.ALL_PROXY;
+  const plain = env.http_proxy ?? env.HTTP_PROXY ?? fallback;
+  return url.protocol === 'https:' ? env.https_proxy ?? env.HTTPS_PROXY ?? fallback ?? plain : plain;
+}
+
+// A proxy must CONNECT to a checked numeric address, not resolve the name again.
+// Host and TLS servername still identify the original site.
+async function getPage(url: URL, signal: AbortSignal) {
+  const records = await new Promise<LookupAddress[]>((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener('abort', abort, { once: true });
+    void dns.lookup(url.hostname, { all: true }).then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
   });
+  signal.throwIfAborted();
+  if (!records.length || records.some(r => !publicAddress(r.address))) throw blocked();
+  const address = (records.find(r => r.family === 4) ?? records[0]!).address;
+  const client = url.protocol === 'https:' ? https : http;
+  const proxy = proxyFor(url);
+  const direct = { keepAlive: false, proxyEnv: {} };
+  const agent = proxy
+    ? new HttpsProxyAgent(proxy, { negotiate: false, signal })
+    : new client.Agent(direct);
+  return new Promise<IncomingMessage>((resolve, reject) => {
+    const req = client.get({
+      hostname: address, servername: url.hostname, port: url.protocol === 'https:' ? 443 : 80,
+      path: url.pathname + url.search, agent, signal, maxHeaderSize: 32768,
+      headers: { Host: url.host, Accept:'text/html, text/plain, text/markdown, application/json, application/xml',
+        'User-Agent':'Pot-WebFetch/1.0', 'Accept-Encoding':'gzip, deflate, br' },
+    }, resolve);
+    req.on('error', reject);
+  });
+}
+
+async function readBody(res: IncomingMessage, signal: AbortSignal) {
+  const tooLarge = () => new BridgeError('WEBFETCH_SIZE', 'Page too large.');
+  if (Number(res.headers['content-length']) > maxBytes) throw tooLarge();
+  const encoding = (res.headers['content-encoding'] ?? 'identity').trim().toLowerCase();
+  const decoder = encoding === 'gzip' ? createGunzip() : encoding === 'br' ? createBrotliDecompress()
+    : encoding === 'deflate' ? createInflate() : undefined;
+  if (!decoder && encoding !== 'identity') throw new BridgeError('WEBFETCH_TYPE','Unsupported encoding.');
+  let received = 0, decoded = 0;
+  const chunks: Buffer[] = [];
+  const limit = new Transform({
+    transform(chunk, _, done) {
+      received += chunk.length;
+      done(received > maxBytes ? tooLarge() : null, chunk);
+    },
+  });
+  const collect = new Writable({
+    write(chunk, _, done) {
+      decoded += chunk.length;
+      if (decoded > maxBytes) return done(tooLarge());
+      chunks.push(chunk);
+      done();
+    },
+  });
+  if (decoder) await pipeline(res, limit, decoder, collect, { signal });
+  else await pipeline(res, collect, { signal });
+  return Buffer.concat(chunks, decoded);
 }
 
 function render(source:string, url:URL, type:string, format:NonNullable<WebFetchTask['format']>) {
@@ -103,24 +157,17 @@ export async function webFetch(input: WebFetchTask, signal: AbortSignal, get = g
         if (status<200 || status>=300) throw new BridgeError('WEBFETCH_HTTP_'+status,'Page request failed.');
         const header = res.headers['content-type'] ?? '';
         const type = header.split(';')[0]!.trim().toLowerCase();
-        if (!/^(?:text\/(?:html|plain|markdown|xml|csv)|application\/(?:json|xml|xhtml\+xml|rss\+xml|atom\+xml))$/.test(type) ||
-            (res.headers['content-encoding'] ?? 'identity')!=='identity') {
+        if (!/^(?:text\/(?:html|plain|markdown|xml|csv)|application\/(?:json|xml|xhtml\+xml|rss\+xml|atom\+xml))$/.test(type)) {
           throw new BridgeError('WEBFETCH_TYPE','Unsupported document type or encoding.');
         }
-        const chunks:Buffer[]=[];
-        let length=0;
-        if (Number(res.headers['content-length'])>maxBytes) throw new BridgeError('WEBFETCH_SIZE','Page too large.');
-        for await (const chunk of res) {
-          deadline.throwIfAborted();
-          length+=chunk.length;
-          if (length>maxBytes) throw new BridgeError('WEBFETCH_SIZE','Page too large.');
-          chunks.push(chunk);
-        }
-        const bytes = Buffer.concat(chunks,length);
+        const bytes = await readBody(res, deadline);
         const charset = /charset\s*=\s*["']?([\w-]+)/i.exec(header)?.[1] ??
           /<meta\b[^>]*charset\s*=\s*["']?([\w-]+)/i.exec(bytes.toString('latin1',0,2048))?.[1] ?? 'utf-8';
         deadline.throwIfAborted();
-        return render(new TextDecoder(charset).decode(bytes),url,type,format);
+        let decoder: TextDecoder;
+        try { decoder = new TextDecoder(charset); }
+        catch { decoder = new TextDecoder('utf-8'); }
+        return render(decoder.decode(bytes),url,type,format);
       } finally { res.destroy(); }
     }
     throw new BridgeError('WEBFETCH_REDIRECT','Too many redirects.');

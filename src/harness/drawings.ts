@@ -48,8 +48,35 @@ function lane():Lane {return {queue:[],blocked:new Map()};}
 export class DrawingQueues {
   private readonly lanes:Record<LaneName,Lane>={regular:lane(),named:lane()};
   private maintenance?:Promise<void>;
+  private paused = false;
+  private readonly waiting = new Set<() => void>();
   constructor(private readonly limits:Config['drawing'],private readonly providers:DrawingProviders={},
       private readonly changed:()=>void=()=>{}) {}
+
+  pause() { this.paused = true; }
+
+  resume() {
+    if (!this.paused) return;
+    this.paused = false;
+    for (const wake of this.waiting) wake();
+    for (const lane of Object.values(this.lanes)) this.pump(lane);
+  }
+
+  // Keep at most one rendered result per lane. A permanent disconnect or a
+  // revoked conversation aborts the wait, even if no transport returns.
+  async waitForTransport(signal: AbortSignal) {
+    while (this.paused && !signal.aborted) {
+      await new Promise<void>(resolve => {
+        const wake = () => {
+          this.waiting.delete(wake);
+          signal.removeEventListener('abort', wake);
+          resolve();
+        };
+        this.waiting.add(wake);
+        signal.addEventListener('abort', wake, {once: true});
+      });
+    }
+  }
 
   private provider(request:DrawingRequest) {
     const service=request.model ? this.providers.endpoints?.get(request.model) : this.providers.codex;
@@ -139,7 +166,7 @@ export class DrawingQueues {
   }
 
   private pump(lane:Lane) {
-    if(lane===this.lanes.named && this.maintenance)return;
+    if(this.paused || (lane===this.lanes.named && this.maintenance))return;
     const job=lane.queue[0];
     if(lane.worker || !job?.acknowledged)return;
     lane.worker=this.render(job).finally(()=>{
@@ -161,6 +188,7 @@ export class DrawingQueues {
       if(provider){
         if(job.loadReference){
           job.request.referenceImage=await job.loadReference(signal);
+          if (this.paused) await this.waitForTransport(signal);
           if(signal.aborted || !job.active())return;
         }
         if(!job.loadReference || job.request.referenceImage){
@@ -169,6 +197,7 @@ export class DrawingQueues {
         }
       }
     } catch { /* A provider error must not reveal its address or credentials. */ }
+    if (this.paused) await this.waitForTransport(signal);
     if (signal.aborted) return;
     try { if(job.active())await job.finish(image,signal); }
     catch { /* A cancelled or failed delivery must never restart generation. */ }

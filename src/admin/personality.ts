@@ -90,7 +90,7 @@ export class PersonalityUpdates {
         // A replay after exec must never apply an append twice.
         this.save({...this.data,handled:[...this.data.handled,event].slice(-128)});
         // Stage the next body under an inactive name. A single atomic rename of
-        // the manifest switches both Markdown and participation together.
+        // the manifest publishes the Markdown while preserving local quiet rules.
         const dir=dirname(before.cardPath);
         const ref=basename(before.path)==='persona.local.md'?'persona.next.local.md':'persona.local.md';
         const next={ref,participation:result.card.participation};

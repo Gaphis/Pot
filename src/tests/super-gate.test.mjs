@@ -14,7 +14,7 @@ function app(ports={}) {
   const sent=[],requests=[],tasks=[];
   const models=new ModelRouter(cfg,'deepseek',{deepseek:{async complete(req){
     requests.push({role:req.role,data:JSON.parse(req.content)});
-    return {text:req.role==='interest'?'{"reply":true,"needRag":false}':'{"text":"reply"}'};
+    return {text:req.role==='interest'?'{"reply":true,"needRag":false,"interestScore":9}':'{"text":"reply"}'};
   }}});
   const bot=new Harness(cfg,{models,output:{async send(r){sent.push(r);}},onTask:t=>tasks.push(t),...ports});
   return {bot,sent,requests,tasks};

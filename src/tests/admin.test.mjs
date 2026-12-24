@@ -37,7 +37,7 @@ async function instance(t, extra = [], fixture = false, terminal = false) {
       "   const data=JSON.parse(params.messages[0].content);",
       "   appendFileSync('fixture-requests',JSON.stringify({role:params.role,id:params.sessionId,rows:data.messages?.length})+'\\n');",
       "   result={stopReason:'stop',text:JSON.stringify(params.role==='interest'?{reply:true,needRag:false}:params.role==='mention'?{summary:'',sourceIds:[]}:{text:'fixture reply'})};",
-      "   if(params.role==='personality')result.text=JSON.stringify({mode:'replace',participation:{name:'新版',topics:[]}});",
+      "   if(params.role==='personality')result.text=JSON.stringify({mode:'replace'});",
       " }",
       " console.log(JSON.stringify({id,result}));",
       "}",
@@ -138,13 +138,13 @@ test('a full admin restart restores separate Codex IDs and prefixes before the n
     const {instanceId}=await response.json();
     await newInstance(api,instanceId);
     const second=await turn(32);
-    assert.equal(second.gateContexts[0].restored,1);
+    assert.equal(second.gateContexts[0].restored,2);
     assert.equal(second.mainContexts[0].restored,2);
-    assert.equal(second.mentionContexts[0].restored,1);
+    assert.equal(second.mentionContexts[0].restored,2);
     assert.equal(second.mentionContextTokens,256000);
     const requests=readFileSync(cwd+'/fixture-requests','utf8').trim().split('\n').map(line=>JSON.parse(line));
     assert.deepEqual(requests.map(x=>x.role),['interest','main','interest','mention','main']);
-    assert.deepEqual(requests.map(x=>x.rows),[1,1,2,2,3]);
+    assert.deepEqual(requests.map(x=>x.rows),[1,1,3,3,3]);
     assert.ok(requests[0].id && requests[1].id && requests[0].id!==requests[1].id);
     assert.equal(requests[0].id,requests[2].id);
     assert.equal(requests[1].id,requests[4].id);
@@ -446,7 +446,7 @@ test('a locally authorized personality command publishes Markdown, confirms deli
   assert.doesNotMatch(JSON.stringify(replies),/private-fixture/);
   const card=JSON.parse(readFileSync(cwd+'/config/persona.local.json','utf8'));
   assert.equal(card.persona,undefined);
-  assert.equal(card.participation.name,'新版');
+  assert.equal(card.participation,undefined);
   assert.equal(readFileSync(cwd+'/config/'+card.ref,'utf8'),brief+'\n');
   const {personality}=await api();
   assert.equal(personality.accounts.length,1);
