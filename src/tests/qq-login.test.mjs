@@ -79,7 +79,9 @@ test('rebind commits credentials only after READY and a failed attempt preserves
   const before = readFileSync(file, 'utf8');
   await a.action('qq-connect', second);
   const stale = connections.at(-1).hooks;
-  stale.failed('invalid credentials', false);
+  const stopped=stale.failed('invalid credentials', false);
+  assert.equal(a.snapshot().phase,'disconnecting');
+  await stopped;
   assert.equal(a.snapshot().phase, 'error');
   stale.online('ignored');
   assert.equal(readFileSync(file, 'utf8'), before);
@@ -145,7 +147,7 @@ test('bad credentials stop immediately while network failures keep retrying at a
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const a = panel();
   await a.action('qq-connect',first);
-  connections[0].hooks.failed('invalid', false);
+  await connections[0].hooks.failed('invalid', false);
   t.mock.timers.tick(120000);
   assert.equal(connections.length, 1);
   await a.action('qq-connect',first);

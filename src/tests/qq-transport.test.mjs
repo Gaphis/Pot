@@ -1,4 +1,11 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { Controller } from '../../bin/admin/controller.js';
+import { loadConfig } from '../../bin/harness/config.js';
+import { directRouter } from './role-fixtures.mjs';
 import { localTls } from './local-tls.mjs';
 import { createRequire } from 'node:module';
 import https from 'node:https';
@@ -120,4 +127,81 @@ test('QQ child environment removes inherited provider keys and inherited proxy c
   assert.equal(result.LANG,'zh_CN');
   assert.doesNotMatch(JSON.stringify(result),/fake/);
   assert.equal(parent.OPENAI_API_KEY,'fake');
+});
+
+test('Controller recovers a real QQ socket after missed heartbeat, resumes in order and stops on repeated 4004',
+  {timeout:20000},async t=>{
+  let tokens=0,heartbeats=0;
+  const posts=[],handshakes=[],sockets=[];
+  const server=await localQQ(t,async(req,res)=>{
+    if(req.url==='/app/getAppAccessToken')
+      return res.end(JSON.stringify({access_token:'fixture-'+(++tokens),expires_in:'bad'}));
+    if(req.url==='/gateway')return res.end(JSON.stringify({url:'wss://api.bot.qq.com/'}));
+    if(req.url==='/v2/groups/G/messages'){
+      let body='';
+      for await(const chunk of req)body+=chunk;
+      posts.push([JSON.parse(body).msg_id,req.headers.authorization]);
+      return res.end(JSON.stringify({id:'reply-'+posts.length}));
+    }
+    res.end('{}');
+  });
+  if(!server)return;
+  const ws=new WebSocketServer({server});
+  const push=(socket,d)=>socket.send(JSON.stringify(d));
+  const message=(s,id)=>({op:0,t:'GROUP_AT_MESSAGE_CREATE',s,d:{
+    id,timestamp:new Date().toISOString(),group_openid:'G',author:{member_openid:'U'},content:'/status',
+  }});
+  ws.on('connection',socket=>{
+    const n=sockets.push(socket);
+    push(socket,{op:10,d:{heartbeat_interval:1000}});
+    socket.on('message',frame=>{
+      const data=JSON.parse(frame);
+      if(data.op===1){
+        if(n!==1 || ++heartbeats===1)push(socket,{op:11});
+        return;
+      }
+      handshakes.push(data);
+      if(n===1)push(socket,{op:0,t:'READY',s:1,d:{session_id:'local-session',user:{username:'offline'}}});
+      if(n===2){
+        push(socket,message(2,'replayed'));
+        push(socket,message(3,'second'));
+        push(socket,{op:0,t:'RESUMED',s:4,d:{}});
+      }
+      if(n===3)socket.close(4004);
+    });
+  });
+  const dir=mkdtempSync(join(tmpdir(),'pot-tls-resume-'));
+  const config=loadConfig(new URL('../../config/harness.json',import.meta.url));
+  const panel=new Controller({config,models:directRouter(config),allowSend:true,
+    initialUrl:'ws://127.0.0.1:6700/',file:join(dir,'admin.local.json')});
+  t.after(async()=>{
+    await panel.shutdown();
+    for(const peer of ws.clients)peer.terminate();
+    ws.close();
+    rmSync(dir,{recursive:true,force:true});
+  });
+  const wait=async condition=>{
+    for(let i=0;i<350;i++){
+      if(condition())return;
+      await delay(20);
+    }
+    assert.fail('Timed out in '+panel.snapshot().phase+' after '+handshakes.length+' handshakes');
+  };
+  await panel.action('qq-connect',{appId:'123',appSecret:'offline'});
+  await wait(()=>panel.snapshot().phase==='online');
+  await panel.action('qq-access',{groups:['G'],friends:[]});
+  await panel.action('send-mode',{enabled:true});
+  push(sockets[0],message(2,'first'));
+  await wait(()=>posts.length===1);
+  await wait(()=>panel.snapshot().phase==='retrying');
+  assert.equal(heartbeats,2);
+  await wait(()=>panel.snapshot().counts.sent===2);
+  assert.equal(handshakes[0].op,2);
+  assert.deepEqual(handshakes[1],{op:6,d:{token:'QQBot fixture-2',session_id:'local-session',seq:2}});
+  assert.deepEqual(posts,[['first','QQBot fixture-1'],['second','QQBot fixture-2']]);
+  sockets[1].close(4004);
+  await wait(()=>panel.snapshot().phase==='error');
+  assert.equal(tokens,3);
+  assert.equal(handshakes[2].d.seq,4);
+  assert.equal(panel.snapshot().sending,false);
 });

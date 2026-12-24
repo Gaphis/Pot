@@ -64,10 +64,30 @@ export function messagePanel({ act }, labels) {
   const { labelText } = labels;
   let lastDisplay = '';
   $('photoClose').onclick = () => $('photoPanel').close();
-  $('clear').onclick = () => act('clear', { channel: 'live' });
+  $('clear').onclick = () => {
+    if (confirm('清空管理台全部实时消息？会话历史会保留。')) return act('clear', { channel: 'live' });
+  };
 
-  return (state) => {
-    const rows = state.entries.live;
+  let current;
+  let filter = 'all';
+  const search = $('messageSearch');
+  const buttons = Array.from($('messageFilter').children);
+  for (const button of buttons) {
+    button.onclick = () => {
+      filter = button.dataset.kind;
+      for (const other of buttons) other.setAttribute('aria-pressed', String(button === other));
+      if (current) render(current);
+    };
+  }
+  search.oninput = () => { if (current) render(current); };
+  function render(state) {
+    current = state;
+    const query = search.value.trim().toLowerCase();
+    const rows = state.entries.live.filter(entry => (filter === 'all' || entry.type === filter) &&
+      (!query || (labelText(entry.label || '') + ' ' + entry.text).toLowerCase().includes(query)));
+    const filtered = !!query || filter !== 'all';
+    $('empty').querySelector('h3').textContent = filtered ? '没有匹配的消息' : '等待接收消息';
+    $('empty').querySelector('p').textContent = filtered ? '试试其他关键词或消息类型。' : '只显示允许读取的会话。';
     const a = state.aggregation;
     $('aggregation').textContent =
       '普通群聊静默 ' +
@@ -125,7 +145,7 @@ export function messagePanel({ act }, labels) {
       $('imageStats').textContent =
         '原图识别 · ' +
         (vision ? (vision.images ? vision.model : '已暂停') : 'DeepSeek Flash') +
-        ' · 缓存 ' +
+        ' · 最长缓存 ' + (images.hours ?? 168) + ' 小时 · 当前 ' +
         images.files +
         ' 张（' +
         (images.bytes / 1048576).toFixed(1) +
@@ -147,6 +167,8 @@ export function messagePanel({ act }, labels) {
       $('imageStats').textContent += ' · 识别上下文 ' + images.contexts.length + ' 个 / ' + count + ' 条摘记';
     }
     const key = JSON.stringify([rows, ...labels.entries]);
+    const list = $('messages');
+    const follow = !list.clientHeight || list.scrollHeight - list.scrollTop - list.clientHeight < 64;
     if (key === lastDisplay) return;
     lastDisplay = key;
     $('empty').hidden = !!rows.length;
@@ -243,6 +265,7 @@ export function messagePanel({ act }, labels) {
         return div;
       }),
     );
-    $('messages').scrollTop = $('messages').scrollHeight;
-  };
+    if (follow) list.scrollTop = list.scrollHeight;
+  }
+  return render;
 }

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { join } from 'node:path';
-import { BridgeError } from './protocol.js';
+import { BridgeError, mediaMaxAge } from './protocol.js';
 
 export const imageLimit = 32 * 1024 * 1024;
 export const fingerprint = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
@@ -18,14 +18,21 @@ export function imageType(bytes: Buffer) {
 
 // A bridge frame can reference only a verified image under the configured cache root.
 // No arbitrary paths, remote URLs, or large Base64 payloads cross the JSONL boundary.
-export async function readImage(root: string, digest: string) {
+export function captionFile(root: string, digest: string, id: string) {
+  if (!/^[a-f0-9]{64}$/.test(digest) || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id))
+    throw new BridgeError('IMAGE_UNAVAILABLE', 'Invalid caption reference.');
+  return join(root, digest + '.bin.' + id + '.tmp');
+}
+
+export async function readImage(root: string, digest: string, captionId?: string) {
   const invalid = new BridgeError('IMAGE_UNAVAILABLE', 'Cached image unavailable.');
   if (!/^[a-f0-9]{64}$/.test(digest)) throw invalid;
-  const file = await open(join(root, digest + '.bin'), constants.O_RDONLY | constants.O_NOFOLLOW |
+  const path = captionId === undefined ? join(root, digest + '.bin') : captionFile(root, digest, captionId);
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW |
     constants.O_NONBLOCK).catch(() => { throw invalid; });
   try {
     const st = await file.stat();
-    if (!st.isFile() || st.size > imageLimit) throw invalid;
+    if (!st.isFile() || st.size > imageLimit || Date.now() - st.mtimeMs >= mediaMaxAge) throw invalid;
     const bytes = await file.readFile();
     const mimeType = imageType(bytes);
     if (!mimeType || fingerprint(bytes) !== digest) throw invalid;

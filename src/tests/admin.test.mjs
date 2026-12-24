@@ -457,6 +457,11 @@ test('console serves the complete ES module graph without publishing server code
   const { url } = await instance(t);
   const home = await (await fetch(url)).text();
   assert.match(home, /<script type="module" src="\/app.js"><\/script>/);
+  for (const path of ['app.css', 'workspace.css', 'components.css', 'landscape.svg', 'pot.svg']) {
+    const response = await fetch(new URL('/' + path,url));
+    assert.equal(response.status, 200, path);
+    assert.ok(response.headers.get('content-type').includes(path.endsWith('css') ? 'text/css' : 'image/svg+xml'));
+  }
   const visited = new Set();
   const queue = [new URL('/app.js', url)];
   while (queue.length) {
@@ -477,4 +482,75 @@ test('console serves the complete ES module graph without publishing server code
   for (const path of ['/server.js', '/controller.js', '/session/ingress.js', '/transport/qq.js']) {
     assert.equal((await fetch(new URL(path, url))).status, 403);
   }
+});
+
+test('interest settings are validated and persisted without publishing the private config or changing live connection state', async t=>{
+  const {cwd,api,raw}=await instance(t);
+  const state=await api();
+  const config=cwd+'/config/harness.json';
+  const before=JSON.parse(readFileSync(config,'utf8'));
+  const previous={proactiveInterestThreshold:8,continuationInterestThreshold:5,directInterestThreshold:5};
+  const next={proactiveInterestThreshold:9,continuationInterestThreshold:3,directInterestThreshold:7};
+  assert.deepEqual(state.interest,{editable:true,values:previous,defaults:previous});
+  const oldId=(await api('health')).instanceId;
+  for(const invalid of [
+    {...next,proactiveInterestThreshold:11},{...next,continuationInterestThreshold:0},
+    {...next,directInterestThreshold:-1},{...next,directInterestThreshold:6.1},
+    {...next,persona:'not permitted'},{...next,directInterestThreshold:undefined},
+  ])assert.equal((await raw('interest-settings',{previous,next:invalid})).status,400);
+  assert.equal((await raw('interest-settings',{previous,next},{Origin:'https://invalid.example'})).status,403);
+  assert.deepEqual(JSON.parse(readFileSync(config,'utf8')),before);
+  const result=await api('interest-settings',{previous,next});
+  assert.deepEqual(result.interest.values,next);
+  assert.equal(result.phase,state.phase);
+  assert.equal((await api('health')).instanceId,oldId);
+  assert.deepEqual(JSON.parse(readFileSync(config,'utf8')),{...before,...next});
+  assert.equal((await raw('interest-settings',{previous,next:previous})).status,400);
+  assert.deepEqual((await api()).interest.values,next);
+  const external={...before,...next,proactiveInterestThreshold:6};
+  writeFileSync(config,JSON.stringify(external));
+  assert.equal((await raw('interest-settings',{previous:next,next:previous})).status,400);
+  assert.deepEqual(JSON.parse(readFileSync(config,'utf8')),external);
+});
+
+test('profile limit saves only the validated daily allowance and guards stale or external edits',async t=>{
+  const {cwd,api,raw}=await instance(t);
+  const file=cwd+'/config/harness.json';
+  const read=()=>JSON.parse(readFileSync(file,'utf8'));
+  const before=read();
+  const previous=before.profileRefresh.dailyCalls;
+  for(const next of [-1,1.5,10001,'64',null])
+    assert.equal((await raw('profile-limit',{previous,next})).status,400);
+  assert.equal((await raw('profile-limit',{previous,next:64,hours:1})).status,400);
+  assert.deepEqual(read(),before);
+  await api('profile-limit',{previous,next:64});
+  const saved=read();
+  assert.deepEqual(saved,{...before,profileRefresh:{...before.profileRefresh,dailyCalls:64}});
+  assert.equal((await raw('profile-limit',{previous,next:0})).status,400);
+  saved.profileRefresh.dailyCalls=3;
+  writeFileSync(file,JSON.stringify(saved));
+  assert.equal((await raw('profile-limit',{previous:64,next:0})).status,400);
+  assert.deepEqual(read(),saved);
+});
+
+test('concurrent admin POSTs admit one connection and reject oversized bodies before mutation',async t=>{
+  const {api,raw}=await instance(t);
+  const connect={...prefs,mode:'reverse'};
+  assert.equal((await raw('connect',{...connect,token:'x'.repeat(16384)})).status,413);
+  assert.equal((await api()).phase,'idle');
+  const results=await Promise.all([raw('connect',connect),raw('connect',connect)]);
+  assert.deepEqual(results.map(r=>r.status).sort(),[200,400]);
+  assert.equal((await api()).phase,'waiting');
+  assert.equal((await api('disconnect',{})).phase,'idle');
+});
+
+test('compact console requests avoid member payloads without changing the full snapshot contract',async t=>{
+  const {api,raw}=await instance(t);
+  const summary=await (await raw('state',undefined,{'X-Pot-View':'compact'})).json();
+  assert.equal('members' in summary,false);
+  assert.equal('profileRefresh' in summary,false);
+  const full=await api();
+  assert.ok(Array.isArray(full.members.rows));
+  assert.equal(summary.phase,full.phase);
+  assert.equal((await raw('state',undefined,{'X-Pot-Version':String(full.version),'X-Pot-View':'compact'})).status,204);
 });

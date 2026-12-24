@@ -1,3 +1,4 @@
+import { configureDatabase } from '../harness/sqlite.js';
 import {createHash} from 'node:crypto';
 import {chmodSync,existsSync,mkdirSync} from 'node:fs';
 import {createRequire} from 'node:module';
@@ -31,8 +32,8 @@ export class DrawTokens {
     const db=new sqlite.DatabaseSync(this.file);
     try {
       chmodSync(this.file,0o600);
-      db.exec(`PRAGMA busy_timeout=2000;
-        CREATE TABLE IF NOT EXISTS tokens(
+      configureDatabase(db);
+      db.exec(`CREATE TABLE IF NOT EXISTS tokens(
           id INTEGER PRIMARY KEY, digest TEXT UNIQUE NOT NULL,
           scheme TEXT NOT NULL, sealed TEXT NOT NULL, created INTEGER NOT NULL,
           owner TEXT, bound INTEGER, revoked INTEGER

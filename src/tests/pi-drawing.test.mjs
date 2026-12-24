@@ -1,6 +1,9 @@
 import {test} from 'node:test';
+import {execFileSync} from 'node:child_process';
+import {join} from 'node:path';
+import {PiProvider} from '../../bin/harness/pi-provider.js';
 import assert from 'node:assert/strict';
-import {mkdtempSync,rmSync,writeFileSync,readdirSync} from 'node:fs';
+import {existsSync,readFileSync,mkdtempSync,rmSync,writeFileSync,readdirSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {drawImage,fitUpload} from '../../bin/bridge/pi-drawing.js';
 import {fingerprint,readImage} from '../../bin/bridge/image-file.js';
@@ -209,4 +212,79 @@ test('delegated edits wait for confirmed receipt then load in the background and
   assert.deepEqual(jobs,[]);
   assert.equal(sent[2].sequence,2);
   assert.match(sent[2].segments[0].text,/引用的原图/);
+});
+
+test('an oversized RGBA PNG is actually compressed by the upload subprocess',async t=>{
+  let large;
+  try {
+    large=execFileSync('ffmpeg',['-v','error','-f','rawvideo','-pixel_format','rgba','-video_size','1440x1080',
+      '-i','pipe:0','-threads','1','-frames:v','1','-compression_level','0','-c:v','png','-f','image2pipe','pipe:1'],
+      {input:Buffer.alloc(1440*1080*4,127),maxBuffer:8*1024*1024,timeout:8000});
+  } catch(err){
+    if(err.code!=='ENOENT')throw err;
+    return t.skip('ffmpeg unavailable');
+  }
+  assert.ok(large.length>=5*1024*1024);
+  const fitted=await fitUpload(large,AbortSignal.timeout(8000));
+  assert.ok(fitted.length<5*1024*1024);
+  assert.equal(fitted.readUInt32BE(16),1100);
+  assert.equal(fitted.readUInt32BE(20),825);
+  assert.equal(fitted[25],6);
+});
+
+test('real PiProvider draw worker isolates input and output and removes the directory on success and failure',
+  {timeout:15000},async t=>{
+  const root=fileURLToPath(new URL('../../',import.meta.url));
+  const dir=mkdtempSync(root+'tmp/offline-draw-');
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const settings=join(dir,'settings.mjs');
+  writeFileSync(settings,`
+    import {writeFileSync} from 'node:fs';
+    const selection=${JSON.stringify(target)};
+    const runtime={
+      getModel:()=>selection,
+      async settleCredentialWrites(){},
+      async completeSimple(model,context,options){
+        const [prompt,image]=context.messages[0].content;
+        if(!process.argv.includes('--draw-worker')||image.data!==${JSON.stringify(png.toString('base64'))})
+          throw Error('expected isolated edit');
+        writeFileSync(${JSON.stringify(join(dir,'called'))},process.argv[process.argv.indexOf('--image-cache')+1]);
+        if(prompt.text==='valid'){
+          const item={type:'image_generation_call',status:'completed',action:'edit',result:${JSON.stringify(generated.toString('base64'))}};
+          options.onProviderStreamEvent({type:'response.output_item.done',item});
+        }
+        return {usage:${JSON.stringify(usage)},content:[],stopReason:'stop'};
+      }
+    };
+    export const loadPiSettings=async()=>({selection,runtime});
+  `);
+  const preload=join(dir,'offline.mjs');
+  writeFileSync(preload,`
+    import {registerHooks} from 'node:module';
+    import {pathToFileURL} from 'node:url';
+    registerHooks({resolve(specifier,context,next){
+      if(specifier==='./pi-settings.js')return {shortCircuit:true,url:pathToFileURL(${JSON.stringify(settings)}).href};
+      return next(specifier,context);
+    }});
+  `);
+  const env={NODE_OPTIONS:'--import='+preload,PI_OFFLINE:'1',PI_CODING_AGENT_DIR:dir,POT_PI_BRIDGE:root+'bin/bridge/bridge.js'};
+  const old={...process.env};
+  let pi;
+  try{
+    Object.assign(process.env,env);
+    pi=new PiProvider('pi');
+    assert.ok((await pi.selection()).imageGeneration);
+    for(const prompt of ['valid','missing']){
+      const task=pi.generate(target.model,prompt,png,AbortSignal.timeout(5000));
+      if(prompt==='valid')assert.deepEqual((await task).image,generated);
+      else await assert.rejects(task,{code:'DRAW_NO_IMAGE'});
+      const worker=readFileSync(join(dir,'called'),'utf8');
+      assert.ok(worker.startsWith(root+'tmp/pi-draw-'));
+      assert.equal(existsSync(worker),false);
+      rmSync(join(dir,'called'));
+    }
+  }finally{
+    for(const key of Object.keys(env))if(old[key]===undefined)delete process.env[key];else process.env[key]=old[key];
+    await pi?.close();
+  }
 });

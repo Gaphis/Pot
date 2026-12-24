@@ -1,34 +1,190 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Pot · QQ 与 OneBot 控制台</title>
-<link rel="icon" href="/pot.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/app.css">
-<script type="module" src="/app.js"></script>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Pot · QQ 与 OneBot 控制台</title>
+  <link rel="icon" href="/pot.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/app.css">
+  <script type="module" src="/app.js"></script>
 </head>
 <body>
-<header><div class="wrap top">
-  <div class="brand"><span class="mark"><i data-i="pot"></i></span>Pot</div><span class="title">QQ 与 OneBot 控制台</span>
-  <nav><button id="piOpen" hidden><i data-i="key"></i>Pi 登录与模型</button><button id="log"><i data-i="log"></i>运行日志</button><button id="help"><i data-i="help"></i>接入指南</button></nav>
-  <span id="health" class="health"><b></b>检查服务</span>
-</div></header>
-<main class="wrap">
-  <section class="hero" aria-label="连接概况">
-    <svg class="wave" aria-hidden="true" viewBox="0 0 1100 160" preserveAspectRatio="none" id="waves"></svg>
-    <div class="overview">
-      <div class="overline"><i data-i="activity"></i><span id="source">ONEBOT 11</span></div>
-      <div class="phase"><h1 id="phase">未连接</h1><span id="sendMode"><i data-i="eye"></i><span>仅接收</span></span></div>
-      <p id="detail">等待接入 OneBot 协议端</p>
+<a class="skip" href="#content">跳到内容</a>
+<button id="scrim" hidden aria-label="收起导航"></button>
+<aside id="sidebar">
+  <div class="brand"><img src="/pot.svg" width="44" height="44" alt=""><strong>Pot</strong><span>控制台</span>
+    <button class="icon mobile" id="hideMenu" aria-label="收起导航"><i data-i="close"></i></button>
+  </div>
+  <nav aria-label="主导航" id="routes">
+    <h2>工作台</h2>
+    <a href="#/overview" aria-current="page"><i data-i="home"></i>运行概览</a>
+    <a href="#/messages"><i data-i="chat"></i>实时消息</a>
+    <a href="#/sessions"><i data-i="users"></i>会话与成员</a>
+    <a href="#/usage"><i data-i="meter"></i>用量统计</a>
+    <h2>机器人管理</h2>
+    <a href="#/interest"><i data-i="sliders"></i>兴趣门控</a>
+    <a href="#/tasks"><i data-i="clock"></i>定时任务</a>
+    <a href="#/draw"><i data-i="image"></i>绘图管理</a>
+    <a href="#/models"><i data-i="layers"></i>模型设置</a>
+    <h2>系统</h2>
+    <a href="#/connection"><i data-i="plug"></i>连接设置</a>
+    <a href="#/log"><i data-i="log"></i>运行日志</a>
+  </nav>
+  <footer><div id="health" class="health"><b></b>检查服务</div><code id="address"></code></footer>
+</aside>
+<main id="content" tabindex="-1">
+  <div class="workspace">
+    <header class="pageHead">
+      <button class="icon mobile" id="showMenu" aria-controls="sidebar" aria-expanded="false" aria-label="展开导航"><i data-i="menu"></i></button>
+      <h1 id="pageTitle">运行概览</h1>
+      <div class="tools">
+        <span id="updated"></span>
+        <button class="icon" id="refreshState" aria-label="刷新状态" title="刷新状态"><i data-i="refresh"></i></button>
+        <button id="restart" class="outline" aria-haspopup="dialog" aria-controls="restartPanel" disabled><i data-i="power"></i>重启服务</button>
+        <span class="divider"></span>
+        <button id="help" aria-label="接入指南" title="接入指南"><i data-i="help"></i><span>接入指南</span></button>
+      </div>
+    </header>
+    <div id="offline" class="warning" role="alert" hidden>本地服务连接中断，正在尝试恢复。当前显示上次同步的数据。</div>
+
+    <section class="overview" data-pages="overview" aria-label="机器人状态">
+      <div class="hero">
+        <img class="landscape" src="/landscape.svg" alt="">
+        <div class="heroCopy">
+          <div class="heroTop"><span id="source">ONEBOT 11</span><span id="sendMode"><i data-i="eye"></i><span>仅接收</span></span></div>
+          <h2><span id="phase">未连接</span><b class="phaseDot"></b></h2>
+          <p id="detail">等待接入 OneBot 协议端</p>
+          <div class="heroActions"><a href="#/connection" class="primary" id="connectLink">连接机器人<i data-i="arrow"></i></a><a href="#/sessions" id="manageLink">会话权限<i data-i="right"></i></a></div>
+        </div>
+      </div>
+      <div class="stats">
+        <a href="#/messages"><i data-i="inbox"></i><div><span>接收消息</span><strong id="received">0</strong></div></a>
+        <a href="#/messages"><i data-i="chat"></i><div><span>尝试回复</span><strong id="replies">0</strong></div></a>
+        <a href="#/messages"><i data-i="send"></i><div><span>成功发送</span><strong id="sent">0</strong></div></a>
+        <a href="#/usage"><i data-i="coins"></i><div><span>今日 Token</span><strong id="dailyTotal">—</strong></div></a>
+      </div>
+    </section>
+
+    <div class="homeGrid" data-pages="overview interest">
+      <section class="card recent" data-pages="overview">
+        <div class="cardTitle"><h2>实时消息</h2><span class="liveTag" id="liveTag" hidden>实时</span>
+          <a class="more" href="#/messages">查看全部<i data-i="right"></i></a>
+        </div>
+        <div id="latest"></div>
+        <div class="blank" id="latestEmpty">
+          <svg viewBox="0 0 150 94" aria-hidden="true" class="emptyArt">
+            <ellipse cx="75" cy="83" rx="45" ry="5" fill="#e4ece6"/>
+            <g stroke-width="2.3" stroke-linejoin="round" stroke-linecap="round">
+              <path d="M88 25h24q15 0 15 16v13q0 11-11 13l-1 12-16-11H79q-10 0-10-12V39q0-14 19-14Z" fill="#ffdeab" stroke="#95643a"/>
+              <path d="M37 12h46q13 0 13 14v22q0 14-14 14H57L36 76V62q-13-1-13-15V26q0-14 14-14Z" fill="#cff0db" stroke="#335e50"/>
+              <path d="M33 28q0-7 7-7h10" stroke="white" fill="none"/>
+              <path d="M119 10v10m-5-5h10M10 53v8m-4-4h8" stroke="#8bb5a5"/>
+            </g><g fill="#335e50"><circle cx="44" cy="38" r="3.5"/><circle cx="59" cy="38" r="3.5"/><circle cx="74" cy="38" r="3.5"/></g>
+          </svg>
+          <h3>等待接收消息</h3><p id="latestHint">连接机器人后，会话动态会显示在这里。</p>
+        </div>
+      </section>
+      <form class="card gateCard" id="gateForm" aria-labelledby="gateTitle">
+        <div class="cardTitle"><h2 id="gateTitle">兴趣门控</h2><a href="#/interest" class="more" data-pages="overview">查看详情<i data-i="right"></i></a></div>
+        <div id="gateSliders">
+          <div class="rangeRow">
+            <label for="proactiveInterestThreshold">主动接话</label><output for="proactiveInterestThreshold" id="proactiveValue">—</output>
+            <input type="range" id="proactiveInterestThreshold" min="0" max="10" step="1" aria-describedby="proactiveHint" disabled>
+            <small id="proactiveHint">越高越少主动参与新话题</small>
+          </div>
+          <div class="rangeRow">
+            <label for="continuationInterestThreshold">延续对话</label><output for="continuationInterestThreshold" id="continuationValue">—</output>
+            <input type="range" id="continuationInterestThreshold" min="1" max="10" step="1" aria-describedby="continuationHint" disabled>
+            <small id="continuationHint">同一话题逐轮降温，低于门槛后停止接话</small>
+          </div>
+          <div class="rangeRow">
+            <label for="directInterestThreshold">被点名或明确请求</label><output for="directInterestThreshold" id="directValue">—</output>
+            <input type="range" id="directInterestThreshold" min="0" max="10" step="1" aria-describedby="directHint" disabled>
+            <small id="directHint">仅提示兴趣偏低，是否接受由主模型决定</small>
+          </div>
+        </div>
+        <p id="gateNotice" class="warning" hidden role="status"></p>
+        <div class="gateActions"><button type="button" id="gateDefault" disabled>恢复默认</button><button type="button" id="gateUndo" hidden>撤销</button>
+          <button class="primary" id="gateSave" disabled>保存设置</button>
+        </div>
+      </form>
+      <section class="card preview" data-pages="interest" hidden>
+        <div class="cardTitle"><h2>阈值试算</h2><span class="chip">不消耗额度</span></div>
+        <p class="hint">拖动下方分数，查看当前阈值对三种发言的影响。这里不调用模型，也不发送消息。</p>
+        <div class="rangeRow"><label for="sampleScore">试算兴趣分</label><output id="sampleValue" for="sampleScore"></output>
+          <input id="sampleScore" type="range" min="0" max="10" step="0.5" value="6"></div>
+        <div id="sampleResults" aria-live="polite"></div>
+        <p class="hint">续聊按降温后的分数判断。预计下一轮低于门槛时，机器人会自然收尾。设置对所有会话生效，保存后无需重启。</p>
+      </section>
     </div>
-    <div class="stats">
-      <div><label><i data-i="inbox"></i>接收消息</label><strong id="received">0</strong></div>
-      <div><label><i data-i="chat"></i>生成回复</label><strong id="replies">0</strong></div>
-      <div><label><i data-i="send"></i>已发送</label><strong id="sent">0</strong></div>
-    </div>
-  </section>
-  <details class="card usage" id="usage">
+    <section class="card" data-pages="interest" hidden>
+      <div class="cardTitle"><h2>最近的门控判断</h2><a href="#/messages" class="more">查看消息<i data-i="right"></i></a></div>
+      <div id="gateDecisions" class="lines"></div>
+    </section>
+
+    <section class="card debug" data-pages="messages" hidden>
+      <div class="cardTitle"><h2>消息流</h2><span class="chip" id="profile"></span>
+        <button id="clear" class="end" aria-label="清空全部实时消息"><i data-i="trash"></i>清空</button>
+      </div>
+      <div class="streamTools">
+        <div id="messageFilter" class="switch" aria-label="消息类型">
+          <button data-kind="all" aria-pressed="true">全部</button><button data-kind="user">群友</button><button data-kind="bot">机器人</button><button data-kind="note">门控与任务</button><button data-kind="error">错误</button>
+        </div>
+        <div class="input search"><i data-i="search"></i><input type="search" id="messageSearch" aria-label="查找消息" placeholder="搜索当前记录"></div>
+      </div>
+      <div id="stream" aria-live="polite">
+        <div id="empty">
+          <img src="/pot.svg" alt="" width="168" height="116">
+          <h3>等待接收消息</h3>
+          <p>这里显示白名单会话的消息、门控结果和已发送的回复。</p>
+        </div>
+        <div id="messages"></div>
+      </div>
+      <div id="liveFooter"><span id="liveHint"></span></div>
+      <details class="moreInfo"><summary>处理状态与统计</summary>
+        <p class="hint" id="aggregation"></p>
+        <p class="hint" id="imageStats" hidden></p><p class="hint" id="searchStats" hidden></p>
+        <div id="observation" hidden>
+        <div><strong>只读会话 · 不回复</strong></div>
+        <div id="gateStats"></div>
+      </div>
+      </details>
+    </section>
+
+    <section class="stack" data-pages="sessions" hidden>
+      <div class="card">
+        <div id="sessionsEmpty" class="blank"><i data-i="users"></i><h2>尚无可管理的会话</h2><p>连接官方机器人后，可按会话授权。OneBot 请在连接设置中维护白名单。</p><a class="outline" href="#/connection">连接设置<i data-i="right"></i></a></div>
+        <div id="qqAccess" hidden>
+            <h3 class="dialoguesTitle">会话权限</h3>
+            <div id="dialogues"></div>
+            <p class="hint">允许读取后，处理新消息、识别原图并更新画像。只有两项均开启才会回复。设置自动保存。</p>
+            <h3 class="profileHeading">成员画像</h3>
+            <p class="hint" id="profileQueue"></p>
+            <form id="profileLimitForm" class="actions" hidden>
+              <label for="profileLimit">每日模型调用上限</label>
+              <div class="input"><input id="profileLimit" type="number" min="0" max="10000" step="1" required></div>
+              <button type="submit" class="outline" id="profileLimitSave">保存上限</button>
+            </form>
+            <p class="hint">所有会话共享额度，分批处理和重试分别计次。北京时间零点重置，设为 0 暂停画像模型调用。</p>
+            <div id="peers"></div>
+          </div>
+      </div>
+      <div class="card membersCard"><details id="members" open hidden>
+        <summary id="memberStatus">发言者</summary>
+        <p class="hint" id="memberHint"></p>
+        <div id="memberTable" class="tableWrap"></div></details><p id="membersEmpty" class="muted">当前还没有成员记录。</p></div>
+      <div class="card"><details id="personalityAccess" open hidden>
+        <summary>人格更新授权 <small id="personalityCount"></small></summary>
+        <p class="hint">授权账号可在本机器人允许回复的会话中发送 <code>/update personality 新人设或修改要求</code>。保存后将重启服务，影响所有会话。</p>
+        <p class="hint" id="personalityHint"></p>
+        <form id="personalityForm" autocomplete="off">
+          <div class="input"><input id="personalityUser" required maxlength="80" autocomplete="off" aria-label="授权账号"></div>
+          <button type="submit" class="primary">授权</button>
+        </form>
+        <p class="hint" id="personalityNote" role="status"></p>
+        <div id="personalityRows"></div></details><p id="personalityEmpty" class="muted">当前服务未启用人设授权。</p></div>
+    </section>
+    <div data-pages="usage" hidden><details class="card usage" id="usage" open>
     <summary>
       <h2><i data-i="meter"></i>Token 用量</h2>
       <div class="usageTotals">
@@ -50,6 +206,10 @@
         </div>
         <span id="calls"></span>
       </div>
+      <div id="composition" hidden>
+        <div id="tokenBar" aria-hidden="true"></div>
+        <div id="tokenLegend"></div>
+      </div>
       <p class="hint" id="cacheBreakdown"></p>
       <p id="usageWarning" role="status" hidden></p>
       <div class="tableWrap" id="roleUsage"></div>
@@ -62,14 +222,49 @@
         <div class="tableWrap" id="usageEvents"></div>
       </div>
       <p class="hint">对话命中率只统计门控与主回复，单独的绘图接单、队满说明和成图配文计入总量。未细分的旧记录保留原口径。沿用会话标识仍可能未命中，实际复用量见缓存读。读图的本机复用见实时消息。今日按北京时间计算。</p>
-    </div>
-  </details>
-  <div class="grid">
-    <section class="card settings">
-      <div class="cardTitle"><h2><i data-i="tune"></i>连接配置</h2>
-        <button id="network" title="查看 QQ 网络策略"><i data-i="globe"></i><span id="proxy">QQ 网络</span><i data-i="right"></i></button>
+    </div></details></div>
+    <section class="card" data-pages="tasks" hidden><details id="scheduled" open>
+        <summary>定时任务 <small id="scheduleCount"></small></summary>
+        <p class="hint">在允许回复的会话里说「十分钟后提醒我喝水」或「每周一早上八点查一下本周天气并发摘要」。按北京时间执行，调用主 Agent 和联网搜索会消耗额度。</p>
+        <p class="hint">直接问「我有哪些提醒」，或说「把叫我起床的提醒改到八点」「取消刚才那个提醒」「上次的摘要发我看看」。只能管理本人在当前会话的任务。</p>
+        <p class="hint" id="scheduleNote" role="status"></p>
+        <div id="scheduleRows"></div></details><div id="tasksEmpty" class="blank"><i data-i="clock"></i><h3>尚无定时任务</h3><p>可以直接告诉机器人「十分钟后提醒我喝水」。</p></div></section>
+    <section class="card" data-pages="draw" hidden><details id="drawAccess" open>
+        <summary>绘图服务 <small id="drawCount"></small></summary>
+        <p class="hint" id="drawQueues"></p>
+        <div id="comfyMemory" hidden>
+          <div class="memoryActions">
+            <button type="button" id="comfyOffload">卸载到内存</button>
+            <button type="button" id="comfyFree">释放显存和内存缓存</button>
+          </div>
+          <p class="hint" id="comfyNote" role="status"></p>
+        </div>
+        <details class="moreInfo instructions"><summary>绘图、改图与补领说明</summary>
+        <p class="hint">普通绘图可直接说「帮我画一只猫」或发送 <code>/draw 提示词</code>。引用单张图片并说明改动即可改图。提示词和编辑原图会通过 Pi 发送给 OpenAI。</p>
+        <p class="hint">成图未送达时，申请人可在原会话发送 <code>/draw result</code> 领取。服务运行期间最多保留一小时。</p>
+        <p class="hint">引用图片发送 <code>/draw #anima 1024x1024 提示词</code>，默认参考角色和画风。尺寸后加 <code>refc</code> 只参考角色，加 <code>refs</code> 只参考画风。</p>
+        </details>
+        <h3 class="minorTitle">指定模型授权</h3>
+        <p class="hint">生成并复制 Token 后点击录入，领取人可在群里或私聊发送 <code>/draw auth Token</code>。先领取者绑定，建议私下交付。连续失败 5 次暂停领取 10 分钟。</p>
+        <form id="drawForm" autocomplete="off">
+          <div class="input"><input id="drawToken" type="password" required minlength="32" maxlength="256" autocomplete="new-password" aria-label="绘图 Token" placeholder="32 至 256 位随机 Token"></div>
+          <button type="button" id="drawGenerate">生成并复制</button>
+          <button type="submit" class="primary">录入</button>
+        </form>
+        <p class="hint" id="drawNote"></p>
+        <div id="drawRows"></div></details></section>
+    <section class="stack" data-pages="models" hidden>
+      <div class="card modelHead">
+        <div><p class="eyebrow">默认模型</p><h2 id="defaultModel">未配置</h2><p class="muted" id="modelProvider"></p></div>
+        <button class="primary" id="piOpen" hidden><i data-i="key"></i>Pi 登录与模型</button>
       </div>
-      <form id="connection">
+      <div class="card"><div class="cardTitle"><h2>各角色模型</h2><span class="chip" id="roleCount"></span></div><div id="roleList"></div></div>
+    </section>
+    <section class="stack" data-pages="connection" hidden>
+      <div class="card settings">
+        <div class="cardTitle"><h2>连接方式</h2><button id="network" class="more"><i data-i="globe"></i><span id="proxy">QQ 网络</span><i data-i="right"></i></button></div>
+        <div id="connectionStatus" class="muted"></div>
+        <form id="connection">
           <div class="switch" id="modes" aria-label="连接方式">
             <button type="button" data-mode="official" aria-pressed="false">QQ 官方机器人</button>
             <button type="button" data-mode="forward" aria-pressed="true">正向 WebSocket</button>
@@ -105,13 +300,7 @@
             <p class="hint">腾讯确认上线后保存凭据，下次启动自动登录。</p>
           </div>
           <button type="button" id="authMethod">使用 AppID 和 AppSecret</button>
-          <div id="qqAccess" hidden>
-            <h3 class="dialoguesTitle">会话权限</h3>
-            <div id="dialogues"></div>
-            <p class="hint">允许读取后，处理新消息、识别原图并更新画像。只有两项均开启才会回复。设置自动保存。</p>
-            <p class="hint" id="profileQueue"></p>
-            <div id="peers"></div>
-          </div>
+
         </fieldset>
         <fieldset id="fields">
           <label for="url" id="urlLabel">协议端地址</label>
@@ -127,79 +316,27 @@
         <div class="actions">
           <button id="save" class="outline" type="button"><i data-i="save"></i><span>保存配置</span></button>
           <button class="primary" id="connect" type="submit"><i data-i="plug"></i><span>连接协议端</span></button>
-        </div>
-      </form>
-      <details id="scheduled">
-        <summary>定时任务 <small id="scheduleCount"></small></summary>
-        <p class="hint">在允许回复的会话里说「十分钟后提醒我喝水」或「每周一早上八点查一下本周天气并发摘要」。按北京时间执行，调用主 Agent 和联网搜索会消耗额度。</p>
-        <p class="hint">直接问「我有哪些提醒」，或说「把叫我起床的提醒改到八点」「取消刚才那个提醒」「上次的摘要发我看看」。只能管理本人在当前会话的任务。</p>
-        <p class="hint" id="scheduleNote" role="status"></p>
-        <div id="scheduleRows"></div>
-      </details>
-      <details id="personalityAccess" hidden>
-        <summary>人格更新授权 <small id="personalityCount"></small></summary>
-        <p class="hint">授权账号可在本机器人允许回复的会话中发送 <code>/update personality 新人设或修改要求</code>。保存后将重启服务，影响所有会话。</p>
-        <p class="hint" id="personalityHint"></p>
-        <form id="personalityForm" autocomplete="off">
-          <div class="input"><input id="personalityUser" required maxlength="80" autocomplete="off" aria-label="授权账号"></div>
-          <button type="submit" class="primary">授权</button>
-        </form>
-        <p class="hint" id="personalityNote" role="status"></p>
-        <div id="personalityRows"></div>
-      </details>
-      <details id="drawAccess">
-        <summary>绘图授权 <small id="drawCount"></small></summary>
-        <p class="hint" id="drawQueues"></p>
-        <div id="comfyMemory" hidden>
-          <div class="memoryActions">
-            <button type="button" id="comfyOffload">卸载到内存</button>
-            <button type="button" id="comfyFree">释放显存和内存缓存</button>
-          </div>
-          <p class="hint" id="comfyNote" role="status"></p>
-        </div>
-        <p class="hint">普通绘图可直接说「帮我画一只猫」或发送 <code>/draw 提示词</code>。引用单张图片并说明改动即可改图。提示词和编辑原图会通过 Pi 发送给 OpenAI。</p>
-        <p class="hint">指定模型需授权。生成并复制 Token 后点击录入，领取人可在群里或私聊发送 <code>/draw auth Token</code>。先领取者绑定，建议私下交付。连续失败 5 次暂停领取 10 分钟。</p>
-        <p class="hint">成图未送达时，申请人可在原会话发送 <code>/draw result</code> 领取。服务运行期间最多保留一小时。</p>
-        <p class="hint">引用图片发送 <code>/draw #anima 1024x1024 提示词</code>，默认参考角色和画风。尺寸后加 <code>refc</code> 只参考角色，加 <code>refs</code> 只参考画风。</p>
-        <form id="drawForm" autocomplete="off">
-          <div class="input"><input id="drawToken" type="password" required minlength="32" maxlength="256" autocomplete="new-password" aria-label="绘图 Token" placeholder="32 至 256 位随机 Token"></div>
-          <button type="button" id="drawGenerate">生成并复制</button>
-          <button type="submit" class="primary">录入</button>
-        </form>
-        <p class="hint" id="drawNote"></p>
-        <div id="drawRows"></div>
-      </details>
+        </div></form>
+        <button id="auto" class="outline" hidden>开启自动回复</button>
+        <a id="accessLink" class="outline" href="#/sessions">管理会话权限<i data-i="right"></i></a>
+      </div>
     </section>
-    <section class="card debug">
-      <div class="cardTitle"><h2><i data-i="chat"></i>实时消息</h2>
-        <span class="chip" id="profile"></span>
-        <button id="clear" title="清空当前消息"><i data-i="trash"></i>清空</button>
-      </div>
-      <p class="hint" id="aggregation"></p>
-      <p class="hint" id="imageStats" hidden></p>
-      <p class="hint" id="searchStats" hidden></p>
-      <div id="observation" hidden>
-        <div><strong>只读会话 · 不回复</strong></div>
-        <div id="gateStats"></div>
-      </div>
-      <details id="members" hidden>
-        <summary id="memberStatus">发言者</summary>
-        <p class="hint" id="memberHint"></p>
-        <div id="memberTable" class="tableWrap"></div>
-      </details>
-      <div id="stream" aria-live="polite">
-        <div id="empty">
-          <img src="/pot.svg" alt="" width="168" height="116">
-          <h3>等待接收消息</h3>
-          <p>这里显示白名单会话的消息、门控结果和已发送的回复。</p>
-        </div>
-        <div id="messages"></div>
-      </div>
-      <div id="liveFooter"><span id="liveHint"></span><button id="auto" class="outline" hidden>开启自动回复</button></div>
+    <section class="card" data-pages="log" hidden>
+      <div class="cardTitle"><h2>服务事件</h2><button class="outline end" id="clearLog"><i data-i="trash"></i>清空日志</button></div>
+      <div id="logs" class="lines"></div>
     </section>
   </div>
-  <footer><span><i data-i="shield"></i>本地管理服务</span><code id="address"></code></footer>
 </main>
+<dialog id="restartPanel" aria-labelledby="restartTitle" aria-describedby="restartImpact restartWork">
+  <h2 id="restartTitle">重启 Pot 服务？</h2>
+  <p id="restartImpact">连接会短暂中断，正在执行的任务会被取消。未保存的修改和未领取的成图会丢失。已保存的配置和会话历史会保留。</p>
+  <p id="restartWork" class="warning" hidden></p>
+  <p id="restartStatus" role="status"></p>
+  <div class="actions">
+    <button id="restartCancel" class="outline" autofocus>取消</button>
+    <button id="restartConfirm" class="primary">确认重启</button>
+  </div>
+</dialog>
 <dialog id="piPanel" aria-labelledby="piTitle">
   <div class="cardTitle"><h2 id="piTitle"><i data-i="key"></i>Pi 登录与模型</h2>
     <button id="piClose" aria-label="关闭 Pi 登录"><i data-i="close"></i></button>
@@ -210,9 +347,13 @@
 <dialog id="memberPanel">
   <div class="cardTitle"><h2 id="memberTitle">成员画像</h2><button id="memberClose" aria-label="关闭"><i data-i="close"></i></button></div>
   <p id="memberInfo"></p>
-  <pre id="memberMD"></pre>
+  <section class="preferenceView" aria-labelledby="preferenceTitle">
+    <h3 id="preferenceTitle">回复偏好</h3>
+    <div id="memberPreferences"></div>
+  </section>
+  <details class="moreInfo"><summary>完整画像与来源索引</summary><pre id="memberMD"></pre></details>
   <div id="facts"></div>
-  <div class="actions"><button id="refreshProfile" class="primary">立即刷新</button><button id="reloadProfile" class="outline">重新读取</button><button id="deleteProfile" class="outline">删除画像</button></div>
+  <div class="actions"><button id="refreshProfile" class="primary">申请刷新</button><button id="reloadProfile" class="outline">重新读取</button><button id="deleteProfile" class="outline">删除画像</button></div>
 </dialog>
 <dialog id="photoPanel">
   <div class="cardTitle"><h2>缓存原图</h2><button type="button" id="photoClose" aria-label="关闭"><i data-i="close"></i></button></div>
@@ -224,13 +365,13 @@
   <div id="guide" hidden>
     <h3>QQ 官方机器人</h3><p>在 QQ 开放平台选择 WebSocket 事件订阅，确认没有其他程序在使用该机器人。首次扫码或填写 AppID 和 AppSecret，成功上线后自动加密保存。手动断开会暂停自动登录，点「免扫码连接」可恢复。「清除登录」会删除本地凭据，保留白名单。</p>
     <p>连接后先发一条私聊或在群内 @机器人。新会话默认不读不回。开启读取后按会话保存发言增量、更新画像，相关上下文与图片可能发给模型服务并计费。需要回复时再打开允许回复。停止读取会暂停画像和发送。群消息接收范围由群主设置。</p>
-    <p>门控和主回复的上下文按会话分别加密保存在本机，重启后按需恢复。关闭读取会删除对应的上下文。恢复条数可在用量面板查看。</p>
+    <p>门控和主回复的上下文按会话分别加密保存在本机，重启后按需恢复。关闭读取会删除对应的上下文。恢复条数可在用量统计中查看。</p>
     <p>自动复读仅用于允许回复的 QQ 群。两位不同成员连续发送相同文字、单张图片或相同图文时，机器人跟发一次。静态图片可识别跨格式压缩副本，动图要求原文件相同。指令、@、引用和转发不参与复读。</p>
-    <h3>超级门控指令</h3><p>在允许回复的会话发送 /model 查看模型列表，/status 查看在线时长和可用状态，/help 查看指令。普通绘图可发送 /draw 提示词，也可直接让主 Agent 画图或修改引用图。指定模型需先发送 /draw auth Token 注册，再发送 /draw #anima 1024x1024 提示词 或 /draw #krea2 1024x1024 提示词，参考尺寸最多 160 万像素。只有首次注册成功才回复。未接入绘图服务时会明确提示。</p>
+    <h3>兴趣门控</h3><p>在运行概览或兴趣门控页拖动滑块，点击保存设置。主动接话与延续对话低于门槛会跳过。被点名时低分只提示主模型，由它决定如何回应。</p><h3>聊天指令</h3><p>在允许回复的会话发送 /model 查看模型列表，/status 查看在线时长和可用状态，/help 查看指令。普通绘图可发送 /draw 提示词，也可直接让主 Agent 画图或修改引用图。指定模型需先发送 /draw auth Token 注册，再发送 /draw #anima 1024x1024 提示词 或 /draw #krea2 1024x1024 提示词，参考尺寸最多 160 万像素。只有首次注册成功才回复。未接入绘图服务时会明确提示。</p>
     <h3>1　准备 OneBot 11 协议端</h3><p>如果使用 OneBot 模式，请在协议端完成 QQ 登录，开启通用 WebSocket 和数组消息段。</p>
     <h3>2　选择连接方向</h3><p>正向模式下，填写本机协议端的地址和访问令牌。反向模式下，点击开始监听，将显示的地址和相同的令牌配置到协议端，选择 Universal。</p>
     <h3>3　限定会话</h3><p>只填写允许处理的群号或好友 QQ 号。留空时仍可检查账号状态，但不会接收对应消息。连接后请在实时消息中查看。</p>
-    <h3>4　配置 Pi 与自动回复</h3><p>点击顶部「Pi 登录与模型」，选择提供商和登录方式。登录成功后选择默认模型，或在「按 Agent 分配」中独立指定门控、主回复、记忆和读图等任务的模型，再点击「保存并应用」。Pi 会保存配置，Pot 会重启。无凭据时自动回复暂停。已允许读取的会话可能将消息、显示名、上下文和原图交给所选模型并产生费用。请核对每个会话的读取和回复权限。</p>
+    <h3>4　配置 Pi 与自动回复</h3><p>在「模型设置」中点击「Pi 登录与模型」，选择提供商和登录方式。登录成功后选择默认模型，或在「按 Agent 分配」中独立指定门控、主回复、记忆和读图等任务的模型，再点击「保存并应用」。Pi 会保存配置，Pot 会重启。无凭据时自动回复暂停。已允许读取的会话可能将消息、显示名、上下文和原图交给所选模型并产生费用。请核对每个会话的读取和回复权限。</p>
   </div>
   <div id="net" hidden>
     <h3 id="netMode"></h3>
@@ -243,7 +384,7 @@
     <div class="actions"><button class="primary" id="netSave">保存网络设置</button><button class="outline" id="probe">测试腾讯网关</button></div>
     <p id="netResult" role="status">测试使用已保存的设置，不带账号凭据。</p>
   </div>
-  <div id="history" hidden><div id="logs"></div><button class="outline" id="clearLog">清空日志</button></div>
+
 </dialog>
 <div id="toast" hidden role="status"></div>
 </body></html>

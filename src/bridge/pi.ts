@@ -130,7 +130,7 @@ export function createPi(enabled: { deepseek: boolean; openai: boolean }, imageC
       let text = current.content;
       for (const digest of files) {
         signal.throwIfAborted();
-        const { bytes, mimeType } = await readImage(imageCache, digest);
+        const { bytes, mimeType } = await readImage(imageCache, digest, request.captionId);
         total += bytes.length;
         if (total > imageLimit) throw new BridgeError('IMAGE_LIMIT', 'Image batch too large.');
         images.push({ type:'image', mimeType, data:bytes.toString('base64') });

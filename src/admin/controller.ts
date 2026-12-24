@@ -24,10 +24,13 @@ import { PersonalityUpdates, type PersonalityRuntime } from './personality.js';
 import { QQConnection } from './transport/qq.js';
 import { QQLoginStore } from './qq-login.js';
 import { Research } from './session/research.js';
+import { saveProfileLimit } from './profile-settings.js';
+import { InterestSettings } from './interest-settings.js';
 
 export { InputError };
 export interface ControllerOptions {
   config: Config;
+  configFile?: string;
   file: string;
   models: ModelRouter;
   allowSend: boolean;
@@ -98,12 +101,17 @@ export class Controller {
   private readonly events = new AdminEvents();
   private readonly connection = new Connection(this.events);
   private resume?: () => void;
+  private mutations = Promise.resolve();
+  private readonly cleanups = new Set<Promise<void>>();
+  private closing = false;
   private readonly access: ConversationAccess;
   private readonly chat: ChatSession;
   private readonly qq: QQConnection;
   private readonly onebot: OneBotConnection;
   private readonly handlers: Map<string, Action>;
   private readonly config: Config;
+  private readonly interest: InterestSettings;
+  private readonly profileLimitEditable: boolean;
   private readonly models: ModelRouter;
   private readonly images?: ImageCache;
   private readonly contexts?: ModelContexts;
@@ -119,6 +127,7 @@ export class Controller {
   constructor(...args: [ControllerOptions] | LegacyOptions) {
     const {
       config,
+      configFile,
       file,
       models,
       allowSend,
@@ -136,6 +145,8 @@ export class Controller {
     const memoryRoot = join(basename(dir) === 'config' ? dirname(dir) : dir, 'memory');
     const { events, connection } = this;
     this.config = config;
+    this.interest = new InterestSettings(config, configFile);
+    this.profileLimitEditable = !!configFile;
     this.models = models;
     this.images = images;
     this.contexts = contexts;
@@ -207,6 +218,15 @@ export class Controller {
         ...drawingActions(this.drawings, this.drawTokens, events),
         ...personalityActions(this.personality, this.members, connection, this.access, events),
         ...profile.actions,
+        'profile-limit': (body: unknown) => {
+          saveProfileLimit(config, configFile, body);
+          events.record('log', 'system', '已更新每日画像调用上限，今日已用次数保留。');
+          this.profiles.tick();
+        },
+        'interest-settings': (body: unknown) => {
+          this.interest.save(body);
+          events.record('log', 'system', '已更新兴趣门控阈值，下一次门控判断生效。');
+        },
         clear: (body: unknown) =>
           events.clear(z.strictObject({ channel: z.enum(['live', 'log']) }).parse(body).channel),
       }),
@@ -215,6 +235,7 @@ export class Controller {
   }
 
   get version() {
+    this.events.expireMedia();
     return this.events.version;
   }
   set version(value: number) {
@@ -254,10 +275,19 @@ export class Controller {
   async action(name: string, body: unknown) {
     const handler = this.handlers.get(name);
     if (!handler) throw new InputError('未知操作。');
-    await handler(body);
+    if (this.closing) throw new InputError('服务正在关闭。');
+    // POSTs from separate tabs share the same order. Never poison the
+    // next action if an earlier validation or write failed.
+    const result = this.mutations.then(async () => {
+      if (this.connection.phase === 'disconnecting') await Promise.all(this.cleanups);
+      await handler(body);
+    });
+    this.mutations = result.catch(() => {});
+    await result;
   }
 
   async readImage(digest: string) {
+    this.events.expireMedia();
     if (
       !this.images ||
       !this.events.entries.live.some((e) => e.images?.some((view) => view.digest === digest))
@@ -266,7 +296,8 @@ export class Controller {
     return this.images.read(digest).catch(() => undefined);
   }
 
-  snapshot() {
+  snapshot(includeMembers = true) {
+    this.events.expireMedia();
     const { windowMs, maxBatch, maxWaitMs } = this.config;
     const { phase, detail, identity } = this.connection;
     const { access, events, live } = this;
@@ -280,6 +311,7 @@ export class Controller {
       counts: events.counts,
       entries: events.entries,
       contextWarning: this.contexts?.warning || undefined,
+      interest: this.interest.snapshot(),
       aggregation: { windowMs, maxBatch, maxWaitMs },
       usage: this.meter.snapshot(),
       scheduling: this.config.scheduling,
@@ -293,8 +325,8 @@ export class Controller {
       revocationOnly: access.revocationOnly,
       dialogues: access
         .dialogues(true)
-        .map(({ groupId, ...d }) => ({ ...d, profiles: access.canRead(groupId) ? this.profiles.list(groupId) : [] })),
-      profileRefresh: access.managed ? this.profiles.snapshot() : undefined,
+        .map(({ groupId, ...d }) => ({ ...d, profiles: includeMembers && access.canRead(groupId) ? this.profiles.list(groupId) : [] })),
+      profileRefresh: includeMembers && access.managed ? { ...this.profiles.snapshot(), editable: this.profileLimitEditable } : undefined,
       config: this.onebot.prefs,
       official: access.official,
       qq: access.qq,
@@ -303,6 +335,7 @@ export class Controller {
       saved: this.qq.login,
       modelReady: this.models.ready,
       sending: access.sending && access.canSend(),
+      suspendedSending: access.suspendedSending,
       allowSend: access.canSend(),
       privateOnly: access.privateOnly,
       gateContextTokens: this.config.gateContextTokens,
@@ -323,7 +356,7 @@ export class Controller {
       monitoring: access.monitoring && this.models.ready,
       canMonitor: access.canMonitor(),
       observations: access.observations(events.decisions),
-      members: this.members.snapshot(access.official && identity ? access.knownGroups() : []),
+      members: includeMembers ? this.members.snapshot(access.official && identity ? access.knownGroups() : []) : undefined,
       images: this.images?.snapshot(),
       webSearch: access.official ? this.research.stats : undefined,
       drawTokens: this.drawTokens.snapshot(),
@@ -333,7 +366,9 @@ export class Controller {
 
   async shutdown() {
     // Do not run the user-facing disconnect action, which disables auto-login.
-    await this.disconnect();
+    this.closing = true;
+    await this.mutations;
+    await Promise.all([this.disconnect(), ...this.cleanups]);
     await this.drawings.idle();
     await this.schedules.close();
     await this.meter.flush();
@@ -341,23 +376,29 @@ export class Controller {
 
   async disconnect(reason = '', resume?: () => void) {
     this.resume = resume;
-    this.connection.stop(reason);
-    if (resume) this.connection.phase = 'retrying';
+    this.connection.stop(reason, resume ? 'retrying' : 'disconnecting');
     this.qq.close();
     this.onebot.close();
     this.access.disconnect(!!resume);
     const stopped = this.chat.stop(!!resume);
     this.events.record('log', reason ? 'error' : 'system', reason || '已停止连接。');
-    try {
-      await stopped;
+    const cleanup = stopped.then(async () => {
       await Promise.all([this.contexts?.flush(), this.members.flush(), this.meter.flush()]);
-    } catch {
+    }).catch(() => {
       this.events.record('log', 'error', '断开连接时未能完整保存会话状态。');
-    }
-    // A manual disconnect or a later connection failure supersedes this retry.
-    if (resume && this.resume === resume && this.connection.phase === 'retrying') {
-      this.resume = undefined;
-      resume();
+    });
+    this.cleanups.add(cleanup);
+    await cleanup;
+    this.cleanups.delete(cleanup);
+    // A manual disconnect may overtake a transport failure. Neither path
+    // may admit a new session until both have finished releasing the old one.
+    if (this.cleanups.size) return;
+    const next = this.resume;
+    this.resume = undefined;
+    if (next && this.connection.phase === 'retrying' && !this.closing) next();
+    else {
+      this.connection.stop(this.connection.detail);
+      this.events.changed();
     }
   }
 }

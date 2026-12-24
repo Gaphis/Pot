@@ -19,6 +19,8 @@ export class ModelContexts {
   private readonly active = new Map<string, GateHistory>();
   private readonly dirty = new Set<string>();
   private timer?: NodeJS.Timeout;
+  private mediaTimer?: NodeJS.Timeout;
+  private mediaAt = Infinity;
   private retryDelay = 3000;
   private writing = Promise.resolve();
   warning = '';
@@ -83,8 +85,9 @@ export class ModelContexts {
     if (current) return current;
     const key = this.unlock();
     const changed = (history: GateHistory) => {
-      if (!key || this.active.get(id) !== history) return;
-      this.schedule(id, 3000);
+      if (this.active.get(id) !== history) return;
+      this.watchMedia(history);
+      if (key) this.schedule(id, 3000);
     };
     let history: GateHistory | undefined;
     const file = this.path(id);
@@ -108,7 +111,24 @@ export class ModelContexts {
     }
     history ??= new GateHistory(role,undefined,changed);
     this.active.set(id,history);
+    history.expireMedia();
+    this.watchMedia(history);
     return history;
+  }
+
+  private watchMedia(history: GateHistory) {
+    const at = history.nextMediaExpiry;
+    if (at >= this.mediaAt) return;
+    clearTimeout(this.mediaTimer);
+    this.mediaAt = at;
+    this.mediaTimer = setTimeout(() => {
+      this.mediaAt = Infinity;
+      for (const current of this.active.values()) {
+        current.expireMedia();
+        this.watchMedia(current);
+      }
+      if (this.dirty.size) void this.flush();
+    }, Math.max(1,at-Date.now())).unref();
   }
 
   private schedule(id: string, delay: number) {

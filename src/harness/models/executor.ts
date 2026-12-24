@@ -105,6 +105,10 @@ export class ModelExecutor {
   refreshPi(selection: PiSelection, providers: Providers) {
     this.selection = selection;
     this.providers = providers;
+    // Only a fresh handshake for an available provider permits another attempt.
+    for (const [id, provider] of Object.entries(providers)) {
+      if (provider && provider.ready !== false) this.suspended.delete(id);
+    }
   }
 
   get recovering() {

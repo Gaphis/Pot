@@ -90,10 +90,12 @@ test('QQ image cache verifies raw bytes, deduplicates parallel requests and pers
 
 test('concurrent recognition of the same image cannot share another group’s cancellation', {timeout:4000},async t=>{
   const a=new AbortController(), b=new AbortController(), started=Promise.withResolvers();
+  let firstSignal;
   const cache=new ImageCache(workspace(t),config.imageCache,{
     ready:true,
     async describeImage(_digest,signal) {
-      if(signal===a.signal) {
+      if(!firstSignal) {
+        firstSignal=signal;
         started.resolve();
         await new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason)));
       }
@@ -108,7 +110,68 @@ test('concurrent recognition of the same image cannot share another group’s ca
   await run('B',b.signal);
   a.abort();
   await first;
+  assert.ok(firstSignal.aborted);
   assert.equal(cache.snapshot().recognized,1);
+  assert.equal(cache.snapshot().files,1);
+});
+
+test('same-room download and recognition isolate both early and late caller cancellation', {timeout:3000},async t=>{
+  const downloaded=Promise.withResolvers(), recognized=Promise.withResolvers(), started=Promise.withResolvers();
+  let downloads=0, visions=0, downloadSignal;
+  const cache=new ImageCache(workspace(t),config.imageCache,{
+    ready:true, async describeImage(_,signal){
+      visions++;
+      started.resolve(signal);
+      return recognized.promise;
+    },
+  },async(_,signal)=>{downloads++; downloadSignal=signal; return downloaded.promise;});
+  t.after(()=>cache.close());
+  const m={groupId:'a',attachments:[{id:'x',kind:'image'}]};
+  const a=new AbortController(),b=new AbortController(),c=new AbortController();
+  const first=cache.original(m,'x',[source],a.signal);
+  const other=cache.original(m,'x',undefined,b.signal);
+  await tick();
+  a.abort();
+  await assert.rejects(first,{name:'AbortError'});
+  assert.equal(downloadSignal.aborted,false);
+  downloaded.resolve(png);
+  assert.deepEqual(await other,png);
+  assert.equal(downloads,1);
+  const run=signal=>cache.enrich(m,[source],signal,undefined,()=>{});
+  const vision=run(b.signal);
+  const shared=await started.promise;
+  const joined=Promise.withResolvers();
+  const original=cache.sharedRecognition.bind(cache);
+  t.mock.method(cache,'sharedRecognition',(...args)=>{const r=original(...args);joined.resolve();return r;});
+  const cancelled=run(c.signal);
+  await joined.promise;
+  c.abort();
+  await assert.rejects(cancelled,{name:'AbortError'});
+  assert.equal(shared.aborted,false);
+  recognized.resolve({summary:'one result',samples:1});
+  await vision;
+  assert.equal(m.attachments[0].description,'one result');
+  assert.equal(visions,1);
+});
+
+test('last waiter aborts underlying download and its late completion cannot replace a new request',async t=>{
+  const late=Promise.withResolvers();
+  let shared;
+  const cache=new ImageCache(workspace(t),config.imageCache,{ready:false},async(_,signal)=>{
+    if(shared)return png;
+    shared=signal;
+    return late.promise;
+  });
+  t.after(()=>cache.close());
+  const m={groupId:'test',attachments:[{id:'x',kind:'image'}]};
+  const controller=new AbortController();
+  const first=cache.original(m,'x',[source],controller.signal);
+  await tick();controller.abort();
+  await assert.rejects(first,{name:'AbortError'});
+  assert.ok(shared.aborted);
+  assert.deepEqual(await cache.original(m,'x',[source],AbortSignal.timeout(1000)),png);
+  late.resolve(Buffer.concat([png,Buffer.from('late')]));
+  await tick();
   assert.equal(cache.snapshot().files,1);
 });
 
@@ -175,6 +238,24 @@ test('Pi receives the unmodified file in original detail, without a public link 
   rmSync(join(dir,digest+'.bin'));
   assert.equal((await router.drawingText('finished','雪山',0,AbortSignal.timeout(5000),png)).text,'已结合成图回复');
   assert.deepEqual(readdirSync(dir),[]);
+  const pending=Promise.withResolvers(), release=Promise.withResolvers();
+  let entered=0;
+  const original=pi.completeFrame.bind(pi);
+  t.mock.method(pi,'completeFrame',async(...args)=>{
+    if(++entered===2)pending.resolve();
+    await release.promise;
+    return original(...args);
+  });
+  const captions=Array.from({length:2},()=>router.drawingText('finished','雪山',0,AbortSignal.timeout(5000),png));
+  await pending.promise;
+  assert.equal(readdirSync(dir).filter(f=>f.endsWith('.tmp')).length,2);
+  const cache=new ImageCache(dir,config.imageCache,router);
+  t.after(()=>cache.close());
+  await cache.rememberDrawing(png);
+  release.resolve();
+  await Promise.all(captions);
+  assert.deepEqual(readdirSync(dir),[digest+'.bin']);
+  assert.deepEqual((await cache.read(digest)).bytes,png);
   await assert.rejects(router.describeImage('0'.repeat(64),new AbortController().signal),{code:'IMAGE_UNAVAILABLE'});
 });
 

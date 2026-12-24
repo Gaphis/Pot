@@ -3,6 +3,9 @@ import type { Message } from './contracts.js';
 export interface GateSummary {
   covered: number;
   text: string;
+  // A text-only fallback stays local. Model-written summaries can mix media
+  // with conversation, so replacing the mixed summary is safer than redacting it.
+  media?: { until: number; fallback: string };
 }
 
 export interface Compaction {
@@ -22,12 +25,12 @@ export function boundedText(text: string, bytes: number) {
   return text.slice(0, end);
 }
 
-function excerpt(json: string) {
+function excerpt(json: string, omitExternal = false) {
   const message = JSON.parse(json) as Message;
   // Never present OCR or a forward as the speaker's own words. Keep visual
   // evidence separate and omit URLs, quoted media and credential-like data.
   const text = message.text.replace(/\s+/g,' ').trim();
-  const description = message.attachments?.find(a => !a.quoted && !a.path && a.description &&
+  const description = omitExternal && !message.isSelf ? undefined : message.attachments?.find(a => !a.quoted && !a.path && a.description &&
     (a.kind === 'image' || a.kind.startsWith('image/')))?.description;
   const image = description && !/https?:|data:|rkey=|token=|\/draw\s+auth\b/i.test(description)
     ? boundedText(description.replace(/\s+/g, ' ').trim(), 120) : '';
@@ -53,16 +56,26 @@ function sample(lines: string[], budget: number) {
   return output.join('\n');
 }
 
-export function digestHistory(previous: GateSummary | undefined, rows: readonly {json:string}[], bytes: number) {
-  const lines = rows.map(row => excerpt(row.json)).filter(Boolean);
-  const carry = previous?.text ?? '';
+function digest(carry: string, lines: string[], bytes: number) {
   const retained = boundedText(carry,lines.length ? Math.floor(bytes/3) : bytes);
   const space = bytes - Buffer.byteLength(JSON.stringify(retained)) - 4;
   const notes = [retained,sample(lines,space)].filter(Boolean).join('\n');
-  const summary = {
+  return boundedText(notes || '更早的消息没有可用正文。',bytes);
+}
+
+export function digestHistory(previous: GateSummary | undefined, rows: readonly {json:string; expires?:number}[], bytes: number) {
+  const lines = rows.map(row => excerpt(row.json)).filter(Boolean);
+  const carry = previous?.text ?? '';
+  const summary: GateSummary = {
     covered:(previous?.covered ?? 0) + rows.length,
-    text:boundedText(notes || '更早的消息没有可用正文。',bytes),
+    text:digest(carry,lines,bytes),
   };
+  const until = rows.reduce((at,row) => row.expires && row.json.includes('"description"')
+    ? Math.min(at,row.expires) : at, previous?.media?.until ?? Infinity);
+  if (Number.isFinite(until)) {
+    const textOnly = rows.map(row => excerpt(row.json, true)).filter(Boolean);
+    summary.media = { until, fallback: digest(previous?.media?.fallback ?? carry,textOnly,bytes) };
+  }
   const source = lines.length ? JSON.stringify({
     previous:carry, count:rows.length, excerpts:sample(lines,12000),
   }) : '';

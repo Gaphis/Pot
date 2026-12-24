@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { maxParallelRequests, modelSchema, type TokenUsage, type WebFetchTask, type WebFetchResult, type WebLink, type WebResult } from '../bridge/protocol.js';
+import { maxParallelRequests, mediaMaxHours, modelSchema, type TokenUsage, type WebFetchTask, type WebFetchResult, type WebLink, type WebResult } from '../bridge/protocol.js';
 
 const id = z.string().min(1).max(128);
 const messageId = z.string().min(1).max(512);
@@ -69,9 +69,9 @@ export const configSchema = personaSchema.extend({
     maxWaiting:z.int().min(0).max(100),cooldownSeconds:z.int().min(0).max(3600),
   }).default({maxWaiting:5,cooldownSeconds:60}),
   imageCache: z.strictObject({
-    maxMiB: z.int().min(32).max(4096), hours: z.int().min(1).max(720),
+    maxMiB: z.int().min(32).max(4096), hours: z.int().min(1).max(720).transform(h => Math.min(h, mediaMaxHours)),
     maxFiles: z.int().min(1).max(10000),
-  }).default({ maxMiB: 256, hours: 168, maxFiles: 2048 }),
+  }).default({ maxMiB: 256, hours: mediaMaxHours, maxFiles: 2048 }),
   mainContextTokens: z.int().min(2048).max(256000).default(256000),
   gateContextTokens: z.int().min(2048).max(256000).default(256000),
   proactiveInterestThreshold: z.int().min(0).max(10).default(8),
@@ -105,6 +105,7 @@ export interface ModelResult {
   usage?: TokenUsage;
 }
 export interface ModelProvider {
+  readonly drawingInput?: boolean;
   readonly ready?: boolean;
   webFetch?(task: WebFetchTask, signal: AbortSignal): Promise<WebFetchResult>;
   search?(query: string, signal: AbortSignal): Promise<WebResult[]>;

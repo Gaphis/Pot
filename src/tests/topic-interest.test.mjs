@@ -159,3 +159,27 @@ test('new information and repetition change attention without resetting the deca
   assert.equal(same.reply,false);
   assert.equal((await fresh.turn('c','延续对话',10,{}, {topicProgress:'new'})).reply,false);
 });
+
+test('an active chat uses all three saved thresholds without rebuilding its harness or dropping history',async t=>{
+  const {InterestSettings}=await import('../../bin/admin/interest-settings.js');
+  const {mkdtempSync,writeFileSync,rmSync}=await import('node:fs');
+  const {tmpdir}=await import('node:os');
+  const {join}=await import('node:path');
+  const dir=mkdtempSync(join(tmpdir(),'pot-interest-live-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const file=join(dir,'harness.json');
+  writeFileSync(file,'{}');
+  const {bot,turn}=setup();
+  const settings=new InterestSettings(bot.config,file);
+  const first=await turn('pre','感兴趣',7);
+  assert.equal(first.reply,false);
+  const history=bot.gateHistories.get(room);
+  const next={proactiveInterestThreshold:7,continuationInterestThreshold:6,directInterestThreshold:7};
+  settings.save({previous:settings.snapshot().values,next});
+  assert.equal((await turn('post','感兴趣',7)).reply,true);
+  assert.equal((await turn('follow','延续对话',5)).reply,false);
+  const directed=await turn('ask','直接请求',6);
+  assert.equal(directed.reply,true);
+  assert.equal(directed.interest.lowInterest,true);
+  assert.equal(bot.gateHistories.get(room),history);
+});

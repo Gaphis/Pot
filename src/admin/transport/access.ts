@@ -123,6 +123,17 @@ export class ConversationAccess {
     this.monitoring = saved.monitoring && this.official && !!this.qq.gateGroups.length;
   }
 
+  // A saved login can be offline before it ever receives READY. Only
+  // expose existing grants for the same account, without enabling reads.
+  restoring(appId: string) {
+    if (this.managed && this.qq.appId === appId && this.index.size && !this.gateway)
+      this.suspended ??= { sending: false, monitoring: false };
+  }
+
+  get suspendedSending() {
+    return !this.managed && !!this.suspended?.sending;
+  }
+
   get revocationOnly() {
     return this.managed && !this.gateway && !!this.suspended;
   }

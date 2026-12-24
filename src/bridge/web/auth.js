@@ -374,6 +374,20 @@ function choices(role,group){
   if(role==='draw')return group.models.filter(m=>m.draw);
   return group.models.filter(m=>!isVisual(role)||m.images);
 }
+function filterAgents() {
+  const query = $('agentFilter').value.trim().toLowerCase();
+  let visible = 0;
+  for (const row of $('agentRows').children) {
+    const role = row.dataset.role;
+    const { provider, model } = effective(role);
+    const text = [role, agentNames[role], provider, model].join(' ').toLowerCase();
+    row.hidden = !text.includes(query);
+    if (!row.hidden) visible++;
+  }
+  $('noAgent').hidden = !!visible;
+}
+$('agentFilter').oninput = filterAgents;
+
 function renderAssignments(){
   const {roles,providers,inheritFrom,defaultModel}=assignmentData;
   $('defaultLabel').textContent='Pi 默认模型 · '+defaultModel.provider+' / '+(defaultModel.model||'未选择');
@@ -442,6 +456,7 @@ function renderAssignments(){
 function updateAssignments(){
   let invalid=0,inactive=0;
   const reset=[];
+  filterAgents();
   for(const row of $('agentRows').children){
     const role=row.dataset.role;
     const m=effective(role);
@@ -493,6 +508,8 @@ $('accountsTab').onclick=()=>{
 $('agentsTab').onclick=async()=>{
   if(running||!$('agents').hidden)return;
   switchTab(true);
+  $('agentFilter').value='';
+  $('noAgent').hidden=true;
   $('agentRows').replaceChildren();
   $('agentApply').disabled=$('agentReset').disabled=true;
   agentNote('正在读取 Pi 可用模型…');

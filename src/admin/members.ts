@@ -52,6 +52,8 @@ export class MemberDirectory {
     return matches.length===1 ? matches[0]!.key : undefined;
   }
 
+  private lastView?: { groups: string; rows: ReturnType<MemberDirectory['visible']> };
+
   private trim() {
     if (this.members.size <= this.capacity) return;
     // Leave headroom so a burst of new speakers doesn't sort the table on every event.
@@ -77,16 +79,22 @@ export class MemberDirectory {
     }
     current.lastSeen = Math.max(current.lastSeen,timestamp);
     this.members.set(key,current);
+    this.lastView=undefined;
     this.trim();
     this.writer?.changed();
     return { id:idFor(key), name:current.card ?? current.username, role:current.role };
   }
 
-  snapshot(groups:string[]) {
+  private visible(groups:string[]) {
     const scopes = new Set(groups.map(recognitionScope));
-    const rows = [...this.members.values()].filter(m=>scopes.has(m.scope))
+    return [...this.members.values()].filter(m=>scopes.has(m.scope))
       .sort((a,b)=>b.lastSeen-a.lastSeen)
       .map(({key,...fields})=>({id:idFor(key),...fields}));
-    return { rows, warning:this.warning };
+  }
+
+  snapshot(groups:string[]) {
+    const key=JSON.stringify(groups);
+    if(this.lastView?.groups!==key)this.lastView={groups:key,rows:this.visible(groups)};
+    return { rows:this.lastView.rows, warning:this.warning };
   }
 }

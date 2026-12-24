@@ -1,4 +1,5 @@
 import { $ } from './dom.js';
+import { requestRestart, waitForRestart } from './reboot.js';
 
 export function piLogin({ exclusive }) {
   let state;
@@ -77,22 +78,10 @@ export function piLogin({ exclusive }) {
       $('piLoading').hidden = false;
       piFrame.hidden = true;
       try {
-        const { instanceId } = await piRequest('restart', {});
+        const previous = await requestRestart();
         piSession = undefined;
-        for (let i = 0; i < 100; i++) {
-          await new Promise((resolve) => setTimeout(resolve, 350));
-          const status = await fetch('/api/health', {
-            headers: { 'X-Pot': 'admin' },
-            signal: AbortSignal.timeout(2000),
-          })
-            .then((r) => (r.ok ? r.json() : null))
-            .catch(() => null);
-          if (status?.instanceId && status.instanceId !== instanceId) {
-            location.reload();
-            return;
-          }
-        }
-        throw new Error('等待重启超时。请检查启动终端。');
+        await waitForRestart(previous);
+        location.reload();
       } catch (e) {
         $('piLoading').textContent = e.message;
       }

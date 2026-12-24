@@ -119,3 +119,21 @@ test('inherited roles follow their own parent and unavailable assignments never 
   router.noteFailure('gate','AUTH_FAILED');
   assert.equal(router.ready,false);
 });
+
+test('a fresh Pi selection unlocks authenticated providers and captioning without a bridge stays text-only',async()=>{
+  const selection=target('openai-codex','fixture');
+  const provider={drawingInput:false,async complete(request){
+    assert.equal(request.drawing,undefined);
+    return {text:'{"text":"caption"}'};
+  }};
+  const providers={'openai-codex':provider};
+  const router=new ModelRouter(config,'deepseek',providers,undefined,selection);
+  for(const code of ['AUTH_FAILED','INSUFFICIENT_BALANCE']){
+    router.noteFailure('openai-codex',code);
+    assert.equal(router.ready,false);
+    router.refreshPi(selection,providers);
+    assert.equal(router.ready,true);
+  }
+  const caption=await router.drawingText('finished','sample',0,AbortSignal.timeout(1000),Buffer.from('mock'));
+  assert.equal(caption.text,'caption');
+});

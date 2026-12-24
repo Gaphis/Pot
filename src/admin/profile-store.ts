@@ -1,3 +1,5 @@
+import { ProfileSchedule } from './profile-schedule.js';
+import { configureDatabase } from '../harness/sqlite.js';
 import {createHash,randomUUID} from 'node:crypto';
 import {chmodSync,existsSync,mkdirSync,readFileSync,renameSync,rmSync,writeFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
@@ -7,6 +9,7 @@ import type {Message} from '../harness/contracts.js';
 import {applyProfile,currentProfile,emptyProfile,emptyStats,profileInput,readProfile,renderProfile,separateProfile,
   type Profile,type ProfileEvent,type Stats} from '../harness/profile.js';
 import {idFor,memberKey} from './members.js';
+import {isReplyPreference, preferenceLabel} from '../harness/reply-preferences.js';
 
 export const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
 export const sourceKey=(group:string,id:string)=>hash(JSON.stringify([group,id]));
@@ -20,7 +23,7 @@ export function atomicText(file:string,text:string) {
 
 interface Request { seq:number; time:number; actor?:string; source?:string }
 interface Draft {
-  hi:number; next:number; offset:number; profile:Profile; stats:Stats;
+  hi:number; next:number; offset:number; profile:Profile; stats:Stats; lastSlice?:number;
 }
 type Reason='hint'|'manual'|'admin';
 interface State {
@@ -36,8 +39,12 @@ export interface Work {
 const dateLimit=86400000;
 const info=(s:State,scope:string)=>({name:s.name,member:idFor(s.key),scope,revision:s.revision,at:s.success,
   from:s.from,to:s.to,stats:s.stats});
+function nextRefresh(s:State) {
+  return Math.max(s.retry,Math.min(s.nextDue,...Object.values(s.requests).map(r=>r.time)));
+}
+
 const display=(s:State)=>({key:s.key,id:idFor(s.key),name:s.name,revision:s.revision,
-  last:s.success,due:s.nextDue,pending:s.seq-s.done,requested:Object.keys(s.requests),gap:s.gap,error:s.error,
+  last:s.success,due:nextRefresh(s),pending:s.seq-s.done,requested:Object.keys(s.requests),gap:s.gap,error:s.error,
   cursor:s.done,draft:s.draft?.next,dirty:s.dirty});
 
 // One file per canonical conversation. Raw chat IDs never become filenames or model selectors.
@@ -46,6 +53,8 @@ export class GroupProfiles {
   readonly folder:string;
   private readonly db:DatabaseSync;
   private readonly every:number;
+  private readonly schedule:ProfileSchedule;
+  private summaries?:ReturnType<typeof display>[];
   private lastCleanup=0;
   constructor(root:string, readonly group:string, hours:number, private readonly keepDays:number, private readonly recentDays=7) {
     const key=hash(group);
@@ -58,15 +67,22 @@ export class GroupProfiles {
     const sqlite:typeof import('node:sqlite')=createRequire(import.meta.url)('node:sqlite');
     this.db=new sqlite.DatabaseSync(file);
     chmodSync(file,0o600);
-    this.db.exec(`PRAGMA secure_delete=ON;
-      CREATE TABLE IF NOT EXISTS members(key TEXT PRIMARY KEY, state TEXT NOT NULL);
+    configureDatabase(this.db,'NORMAL');
+    this.db.exec(`CREATE TABLE IF NOT EXISTS members(key TEXT PRIMARY KEY, state TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS actors(key TEXT PRIMARY KEY, role TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS events(source TEXT PRIMARY KEY, member TEXT NOT NULL, seq INTEGER NOT NULL,
         created INTEGER NOT NULL, at INTEGER NOT NULL, body TEXT NOT NULL, image INTEGER NOT NULL,
         forwarded INTEGER NOT NULL, mentioned INTEGER NOT NULL, UNIQUE(member,seq));
+      CREATE INDEX IF NOT EXISTS pending_event_age ON events(created) WHERE body<>'';
       CREATE TABLE IF NOT EXISTS revisions(member TEXT, revision INTEGER, snapshot TEXT NOT NULL,PRIMARY KEY(member,revision));`);
     this.every=hours*3600000;
-    for(const s of this.all()) if(s.revision) this.writeMD(s);
+    this.schedule=new ProfileSchedule(this.db);
+    this.transaction(()=>{
+      for(const s of this.all()) {
+        if(s.revision)this.writeMD(s,Date.now(),true);
+        else this.index(s);
+      }
+    });
   }
 
   close(){this.db.close();}
@@ -82,8 +98,26 @@ export class GroupProfiles {
   private all():State[] {
     return this.db.prepare('SELECT state FROM members').all().map(r=>JSON.parse(String(r.state)));
   }
+  private index(s:State) {
+    this.summaries=undefined;
+    const manual=Math.min(s.requests.manual?.time??Infinity,s.requests.admin?.time??Infinity);
+    const pending=s.seq>s.done;
+    let repair=s.dirty ? 0 : pending ? Infinity : s.nextDue;
+    for(const fact of s.profile.facts) {
+      if(fact.kind!=='activity' && fact.kind!=='replyPending')continue;
+      const last=Math.max(...fact.evidence.map(e=>e.at));
+      repair=Math.min(repair,last+this.recentDays*dateLimit+1);
+    }
+    this.schedule.save({
+      key:s.key,summary:JSON.stringify(display(s)),due:pending?nextRefresh(s):undefined,
+      manual:Number.isFinite(manual)?manual:undefined,hint:s.requests.hint?.time,
+      periodic:s.nextDue,served:s.draft?.lastSlice,actor:s.requests.admin?.actor,
+      repair:Number.isFinite(repair)?repair:undefined,lo:s.draft?.next??s.done+1,hi:s.draft?.hi??s.seq,
+    });
+  }
   private save(s:State){
     this.db.prepare('INSERT OR REPLACE INTO members VALUES(?,?)').run(s.key,JSON.stringify(s));
+    this.index(s);
   }
   private file(key:string){
     if(!/^[a-f0-9]{64}$/.test(key))throw Error('Invalid member key');
@@ -92,23 +126,30 @@ export class GroupProfiles {
   private active(profile:Profile,now=Date.now()) {
     return currentProfile(profile,now-this.recentDays*dateLimit);
   }
-  private writeMD(s:State,now=Date.now()) {
-    s.profile=this.active(s.profile,now);
+  private writeMD(s:State,now=Date.now(),opening=false) {
+    const old=s.profile;
+    const dirty=s.dirty;
+    s.profile=this.active(old,now);
     const path=this.file(s.key);
     try {
       const body=renderProfile(s.profile,info(s,this.scope));
       if(!existsSync(path)||readFileSync(path,'utf8')!==body)atomicText(path,body);
       s.dirty=false;
     }catch{s.dirty=true;}
-    this.save(s);
+    if(opening && dirty===s.dirty && old.facts.length===s.profile.facts.length &&
+        old.summary.length===s.profile.summary.length)this.index(s);
+    else this.save(s);
   }
-  list(){return this.all().map(display);}
+  list(){
+    return this.summaries??=this.schedule.summaries().map(row=>JSON.parse(String(row.summary)) as ReturnType<typeof display>);
+  }
   detail(key:string) {
     const s=this.load(key);
     if(!s)return;
     s.profile=this.active(s.profile);
     return {...display(s),markdown:s.revision?renderProfile(s.profile,info(s,this.scope)):'',
-      facts:s.profile.facts.map(f=>({...f,evidence:f.evidence.map(e=>({at:e.at,excerpt:e.excerpt}))}))};
+      facts:s.profile.facts.map(f=>({...f,basisLabel:preferenceLabel(f.kind),
+        evidence:f.evidence.map(e=>({at:e.at,excerpt:e.excerpt}))}))};
   }
   topics(userId:string) {
     const s=this.load(memberKey(this.group,userId));
@@ -122,7 +163,8 @@ export class GroupProfiles {
 
   observeRole(user:string,role?:string) {
     const key=memberKey(this.group,user);
-    if(role)this.db.prepare('INSERT OR REPLACE INTO actors VALUES(?,?)').run(key,role);
+    if(role)this.db.prepare(`INSERT INTO actors VALUES(?,?)
+      ON CONFLICT(key) DO UPDATE SET role=excluded.role WHERE role<>excluded.role`).run(key,role);
   }
   append(m:Message,role:string|undefined,now:number) {
     if(m.groupId!==this.group||m.isSelf)return false;
@@ -149,13 +191,17 @@ export class GroupProfiles {
   request(key:string,reason:Reason,when:number,actor?:string,source?:string,cooldown=0) {
     const s=this.load(key);
     if(!s||s.seq<=s.done)return false;
+    const old=s.requests[reason];
+    let seq=s.seq;
     if(reason==='hint') {
       const event=this.db.prepare('SELECT seq FROM events WHERE source=? AND member=? AND body<>?').get(source??'',key,'');
       if(!event || Number(event.seq)<=s.done)return false;
+      // A delayed model hint covers only the cited message, never later traffic.
+      seq=Number(event.seq);
+      if(old && old.seq>seq)return true;
       when=Math.max(when,s.success+cooldown);
     } else {s.retry=0;s.error=undefined;}
-    const old=s.requests[reason];
-    s.requests[reason]={seq:s.seq,time:Math.min(when,old?.time??Infinity),actor,source};
+    s.requests[reason]={seq,time:Math.min(when,old?.time??Infinity),actor,source};
     this.save(s);
     return true;
   }
@@ -167,24 +213,25 @@ export class GroupProfiles {
     const role=this.db.prepare('SELECT role FROM actors WHERE key=?').get(actor)?.role;
     return role==='admin'||role==='owner';
   }
-  due(now:number) {
+  due(now:number,allowModel=true) {
     this.cleanup(now);
-    const due:{key:string;time:number}[]=[];
-    for(const s of this.all()) {
-      if(s.dirty || s.profile.facts.some(f=>f.kind==='activity' &&
-          f.evidence.every(e=>e.at<now-this.recentDays*dateLimit))) this.writeMD(s,now);
-      if(s.retry>now)continue;
-      if(s.requests.admin && !this.authorized(s.requests.admin.actor)){
-        delete s.requests.admin;s.generation=randomUUID();s.draft=undefined;this.save(s);
+    const rows=this.schedule.maintenance(now);
+    if(rows.length)this.transaction(()=>{
+      for(const row of rows) {
+        const s=this.load(String(row.key));
+        if(!s)continue;
+        if(s.requests.admin && !this.authorized(s.requests.admin.actor)){
+          delete s.requests.admin;
+          s.generation=randomUUID();
+          s.draft=undefined;
+        }
+        if(s.seq===s.done && s.nextDue<=now)s.nextDue=now+this.every;
+        if(s.dirty || s.profile.facts.some(f=>(f.kind==='activity'||f.kind==='replyPending') &&
+            f.evidence.every(e=>e.at<now-this.recentDays*dateLimit))) this.writeMD(s,now);
+        else this.save(s);
       }
-      if(s.seq===s.done) {
-        if(now>=s.nextDue){s.nextDue=now+this.every;this.save(s);}
-        continue;
-      }
-      const time=Math.min(s.nextDue,...Object.values(s.requests).map(r=>r.time));
-      if(time<=now)due.push({key:s.key,time});
-    }
-    return due.sort((a,b)=>a.time-b.time)[0];
+    });
+    return this.schedule.due(now,allowModel);
   }
   private cleanup(now:number){
     if(now-this.lastCleanup<3600000)return;
@@ -250,13 +297,14 @@ export class GroupProfiles {
     this.db.prepare('DELETE FROM revisions WHERE member=? AND revision<?').run(s.key,s.revision-1);
     this.save(s);
   }
-  commit(work:Work,raw:string|undefined,now:number) {
+  commit(work:Work,raw:string|undefined,now:number,hintCooldownMs=0) {
     const s=this.load(work.key);
     if(!this.matches(s,work))return 'stale';
     const draft=work.draft;
     if(work.input)draft.profile=applyProfile(draft.profile,work.events,raw??'');
     if(draft.next<=draft.hi){
-      s.draft=draft;s.generation=randomUUID();this.save(s);return 'partial';
+      draft.lastSlice=now;
+      s.draft=draft;s.generation=randomUUID();s.retry=0;s.error=undefined;this.save(s);return 'partial';
     }
     this.transaction(()=>{
       this.db.prepare("UPDATE events SET body='' WHERE member=? AND seq<=?").run(s.key,draft.hi);
@@ -264,6 +312,8 @@ export class GroupProfiles {
       s.stats=draft.stats;s.success=now;s.nextDue=now+this.every;
       s.draft=undefined;s.retry=0;s.error=undefined;s.generation=randomUUID();
       for(const reason of Object.keys(s.requests) as Reason[])if(s.requests[reason]!.seq<=s.done)delete s.requests[reason];
+      const hint=s.requests.hint;
+      if(hint)hint.time=Math.max(hint.time,now+hintCooldownMs);
       this.publish(s);
     });
     this.writeMD(s,now);
@@ -283,6 +333,7 @@ export class GroupProfiles {
     if(!fact)return false;
     if(text){
       fact.text=text;
+      if (isReplyPreference(fact)) fact.kind='replyManual';
       fact.evidence=[{source:'manual-'+randomUUID(),at:Date.now(),excerpt:text}];
     }else{
       s.profile.facts=s.profile.facts.filter(f=>f!==fact);
@@ -307,7 +358,7 @@ export class GroupProfiles {
     if(!s)return;
     this.db.prepare("UPDATE events SET body='' WHERE source=?").run(source);
     for(const f of s.profile.facts)f.evidence=f.evidence.filter(e=>e.source!==source);
-    s.profile.facts=s.profile.facts.filter(f=>f.evidence.length);
+    s.profile.facts=s.profile.facts.filter(f=>f.evidence.length && (f.kind!=='replyInferred'||f.evidence.length>=2));
     s.profile.summary=s.profile.summary.filter(id=>s.profile.facts.some(f=>f.ref===id));
     this.invalidate(s);
   }
@@ -320,6 +371,8 @@ export class GroupProfiles {
       this.db.prepare('DELETE FROM revisions WHERE member=?').run(key);
       this.db.prepare('DELETE FROM actors WHERE key=?').run(key);
       this.db.prepare('DELETE FROM members WHERE key=?').run(key);
+      this.schedule.remove(key);
+      this.summaries=undefined;
     });
     return true;
   }

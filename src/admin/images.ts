@@ -3,12 +3,14 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync } f
 import { rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fingerprint, gifInfo, imageLimit, imageType, readImage } from '../bridge/image-file.js';
-import { BridgeError, maxImageBatch } from '../bridge/protocol.js';
+import { BridgeError, maxImageBatch, mediaMaxHours } from '../bridge/protocol.js';
 import type { Detail, ImagePlan, Finding } from '../harness/image-query.js';
 import type { Config, Message } from '../harness/contracts.js';
 import type { Prepare } from '../harness/ports.js';
+import { mediaDeadline } from '../harness/media-retention.js';
 import { RecognitionContext, recognitionScope } from '../harness/recognition.js';
 import type { ModelRouter } from '../harness/models.js';
+import { SingleFlight } from '../network/single-flight.js';
 import { downloadImage, type QQImage } from '../plugin/qq/images.js';
 
 type Item = { samples?: number; scope?: string; size: number; created: number; summary?: string; retryAt?: number };
@@ -30,31 +32,44 @@ async function atomic(path: string, data: Buffer | string) {
 // is partitioned by conversation. No raw QQ identifiers or signed URLs go to disk.
 export class ImageCache {
   private readonly items = new Map<string, Item>();
+  private readonly leftovers = new Map<string,number>();
   private readonly contexts = new Map<string, RecognitionContext>();
-  private readonly pending = new Map<string, Map<string, Promise<string>>>();
+  private readonly pending = new Map<string, SingleFlight<string, string>>();
   // Keys are the scoped, normalized messages held by the bounded message store.
   private readonly bindings = new WeakMap<Message,Map<string,string>>();
-  private readonly originals = new WeakMap<Message,Map<string,Promise<Buffer>>>();
+  private readonly originals = new WeakMap<Message, SingleFlight<string, Buffer>>();
   private readonly writes = new Map<string,Promise<Item>>();
   private readonly details = new Map<string, {digests:string[]; results:Finding[]}>();
   private readonly counters = { recognized:0, reused:0, failed:0, detailCalls:0, detailHits:0, detailFailures:0 };
   private bytes = 0;
   private warning = '';
-  private readonly cleanup: NodeJS.Timeout;
+  private cleanup?: NodeJS.Timeout;
+  private cleanupAt = Infinity;
+  private closed = false;
+  private readonly lifetime: number;
   private version:string;
   private revision = 0;
 
   constructor(private readonly root: string, private readonly limits: Config['imageCache'],
       private readonly models: VisionModels, private readonly download = downloadImage) {
+    this.lifetime = Math.min(limits.hours, mediaMaxHours) * 3600000;
     this.version=models.visionCacheVersion??'deepseek-flash/original/v1';
     mkdirSync(root, {recursive:true,mode:0o700});
     if (!lstatSync(root).isDirectory()) throw new Error('Invalid image cache.');
     for (const file of readdirSync(root)) {
+      // Only remove cache-owned orphan metadata or abandoned atomic writes.
+      if (/^[a-f0-9]{64}\.(?:bin|json)(?:\.[a-f0-9-]{36}\.tmp)?$/.test(file) &&
+          (file.endsWith('.tmp') || (file.endsWith('.json') && !existsSync(join(root,file.slice(0,64)+'.bin'))))) {
+        const path = join(root,file);
+        const stat = lstatSync(path);
+        if (stat.isFile()) this.leftovers.set(file,Math.min(Date.now(),stat.mtimeMs) + this.lifetime);
+        continue;
+      }
       if (!/^[a-f0-9]{64}\.bin$/.test(file)) continue;
       const digest = file.slice(0,64);
       const st = lstatSync(join(root,file));
       if (!st.isFile()) continue;
-      const item: Item = { size:st.size, created:st.mtimeMs };
+      const item: Item = { size:st.size, created:Math.min(st.mtimeMs,Date.now()) };
       const meta = join(root,digest+'.json');
       if (existsSync(meta)) {
         try {
@@ -79,10 +94,20 @@ export class ImageCache {
         this.context(item.scope).remember('image',digest,item.summary);
       }
     }
-    this.cleanup = setInterval(() => {
-      try { this.prune(); } catch { this.warning = '图片缓存清理失败。'; }
-    }, 3600000);
-    this.cleanup.unref();
+  }
+
+  private schedule(at: number) {
+    if (this.closed || this.cleanupAt <= at) return;
+    clearTimeout(this.cleanup);
+    this.cleanupAt = at;
+    this.cleanup = setTimeout(() => {
+      this.cleanupAt = Infinity;
+      try { this.prune(); }
+      catch {
+        this.warning = '图片缓存清理失败，请检查本机存储。';
+        this.schedule(Date.now()+60000);
+      }
+    }, Math.max(1, Math.ceil(at - Date.now()))).unref();
   }
 
   private context(scope: string) {
@@ -113,20 +138,35 @@ export class ImageCache {
     return this.revision;
   }
 
-  close() { clearInterval(this.cleanup); }
+  close() { this.closed = true; clearTimeout(this.cleanup); }
 
   snapshot() {
-    return { ...this.counters, files:this.items.size, bytes:this.bytes, warning:this.warning,
+    return { ...this.counters, files:this.items.size, bytes:this.bytes, hours:this.lifetime / 3600000, warning:this.warning,
       contexts:Array.from(this.contexts, ([label,context]) => ({ label,...context.stats() })) };
   }
 
   private prune(incoming = 0) {
-    const oldest = Date.now() - this.limits.hours * 3600000;
+    const oldest = Date.now() - this.lifetime;
     const max = this.limits.maxMiB * 1024 * 1024;
+    for (const [file,until] of this.leftovers) {
+      if (Date.now() < until) {
+        this.schedule(until);
+        continue;
+      }
+      const path = join(this.root,file);
+      if (!file.endsWith('.json') || !existsSync(join(this.root,file.slice(0,64)+'.bin'))) {
+        if (existsSync(path) && lstatSync(path).isFile()) rmSync(path,{force:true});
+      }
+      this.leftovers.delete(file);
+    }
     for (const [digest, item] of [...this.items].sort((a,b) => a[1].created - b[1].created)) {
-      if (this.pending.has(digest)) continue;
-      if (item.created >= oldest && item.size <= imageLimit && this.bytes + incoming <= max &&
-          this.items.size + Number(incoming > 0) <= this.limits.maxFiles) continue;
+      if (item.created > oldest && (this.pending.has(digest) ||
+          (item.size <= imageLimit && this.bytes + incoming <= max &&
+           this.items.size + Number(incoming > 0) <= this.limits.maxFiles))) {
+        this.schedule(item.created + this.lifetime);
+        continue;
+      }
+      this.pending.delete(digest);
       rmSync(join(this.root,digest+'.json'),{force:true});
       rmSync(join(this.root,digest+'.bin'),{force:true});
       this.items.delete(digest);
@@ -157,6 +197,7 @@ export class ImageCache {
   }
 
   private async storeOnce(bytes:Buffer,digest:string) {
+    if (this.cleanupAt <= Date.now()) this.prune();
     let item = this.items.get(digest);
     if (!item || !existsSync(join(this.root,digest+'.bin'))) {
       if (item) { this.items.delete(digest); this.bytes -= item.size; }
@@ -165,6 +206,7 @@ export class ImageCache {
       item = { size:bytes.length, created:Date.now() };
       this.items.set(digest,item);
       this.bytes += bytes.length;
+      this.schedule(item.created + this.lifetime);
     }
     return item;
   }
@@ -180,7 +222,7 @@ export class ImageCache {
   private cachedSummary(groupId: string, digest: string) {
     this.refreshVersion();
     const item = this.items.get(digest);
-    if (!item || item.created < Date.now() - this.limits.hours * 3600000) return;
+    if (!item || item.created <= Date.now() - this.lifetime) return;
     return this.contexts.get(recognitionScope(groupId))?.recall('image', digest) ?? item.summary;
   }
 
@@ -224,25 +266,29 @@ export class ImageCache {
 
   async original(message:Message,id:string,sources:QQImage[]|undefined,signal:AbortSignal) {
     signal.throwIfAborted();
+    mediaDeadline(message);
     if(!message.attachments.some(a=>a.id===id))return;
     const digest=this.bindings.get(message)?.get(id);
-    if(digest)return (await this.read(digest)).bytes;
-    let loading = this.originals.get(message);
-    const pending = loading?.get(id);
-    if (pending) return pending;
-    const source=sources?.find(s=>s.id===id);
-    if(!source)return;
-    if (!loading) this.originals.set(message, loading = new Map());
-    const task = this.download(source,signal).then(async bytes => {
+    if (digest) {
+      const {bytes} = await this.read(digest);
       signal.throwIfAborted();
-      const key=await this.rememberDrawing(bytes);
-      let files=this.bindings.get(message);
-      if(!files)this.bindings.set(message,files=new Map());
-      files.set(id,key);
+      return bytes;
+    }
+    let loading = this.originals.get(message);
+    if (loading?.has(id)) return loading.run(id, signal);
+    const source = sources?.find(s => s.id === id);
+    if (!source) return;
+    if (!loading) this.originals.set(message, loading = new SingleFlight());
+    return loading.run(id, signal, async shared => {
+      const bytes = await this.download(source, shared);
+      shared.throwIfAborted();
+      const key = await this.rememberDrawing(bytes);
+      shared.throwIfAborted();
+      let files = this.bindings.get(message);
+      if (!files) this.bindings.set(message, files = new Map());
+      files.set(id, key);
       return bytes;
     });
-    loading.set(id, task);
-    try { return await task; } finally { loading.delete(id); }
   }
 
   // Share in-flight work only inside a conversation, never its cancellation across rooms.
@@ -251,15 +297,11 @@ export class ImageCache {
   ) {
     this.refreshVersion();
     let pending = this.pending.get(digest);
-    if (!pending) this.pending.set(digest, pending = new Map());
-    const running = pending.get(groupId);
-    if (running) return running;
-    const task = this.recognize(bytes, digest, signal, recognitionScope(groupId), group);
-    pending.set(groupId, task);
+    if (!pending) this.pending.set(digest, pending = new SingleFlight());
     try {
-      return await task;
+      return await pending.run(groupId, signal, shared =>
+        this.recognize(bytes, digest, shared, recognitionScope(groupId), group));
     } finally {
-      pending.delete(groupId);
       if (!pending.size && this.pending.get(digest) === pending) this.pending.delete(digest);
     }
   }
@@ -278,7 +320,8 @@ export class ImageCache {
       const summary = (samples === 1 && (gifInfo(bytes)?.frames ?? 0) > 1
         ? '〔动图仅识别静态画面〕' + result.summary : result.summary).slice(0,480);
       signal.throwIfAborted();
-      if (revision !== this.refreshVersion()) throw new Error('Recognition model changed.');
+      if (revision !== this.refreshVersion() || item !== this.items.get(digest) ||
+          item.created <= Date.now() - this.lifetime) throw new Error('Recognition expired.');
       context.remember('image',digest,summary);
       item.samples = samples;
       item.scope = scope;
@@ -286,6 +329,9 @@ export class ImageCache {
       this.counters.recognized++;
       try { await atomic(join(this.root,digest+'.json'), JSON.stringify({version:this.version,digest,summary,scope,samples})); }
       catch { this.warning = '图片摘要无法写入，本次运行仍可复用。'; }
+      if (!this.items.has(digest)) await rm(join(this.root,digest+'.json'),{force:true});
+      if (this.items.get(digest) !== item || item.created <= Date.now() - this.lifetime)
+        throw new Error('Recognition expired.');
       return summary;
     } catch (err) {
       if (!signal.aborted && revision === this.refreshVersion()) item.retryAt = Date.now() + 300000;
@@ -298,6 +344,7 @@ export class ImageCache {
     const revision = this.refreshVersion();
     const missing:Finding={status:'missing',basis:'无法在当前会话定位原图，请重新引用或发送图片。'};
     const {message,query,selected}=plan;
+    mediaDeadline(message);
     if (message.groupId!==current.groupId || !selected.length ||
         selected.some(({asset})=>!message.attachments.includes(asset))) return missing;
     if (selected.length > maxImageBatch) return {status:'unavailable',basis:'请求图片过多。'};
@@ -329,7 +376,9 @@ export class ImageCache {
           ? [await this.models.inspectImage(digests[0]!,query,signal,scope)]
           : await this.models.inspectAlbum(digests,query,signal,scope);
         signal.throwIfAborted();
-        if (revision !== this.refreshVersion()) throw new Error('Recognition model changed.');
+        if (revision !== this.refreshVersion() ||
+            digests.some(d => (this.items.get(d)?.created ?? -Infinity) <= Date.now() - this.lifetime))
+          throw new Error('Recognition expired.');
         this.details.set(key,{digests,results});
         if(this.details.size>256)this.details.delete(this.details.keys().next().value!);
       }
@@ -349,6 +398,7 @@ export class ImageCache {
 
   async enrich(message: Message, sources: QQImage[], signal: AbortSignal, group: string | undefined,
       report: (view: ImageView) => void) {
+    mediaDeadline(message);
     // Different groups can run concurrently after permission checks and deduplication.
     for (const source of sources) {
       signal.throwIfAborted();

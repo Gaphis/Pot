@@ -49,6 +49,24 @@ function prefix(text: string, limit: number) {
   return /[\uD800-\uDBFF]$/.test(result) ? result.slice(0, -1) : result;
 }
 
+// Keep profile JSON valid under a small context budget. Give confirmed
+// preferences priority over inferred ones, recent topics and the biography.
+function profileExcerpt(raw: string | undefined, budget: number) {
+  if (!raw || raw.length <= budget) return raw;
+  let profile;
+  try { profile = JSON.parse(raw); } catch { return prefix(raw, budget); }
+  if (!profile?.replyPreferences) return prefix(raw, budget);
+  const { member, replyPreferences } = profile;
+  if (!Array.isArray(replyPreferences.explicit) || !Array.isArray(replyPreferences.inferred)) return undefined;
+  const explicit = [...replyPreferences.explicit], inferred = [...replyPreferences.inferred];
+  while (explicit.length || inferred.length) {
+    const reduced = JSON.stringify({ member, replyPreferences: { explicit, inferred } });
+    if (reduced.length <= budget) return reduced;
+    (inferred.length ? inferred : explicit).pop();
+  }
+  return undefined;
+}
+
 // Keep data in the user message. Never truncate a serialized JSON object mid-field.
 export function buildContext(config: Config, role: Role, input: ContextInput, output = 0) {
   const timeline = role === 'interest' ? input.gateHistory : role === 'main' ? input.mainHistory : undefined;
@@ -71,7 +89,7 @@ export function buildContext(config: Config, role: Role, input: ContextInput, ou
           pendingTasks: input.pendingTasks,
           mention: input.mention,
           imageDetail: input.detail,
-          profile: input.profile?.slice(0, Math.floor(config.maxContextChars / 8)),
+          profile: profileExcerpt(input.profile, Math.floor(config.maxContextChars / 8)),
           evidence: input.evidence
             ?.slice(0, 3)
             .map((e) => ({
@@ -122,7 +140,7 @@ export function buildContext(config: Config, role: Role, input: ContextInput, ou
     triggers: [] as ContextMessage[],
     evidence: [] as Evidence[],
     imageDetail: main ? input.detail : undefined,
-    profile: main ? input.profile?.slice(0, Math.floor(budget / 8)) : undefined,
+    profile: main ? profileExcerpt(input.profile, Math.floor(budget / 8)) : undefined,
   };
   const limit = Math.floor(budget / Math.max(2, input.triggers.length));
   function project(message: Message, limit: number): ContextMessage {

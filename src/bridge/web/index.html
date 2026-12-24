@@ -39,7 +39,7 @@
       <section id="choose">
         <div class="title"><label for="model">Pi 默认模型</label><button id="refresh">刷新目录</button></div>
         <select id="model"></select>
-        <label class="levelLabel" for="modelLevel">推理级别 · Thinking level</label>
+        <label class="levelLabel" for="modelLevel">推理级别</label>
         <select id="modelLevel" disabled></select>
         <p id="ability"></p>
         <div class="buttons">
@@ -52,9 +52,13 @@
     <footer>登录和模型选择由本机 Pi 管理，与此配置目录中的其他 Pi 会话共享。授权后请核对模型，应用配置将重启 Pot。</footer>
   </main>
   <section id="agents" hidden>
-    <div class="agentIntro"><b id="defaultLabel"></b><p>可单独调整推理级别，同时跟随模型。只列出模型支持的档位，off 表示关闭推理。</p></div>
-    <div class="agentColumns"><span>Agent</span><span>提供商</span><span>模型</span><span>Thinking level</span></div>
+    <div class="agentIntro">
+      <div><b id="defaultLabel"></b><p>各角色可独立指定模型和推理级别。选择「跟随」可继承默认配置。</p></div>
+      <input type="search" id="agentFilter" aria-label="搜索角色" placeholder="搜索角色或模型" autocomplete="off">
+    </div>
+    <div class="agentColumns"><span>Agent</span><span>提供商</span><span>模型</span><span>推理级别</span></div>
     <div id="agentRows"></div>
+    <p id="noAgent" hidden>没有匹配的角色。请尝试其他关键词。</p>
     <div class="agentActions">
       <span id="agentNote" role="status"></span>
       <button id="agentReset">恢复全部跟随</button>

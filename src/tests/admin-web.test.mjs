@@ -8,12 +8,15 @@ import {Controller} from '../../bin/admin/controller.js';
 import {loadConfig} from '../../bin/harness/config.js';
 import {directRouter} from './role-fixtures.mjs';
 import {createRequire} from 'node:module';
+import {interestPanel} from '../../bin/admin/web/interest.js';
+import {memberPanel} from '../../bin/admin/web/members.js';
 import {connectionPanel} from '../../bin/admin/web/connection.js';
 import {drawingPanel} from '../../bin/admin/web/drawings.js';
 import {createLabels, $} from '../../bin/admin/web/dom.js';
 import {createClient} from '../../bin/admin/web/client.js';
 import {messagePanel} from '../../bin/admin/web/messages.js';
 import {piLogin} from '../../bin/admin/web/pi-login.js';
+import {restartPanel} from '../../bin/admin/web/reboot.js';
 import {showScheduledTasks} from '../../bin/admin/web/schedules.js';
 
 const {createWindow}=createRequire(new URL('../../bin/package.json',import.meta.url))('@mixmark-io/domino');
@@ -76,6 +79,47 @@ test('the connection panel shows suspended permissions, permits revocation only 
   render({...data,phase:'online',revocationOnly:false},false);
   assert.equal(buttons()[0].disabled,false);
   assert.doesNotMatch($('dialogues').textContent,/仅可撤销/);
+});
+
+test('legacy QQ and OneBot can revoke auto-reply even without an identity during recovery',t=>{
+  page(t);
+  const calls=[];
+  const render=connectionPanel({act:(...args)=>calls.push(args)},createLabels());
+  const data={managed:false,phase:'waiting',suspendedSending:true,allowSend:false,sending:false,
+    config:{mode:'reverse',url:'ws://127.0.0.1:6700/',groups:[],friends:[]},qq:{appId:'123'},
+    counts:{received:0,sent:0,replies:0},peers:[],observations:[],saved:{},dialogues:[]};
+  for(const official of [false,true]){
+    render({...data,official,phase:official?'retrying':'waiting'},true);
+    assert.equal($('auto').hidden,false);
+    assert.match($('auto').textContent,/取消恢复/);
+    $('auto').onclick();
+    assert.deepEqual(calls.at(-1),['send-mode',{enabled:false}]);
+  }
+  render({...data,suspendedSending:false},false);
+  assert.equal($('auto').hidden,true);
+});
+
+test('member panel explains shared profile quota and preserves an unsaved limit across polls',async t=>{
+  page(t);
+  const calls=[];
+  const render=memberPanel({act:async(...args)=>{calls.push(args);return true;}},createLabels());
+  const data={dialogues:[{profiles:[{pending:0},{pending:3}]}],
+    profileRefresh:{hours:6,calls:8,limit:8,warning:'北京时间零点恢复',editable:true}};
+  render(data);
+  assert.match($('profileQueue').textContent,/8 \/ 8.*1 人待处理.*零点恢复/);
+  assert.equal($('profileLimit').value,'8');
+  assert.equal($('profileLimitSave').disabled,true);
+  $('profileLimit').value='64';
+  $('profileLimit').oninput();
+  render(data);
+  assert.equal($('profileLimit').value,'64');
+  await $('profileLimitForm').onsubmit({preventDefault(){}});
+  assert.deepEqual(calls[0].slice(0,2),['profile-limit',{previous:8,next:64}]);
+  render({...data,profileRefresh:{...data.profileRefresh,limit:64,warning:''}});
+  assert.equal($('profileLimitSave').disabled,true);
+  assert.doesNotMatch($('profileQueue').textContent,/零点恢复/);
+  render({dialogues:[]});
+  assert.equal($('profileLimitForm').hidden,true);
 });
 
 test('a stale admin poll cannot restore a revoked permission after POST',async t=>{
@@ -207,4 +251,129 @@ test('Pi login sends its ticket only to its own local frame and ignores unrelate
   assert.equal($('piFrame').hasAttribute('src'),false);
   assert.deepEqual(calls.map(c=>c[0]),['/api/pi-session','/api/pi-session-close']);
   assert.ok(!document.body.textContent.includes('fixture-ticket'));
+});
+
+test('gate sliders keep unsaved changes across polls, preview locally and resolve conflicts before saving',async t=>{
+  page(t);
+  const defaults={proactiveInterestThreshold:8,continuationInterestThreshold:5,directInterestThreshold:5};
+  let saved={...defaults};
+  const calls=[];
+  const snapshot=()=>({interest:{values:saved,defaults,editable:true}});
+  const render=interestPanel({async act(action,body){
+    calls.push({action,body});
+    saved=body.next;
+    render(snapshot());
+    return true;
+  }});
+  render(snapshot());
+  const slider=$('proactiveInterestThreshold');
+  assert.equal($('gateSave').disabled,true);
+  assert.equal(slider.value,'8');
+  slider.value='4';
+  slider.oninput();
+  assert.match($('sampleResults').textContent,/可以参与/);
+  render(snapshot());
+  assert.equal(slider.value,'4');
+  assert.equal($('gateSave').disabled,false);
+  saved={...saved,continuationInterestThreshold:7};
+  render(snapshot());
+  assert.equal(slider.value,'4');
+  assert.equal($('gateSave').disabled,true);
+  assert.equal($('gateNotice').hidden,false);
+  $('gateUndo').onclick();
+  assert.equal($('continuationInterestThreshold').value,'7');
+  $('gateDefault').onclick();
+  assert.equal(calls.length,0);
+  await $('gateForm').onsubmit({preventDefault(){}});
+  assert.deepEqual(calls,[{action:'interest-settings',body:{previous:{...defaults,continuationInterestThreshold:7},next:defaults}}]);
+  assert.equal($('gateSave').disabled,true);
+  assert.equal($('gateNotice').hidden,true);
+});
+
+function rebootPage(t, reload) {
+  page(t);
+  const dialog = $('restartPanel');
+  Object.defineProperties(dialog, {
+    showModal: {value: () => { dialog.open = true; }},
+    close: {value: () => { dialog.open = false; }},
+  });
+  return restartPanel({exclusive: async fn => fn()}, reload);
+}
+
+test('manual restart confirms active work, submits once and waits for a different healthy instance', async t => {
+  let reloads = 0;
+  const render = rebootPage(t, () => ++reloads);
+  const calls = [];
+  const states = [null, 'old', 'new'];
+  t.mock.method(globalThis, 'fetch', async (path,opts) => {
+    calls.push(path);
+    assert.equal(opts.headers['X-Pot'],'admin');
+    if (path === '/api/restart') {
+      assert.equal(opts.method,'POST');
+      assert.equal(opts.body,'{}');
+      assert.equal(opts.headers['Content-Type'],'application/json');
+      return Response.json({restarting:true,instanceId:'old'},{status:202});
+    }
+    assert.equal(path,'/api/health');
+    const instanceId=states.shift();
+    if (!instanceId) throw new TypeError('offline');
+    return Response.json({instanceId});
+  });
+  render({canRestart:true,drawings:{regular:{running:true,waiting:1}},background:[{}]});
+  $('restart').onclick();
+  assert.match($('restartWork').textContent,/绘图 2 项、后台任务 1 项/);
+  $('restartCancel').onclick();
+  assert.equal($('restartPanel').open,false);
+  assert.equal(calls.length,0);
+  $('restart').onclick();
+  const work = $('restartConfirm').onclick();
+  await $('restartConfirm').onclick();
+  await tick();
+  assert.deepEqual(calls,['/api/restart']);
+  assert.ok($('restartConfirm').disabled);
+  assert.ok($('restartCancel').disabled);
+  for (let n=0;n<3;n++) {
+    assert.equal(reloads,0);
+    t.mock.timers.tick(400);
+    await tick();
+  }
+  await work;
+  assert.equal(reloads,1);
+  assert.equal(calls.length,4);
+});
+
+test('unavailable restart and rejected requests keep the console usable',async t=>{
+  const render=rebootPage(t,()=>assert.fail('no reload'));
+  const request=t.mock.method(globalThis,'fetch',async()=>Response.json({error:'服务繁忙'},{status:503}));
+  render({canRestart:false});
+  $('restart').onclick();
+  assert.ok($('restartConfirm').hidden);
+  assert.match($('restartStatus').textContent,/不支持/);
+  await $('restartConfirm').onclick();
+  assert.equal(request.mock.callCount(),0);
+  $('restartCancel').onclick();
+  render({canRestart:true});
+  $('restart').onclick();
+  await $('restartConfirm').onclick();
+  assert.equal($('restartStatus').textContent,'服务繁忙');
+  assert.equal($('restartCancel').disabled,false);
+  assert.equal(request.mock.callCount(),1);
+});
+
+test('opening sessions requests member rows even if the compact poll already saw the current version',async t=>{
+  page(t);
+  const calls=[];
+  t.mock.method(globalThis,'fetch',async(_,options)=>{
+    calls.push(options.headers);
+    return Response.json({version:12});
+  });
+  const client=createClient(()=>{});
+  await client.poll();
+  assert.equal(calls[0]['X-Pot-View'],'compact');
+  document.body.dataset.page='sessions';
+  await client.poll();
+  assert.equal(calls[1]['X-Pot-View'],undefined);
+  assert.equal(calls[1]['X-Pot-Version'],undefined);
+  await client.poll();
+  assert.equal(calls[2]['X-Pot-Version'],'12');
 });

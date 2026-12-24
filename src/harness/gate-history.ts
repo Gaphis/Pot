@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { BridgeError, maxFrameBytes, type TokenUsage } from '../bridge/protocol.js';
+import { BridgeError, maxFrameBytes, mediaMaxAge, type TokenUsage } from '../bridge/protocol.js';
+import { mediaDeadline } from './media-retention.js';
 import type { Message, Trigger } from './contracts.js';
 import { savedTopics, TopicInterest } from './chat/topic-interest.js';
 
@@ -11,7 +12,7 @@ const frameBytes = maxFrameBytes - 4096;
 const threshold = 0.9;
 const overhead = 128;
 function prefix(summary?: GateSummary) {
-  return summary ? '{"historySummary":' + JSON.stringify(summary) + ',"messages":[' : '{"messages":[';
+  return summary ? '{"historySummary":' + JSON.stringify({covered:summary.covered,text:summary.text}) + ',"messages":[' : '{"messages":[';
 }
 
 function escapedBytes(value: string) {
@@ -24,6 +25,7 @@ export function shortId(value: string, group: string) {
 }
 
 function encode(message: Message, seq: number, text = message.text, minimal = false) {
+  const expires = mediaDeadline(message);
   const ref = (id: string) => shortId(id, message.groupId);
   const id = ref(message.id);
   const timestamp = Math.floor(message.timestamp / 1000);
@@ -43,7 +45,7 @@ function encode(message: Message, seq: number, text = message.text, minimal = fa
     text,
   });
   const self = message.isSelf ? {id, timestamp} : undefined;
-  return { seq, json, self, bytes: Buffer.byteLength(json) + 1, wire: escapedBytes(json) + 1 };
+  return { seq, json, self, expires, bytes: Buffer.byteLength(json) + 1, wire: escapedBytes(json) + 1 };
 }
 
 type Row = ReturnType<typeof encode>;
@@ -52,8 +54,12 @@ export type Timeline = 'interest' | 'main' | 'mention';
 const savedTimeline = z.strictObject({
   version: z.literal(1), mode: z.enum(['interest','main','mention']),
   session: z.uuidv4(), compact: z.uuidv4(),
-  summary: z.object({ covered: z.int().nonnegative(), text: z.string().max(4096) }).optional(),
+  summary: z.object({
+    covered: z.int().nonnegative(), text: z.string().max(4096),
+    media: z.strictObject({until:z.int().nonnegative(),fallback:z.string().max(4096)}).optional(),
+  }).optional(),
   rows: z.array(z.string()),
+  media: z.array(z.tuple([z.int().nonnegative(), z.int().nonnegative()])).optional(),
   topics: savedTopics.optional(),
 });
 
@@ -90,6 +96,7 @@ function fit(message: Message, seq: number, budget: number): Row {
 
 /** One ordered timeline per conversation. Only the final selector changes between batches. */
 export class GateHistory {
+  private nextExpiry = Infinity;
   readonly topics?: TopicInterest;
   readonly cacheSessionId: string;
   readonly compactSessionId: string;
@@ -106,8 +113,10 @@ export class GateHistory {
     if (!state) return;
     if (state.mode !== mode) throw new Error('Unexpected timeline role');
     this.summary = state.summary;
+    this.nextExpiry = this.summary?.media?.until ?? Infinity;
     // Restore only the already serialized model prefix. No triggers, pending
     // tasks, attachments with download URLs, or per-request evidence are replayed.
+    const deadlines = new Map(state.media);
     for (const json of state.rows) {
       const bytes = Buffer.byteLength(json) + 1;
       const wire = escapedBytes(json) + 1;
@@ -115,28 +124,64 @@ export class GateHistory {
       const data = JSON.parse(json);
       if (typeof data?.text !== 'string') throw new Error('Invalid timeline');
       const self = data.isSelf ? { id: data.id as string, timestamp: data.timestamp as number } : undefined;
-      const row = { seq: ++this.seq, json, self, bytes, wire };
+      const expires = !self && data.attachments?.length
+        ? Math.min(Date.now() + mediaMaxAge, deadlines.get(this.seq) ?? (data.timestamp ?? 0) * 1000 + mediaMaxAge)
+        : undefined;
+      if (expires !== undefined) this.nextExpiry = Math.min(this.nextExpiry, expires);
+      const row = { seq: ++this.seq, json, self, expires, bytes, wire };
       this.wire += row.wire;
       this.rows.push(row);
     }
   }
 
   snapshot() {
+    this.expireMedia();
+    const media = this.rows.flatMap((r, i) => r.expires === undefined ? [] : [[i,r.expires]]);
     return { version: 1, mode: this.mode, session: this.cacheSessionId, compact: this.compactSessionId,
+      media: media.length ? media : undefined,
       summary: this.summary, topics: this.topics?.snapshot(), rows: this.rows.map(row => row.json) };
   }
 
+  get nextMediaExpiry() { return this.nextExpiry; }
+
+  expireMedia(now = Date.now()) {
+    if (now < this.nextExpiry) return;
+    if (this.summary?.media && this.summary.media.until <= now) {
+      this.summary = { covered:this.summary.covered, text:this.summary.media.fallback };
+    }
+    this.nextExpiry = this.summary?.media?.until ?? Infinity;
+    for (const row of this.rows) {
+      if (row.expires === undefined) continue;
+      if (row.expires > now) {
+        this.nextExpiry = Math.min(this.nextExpiry, row.expires);
+        continue;
+      }
+      // Expiry also applies to outstanding read views sharing this row.
+      const data = JSON.parse(row.json);
+      delete data.attachments;
+      row.json = JSON.stringify(data);
+      row.expires = undefined;
+      row.bytes = Buffer.byteLength(row.json) + 1;
+      row.wire = escapedBytes(row.json) + 1;
+    }
+    this.wire = this.rows.reduce((sum,r) => sum + r.wire,0);
+    this.checkpoint = undefined;
+    this.changed?.(this);
+  }
+
   // Bootstrap a new analysis session from the already permitted group prefix.
-  // The sessions share immutable rows only, never IDs or future mutations.
+  // The sessions share a read prefix and its media deadlines, never session IDs.
   seed(prefix:GateHistory) {
     if (this.mode!=='mention' || this.seq || prefix.mode!=='interest')return;
     this.rows=prefix.rows.slice();
+    this.nextExpiry=prefix.nextExpiry;
     this.summary=prefix.summary && {...prefix.summary};
     this.seq=prefix.seq;
     this.wire=prefix.wire;
   }
 
   preceding(message:Message,limit:number) {
+    this.expireMedia();
     const row=this.records.get(message);
     if(!row || !limit)return [];
     const end=row.seq-(this.rows[0]?.seq??Infinity);
@@ -162,7 +207,7 @@ export class GateHistory {
   }
 
   // A delayed reply must see the original turn, even after a newer request
-  // has compacted the live history. Encoded rows are immutable.
+  // has compacted the live history. Media expiry still applies to both.
   private followUpSession?: string;
   fork(triggers: Message[]) {
     const view = new GateHistory(this.mode, {
@@ -170,6 +215,7 @@ export class GateHistory {
       compact:randomUUID(),summary:this.summary,rows:[],
     });
     view.rows = this.rows.slice();
+    view.nextExpiry = this.nextExpiry;
     view.wire = this.wire;
     view.seq = this.seq;
     for (const trigger of triggers) {
@@ -200,7 +246,9 @@ export class GateHistory {
   private lastMessages = 0;
 
   append(message: Message) {
+    this.expireMedia();
     const row = encode(message, ++this.seq);
+    if (row.expires !== undefined) this.nextExpiry = Math.min(this.nextExpiry,row.expires);
     this.records.set(message, row);
     this.rows.push(row);
     this.wire += row.wire;
@@ -231,9 +279,11 @@ export class GateHistory {
   // Resolve an attachment at its original arrival position. A priority @ may have
   // already seen the placeholder, so its measured prefix cannot be reused unchanged.
   refresh(message: Message) {
+    this.expireMedia();
     const previous = this.records.get(message);
     if (!previous) return;
     const row = encode(message, previous.seq);
+    if (row.expires !== undefined) this.nextExpiry = Math.min(this.nextExpiry,row.expires);
     if(row.json===previous.json)return;
     this.records.set(message, row);
     const index = previous.seq - (this.rows[0]?.seq ?? Infinity);
@@ -254,6 +304,7 @@ export class GateHistory {
   }
 
   prepare(system: string, kind: Trigger, triggers: Message[], limit: number, output: number, supplemental?:object) {
+    this.expireMedia();
     const selected = triggers.map(m => this.records.get(m)!);
     const start = selected[0]!.seq;
     const end = selected.at(-1)!.seq;

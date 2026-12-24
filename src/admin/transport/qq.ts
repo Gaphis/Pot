@@ -142,6 +142,7 @@ export class QQConnection {
       history,
     } = resume;
     const { access, chat, state, events } = this.link;
+    if (fromStore) access.restoring(login.appId);
     state.phase = 'checking';
     state.detail = '';
     events.record('log', 'system', '正在验证 QQ 机器人并连接腾讯网关。');

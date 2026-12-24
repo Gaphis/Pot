@@ -94,6 +94,7 @@ export async function drawImage(pi:Awaited<ReturnType<typeof loadPiSettings>>,di
     }),
     onResponse(response) {
       if (response.status===401) missing='AUTH_FAILED';
+      if (response.status===402) missing='INSUFFICIENT_BALANCE';
       if (response.status===429) missing='RATE_LIMITED';
     },
     onProviderStreamEvent(raw){

@@ -5,7 +5,7 @@ import { pipeline } from 'node:stream/promises';
 import { createGunzip, createInflate, createBrotliDecompress } from 'node:zlib';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 import { Socks5ProxyAgent, request } from 'undici';
-import http, { type IncomingHttpHeaders } from 'node:http';
+import http from 'node:http';
 import https from 'node:https';
 import { createRequire } from 'node:module';
 import ipaddr from 'ipaddr.js';
@@ -42,13 +42,25 @@ function proxyFor(url: URL) {
   return url.protocol === 'https:' ? env.https_proxy ?? env.HTTPS_PROXY ?? fallback ?? plain : plain;
 }
 
-type Page = Readable & { headers: IncomingHttpHeaders; statusCode?: number };
+const maxHeaderSize = 32768;
+type Page = Readable & { headers: Record<string, string | string[] | undefined>; statusCode?: number };
+
+function headerValue(res: Page, key: string) {
+  const value = res.headers[key];
+  if (!Array.isArray(value)) return value;
+  // Undici exposes duplicates as arrays. Never guess the redirect target
+  // or body framing, even when the duplicated values appear identical.
+  if (key === 'location') throw blocked();
+  if (key === 'content-length' || key === 'content-encoding' || value.some(v => v !== value[0]))
+    throw new BridgeError('WEBFETCH_TYPE', 'Ambiguous page headers.');
+  return value[0];
+}
 
 async function socksPage(
   proxy: URL, url: URL, address: string, headers: Record<string,string>, signal: AbortSignal,
 ): Promise<Page> {
   if (proxy.protocol === 'socks5h:') proxy.protocol = 'socks5:';
-  const agent = new Socks5ProxyAgent(proxy, { requestTls: { servername: url.hostname } });
+  const agent = new Socks5ProxyAgent(proxy, { maxHeaderSize, requestTls: { servername: url.hostname } });
   const pinned = new URL(url);
   pinned.hostname = address.includes(':') ? '[' + address + ']' : address;
   try {
@@ -58,6 +70,16 @@ async function socksPage(
     // undici. During normal reads pipeline also observes and propagates it.
     body.once('error', () => { void agent.destroy(); });
     body.once('close', () => { void agent.destroy(); });
+    // Some versions of the SOCKS dispatcher don't forward pool options.
+    let size = 0;
+    for (const [key, values] of Object.entries(response.headers)) {
+      for (const value of Array.isArray(values) ? values : [values ?? ''])
+        size += Buffer.byteLength(key) + Buffer.byteLength(value) + 4;
+    }
+    if (size > maxHeaderSize) {
+      body.destroy();
+      throw new BridgeError('WEBFETCH_SIZE', 'Page headers too large.');
+    }
     return Object.assign(body, { statusCode, headers: response.headers });
   } catch (error) {
     void agent.destroy();
@@ -93,7 +115,7 @@ async function getPage(url: URL, signal: AbortSignal): Promise<Page> {
   return new Promise<Page>((resolve, reject) => {
     const req = client.get({
       hostname: address, servername: url.hostname, port: url.protocol === 'https:' ? 443 : 80,
-      path: url.pathname + url.search, agent, signal, maxHeaderSize: 32768,
+      path: url.pathname + url.search, agent, signal, maxHeaderSize,
       headers,
     }, resolve);
     req.on('error', reject);
@@ -102,8 +124,8 @@ async function getPage(url: URL, signal: AbortSignal): Promise<Page> {
 
 async function readBody(res: Page, signal: AbortSignal) {
   const tooLarge = () => new BridgeError('WEBFETCH_SIZE', 'Page too large.');
-  if (Number(res.headers['content-length']) > maxBytes) throw tooLarge();
-  const encoding = (res.headers['content-encoding'] ?? 'identity').trim().toLowerCase();
+  if (Number(headerValue(res,'content-length')) > maxBytes) throw tooLarge();
+  const encoding = (headerValue(res,'content-encoding') ?? 'identity').trim().toLowerCase();
   const decoder = encoding === 'gzip' ? createGunzip() : encoding === 'br' ? createBrotliDecompress()
     : encoding === 'deflate' ? createInflate() : undefined;
   if (!decoder && encoding !== 'identity') throw new BridgeError('WEBFETCH_TYPE','Unsupported encoding.');
@@ -179,14 +201,15 @@ export async function webFetch(input: WebFetchTask, signal: AbortSignal, get = g
       const res = await get(url,deadline);
       try {
         const status = res.statusCode ?? 0;
-        if ([301,302,303,307,308].includes(status) && res.headers.location) {
-          const next = publicPage.safeParse(new URL(res.headers.location,url).href);
+        const location = [301,302,303,307,308].includes(status) ? headerValue(res,'location') : undefined;
+        if (location) {
+          const next = publicPage.safeParse(new URL(location,url).href);
           if (!next.success || (url.protocol==='https:' && !next.data.startsWith('https:'))) throw blocked();
           url=new URL(next.data);
           continue;
         }
         if (status<200 || status>=300) throw new BridgeError('WEBFETCH_HTTP_'+status,'Page request failed.');
-        const header = res.headers['content-type'] ?? '';
+        const header = headerValue(res,'content-type') ?? '';
         const type = header.split(';')[0]!.trim().toLowerCase();
         if (!/^(?:text\/(?:html|plain|markdown|xml|csv)|application\/(?:json|xml|xhtml\+xml|rss\+xml|atom\+xml))$/.test(type)) {
           throw new BridgeError('WEBFETCH_TYPE','Unsupported document type or encoding.');

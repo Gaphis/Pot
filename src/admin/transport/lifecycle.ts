@@ -14,6 +14,7 @@ export type Phase =
   | 'checking'
   | 'online'
   | 'retrying'
+  | 'disconnecting'
   | 'error';
 export type Identity = { id: string; name: string };
 
@@ -39,10 +40,10 @@ export class Connection {
     this.onlineSince = Date.now();
   }
 
-  stop(reason: string) {
+  stop(reason: string, phase: Phase = reason ? 'error' : 'idle') {
     clearTimeout(this.retry);
     this.retry = undefined;
-    this.phase = reason ? 'error' : 'idle';
+    this.phase = phase;
     this.identity = undefined;
     this.detail = reason;
     this.onlineSince = 0;

@@ -1,3 +1,4 @@
+import { configureDatabase } from './sqlite.js';
 import {createHash,randomBytes} from 'node:crypto';
 import {chmodSync,existsSync,mkdirSync} from 'node:fs';
 import {createRequire} from 'node:module';
@@ -49,8 +50,8 @@ export class ScheduledTasks {
     const db=new sqlite.DatabaseSync(this.file);
     try{
       chmodSync(this.file,0o600);
-      db.exec(`PRAGMA busy_timeout=2000;
-        CREATE TABLE IF NOT EXISTS jobs(
+      configureDatabase(db);
+      db.exec(`CREATE TABLE IF NOT EXISTS jobs(
           id TEXT PRIMARY KEY, scope TEXT NOT NULL, owner TEXT NOT NULL, kind TEXT NOT NULL,
           body TEXT NOT NULL, rule TEXT NOT NULL, due INTEGER, reply TEXT, expires INTEGER,
           last INTEGER, status TEXT NOT NULL, result TEXT

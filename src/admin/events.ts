@@ -7,6 +7,7 @@ import type { Task } from '../harness/scheduler.js';
 import type { UsageEvent } from '../harness/models.js';
 import type { ImageView } from './images.js';
 import { recognitionScope } from '../harness/recognition.js';
+import { mediaMaxAge } from '../bridge/protocol.js';
 
 export const gateLabel = recognitionScope;
 
@@ -16,6 +17,7 @@ type Nested = {
   attachments: { path: string; kind: string }[];
 };
 type Entry = {
+  decision?: { reply: boolean; reason?: string; score?: number; threshold?: number; mode?: string };
   search?: SearchLog;
   check?: Detail;
   nested?: Nested;
@@ -40,6 +42,18 @@ export class AdminEvents {
     this.changed();
   }
 
+  expireMedia(now = Date.now()) {
+    for (const event of this.entries.live) {
+      if (now - event.time < mediaMaxAge) continue;
+      if (event.images || event.check || event.nested?.attachments.length) {
+        delete event.images;
+        delete event.check;
+        if (event.nested) event.nested.attachments = [];
+        this.changed();
+      }
+    }
+  }
+
   record(
     channel: keyof AdminEvents['entries'],
     type: string,
@@ -47,7 +61,7 @@ export class AdminEvents {
     label = '',
     images?: ImageView[],
     nested?: Nested,
-    extra?: Pick<Entry, 'check' | 'search'>,
+    extra?: Pick<Entry, 'check' | 'search' | 'decision'>,
   ) {
     const list = this.entries[channel];
     list.push({ time: Date.now(), type, text: text.slice(0, 1600), label, images, nested, ...extra });
@@ -66,6 +80,8 @@ export class AdminEvents {
   usage(event: UsageEvent) {
     if (event.role === 'draw') {
       const label: Record<string, string> = {
+        AUTH_FAILED: '绘图凭据失效',
+        INSUFFICIENT_BALANCE: '绘图账户余额不足',
         DRAW_NO_IMAGE: '未返回成图',
         DRAW_TOOL_FAILED: '绘图工具未完成',
         DRAW_REFUSED: '模型拒绝绘图',
@@ -125,6 +141,7 @@ export class AdminEvents {
   readonly onDecision: NonNullable<HarnessPorts['onDecision']> = ({
     reply, reason, count, gateGroup, interestScore, threshold, interest,
   }) => {
+    const decision = {reply, reason, score: interestScore, threshold, mode: interest?.mode};
     const score = threshold === undefined ? undefined
       : interestScore === undefined ? '未评分'
       : `兴趣 ${interestScore}/10（${interest?.mode === 'direct' ? '提示线' : '门槛'} ${threshold}）`;
@@ -140,12 +157,12 @@ export class AdminEvents {
         'note',
         ['仅门控 ' + gateGroup, count + ' 条', reply ? '通过，未回复' : '跳过', reason, score, hint]
           .filter(Boolean)
-          .join(' · '),
+          .join(' · '), '', undefined, undefined, {decision},
       );
       return;
     }
     const action = reply ? '兴趣门控通过' : '兴趣门控跳过了这批消息';
-    this.record('live', 'note', [action, count + ' 条', reason, score, hint].filter(Boolean).join(' · '));
+    this.record('live', 'note', [action, count + ' 条', reason, score, hint].filter(Boolean).join(' · '), '', undefined, undefined, {decision});
   };
 
   readonly onSkip: NonNullable<HarnessPorts['onSkip']> = (group, reason, count) => {

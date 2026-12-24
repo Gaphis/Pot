@@ -34,6 +34,32 @@ test('official group and private events keep distinct OpenID scopes and remove r
   assert.equal(pm.message.explicit, true);
 });
 
+test('concurrent QQ token renewal shares one request, retries after failure and bounds invalid TTL',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:1000});
+  let attempts=0;
+  const gateway=new QQGateway(login,{},{
+    async api(path){
+      if(path==='/app/getAppAccessToken'){
+        attempts++;
+        if(attempts===1)throw Error('offline');
+        return {access_token:'test-'+attempts,expires_in:attempts===2?'bad':undefined};
+      }
+      if(path.endsWith('/info'))return {group_openid:'G1',group_name:'group'};
+      return {recv_msg_setting:'only_mention'};
+    },
+  });
+  t.after(()=>gateway.close());
+  await assert.rejects(gateway.accessToken(),/offline/);
+  assert.deepEqual(await Promise.all([gateway.accessToken(),gateway.accessToken()]),['test-2','test-2']);
+  assert.equal(await gateway.groupName('G1'),'group');
+  assert.equal(attempts,2);
+  t.mock.timers.setTime(310000);
+  assert.deepEqual(await Promise.all([gateway.groupScope('G1'),gateway.groupName('G1')]),['only_mention','group']);
+  assert.equal(attempts,3);
+  await gateway.groupName('G1');
+  assert.equal(attempts,3);
+});
+
 test('official handshake waits for READY, checks heartbeat and sends only a passive text reply', async t => {
   const frames = [], requests = [], events = [], failures = [];
   const socket = Object.assign(new EventEmitter(), { readyState: 1, terminate() { this.readyState = 3; },

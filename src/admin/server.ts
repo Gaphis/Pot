@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -41,7 +41,8 @@ const limits = config.profiles[values.profile];
 if (!limits || !Object.hasOwn(config.profiles,values.profile)) throw new Error('Unknown model profile.');
 const enabled = { deepseek: values['enable-deepseek'], openai: values['enable-openai'] };
 if (values['qq-private-send'] && values['onebot-send']) throw new Error('Choose a single send mode.');
-const imageRoot = values['qq-images'] ? resolve(root, '../tmp/qq-images') : undefined;
+const cacheFolder = resolve(root, '../tmp/qq-images');
+const imageRoot = values['qq-images'] ? cacheFolder : undefined;
 let selection:PiSelection|undefined;
 let pi:PiProvider|undefined;
 if(values.pi){
@@ -93,11 +94,14 @@ const contexts = new ModelContexts(resolve(memoryRoot, 'model-context'), config.
 const router = new ModelRouter(config,profile,providers,undefined,selection,key=>contexts.session(key));
 const webAgent = values['qq-search'] && pi ? new WebAgent(scope=>router.researchTools(scope)) : undefined;
 // Static repeats compare originals even when the selected Pi models are text-only.
-const cache = imageRoot && pi
-  ? new ImageCache(imageRoot, config.imageCache, router) : undefined;
+// Previously downloaded originals still expire while vision or Pi is offline.
+const managedCache = (imageRoot && pi) || existsSync(cacheFolder)
+  ? new ImageCache(cacheFolder, config.imageCache, router) : undefined;
+const cache = imageRoot && pi ? managedCache : undefined;
 const drawings = {...comfyProviders(root+'comfyui.json'),codex:router.drawingProvider()};
 const manager = new Controller({
   config,
+  configFile: root + 'harness.json',
   file: settingsFile,
   models: router,
   allowSend: values['onebot-send'],
@@ -132,8 +136,10 @@ if (pi) pi.onHealth = (connected, next) => {
 
 const assets = new Map<string, { mime: string; content: Buffer }>();
 for (const [filename, mime] of [
-  ['index.html', 'text/html'], ['app.css', 'text/css'], ['pot.svg', 'image/svg+xml'],
-  ...['app', 'dom', 'client', 'connection', 'drawings', 'members', 'messages', 'panels', 'pi-login', 'schedules', 'usage']
+  ['index.html', 'text/html'], ['pot.svg', 'image/svg+xml'], ['landscape.svg','image/svg+xml'],
+  ...['app','workspace','components'].map(name => [name + '.css', 'text/css'] as const),
+  ...['app', 'dom', 'client', 'connection', 'drawings', 'members', 'messages', 'panels', 'pi-login', 'schedules', 'usage',
+    'navigation', 'dashboard', 'interest', 'reboot']
     .map(name => [name + '.js', 'text/javascript'] as const),
 ] as const) {
   assets.set(filename === 'index.html' ? '/' : '/' + filename, {
@@ -190,7 +196,10 @@ const server = createServer({ requestTimeout: 10000, headersTimeout: 8000 }, asy
     res.writeHead(200, { 'Content-Type': data.mimeType, 'Content-Length': data.bytes.length });
     return res.end(data.bytes);
   }
-  const state = () => json(200, { ...manager.snapshot(), profile,piWeb:!!piSession?.available,provider:routes.main.provider,
+  // Keep the full response for existing API clients. The console only needs
+  // per-member data while the sessions page is visible.
+  const includeMembers = req.headers['x-pot-view'] !== 'compact';
+  const state = () => json(200, { ...manager.snapshot(includeMembers), canRestart: canRestart(), profile,piWeb:!!piSession?.available,provider:routes.main.provider,
     model:routes.main.model,agentModels:activeModels,reverse:'ws://'+authority+'/onebot' });
   if (req.method === 'GET' && path === '/api/state') {
     if (manager.meter.rollDay()) manager.version++;
@@ -259,7 +268,7 @@ async function close() {
   server.close();
   server.closeAllConnections();
   await Promise.all([manager.shutdown(),piSession?.close()]);
-  cache?.close();
+  managedCache?.close();
   await pi?.close();
 }
 function stop() {

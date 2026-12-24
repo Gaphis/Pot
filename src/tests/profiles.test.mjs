@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {existsSync,mkdtempSync,readFileSync,rmSync,statSync} from 'node:fs';
+import {existsSync,mkdtempSync,readFileSync,rmSync,statSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {setImmediate as tick} from 'node:timers/promises';
@@ -27,6 +27,28 @@ function dir(t) {
   t.after(()=>rmSync(d,{recursive:true,force:true}));
   return d;
 }
+
+test('profile schedule uses a lightweight index and rebuilds it from old member records after restart',t=>{
+  const base=dir(t);
+  let store=new GroupProfiles(base,group,6,7);
+  t.after(()=>store.close());
+  assert.equal(store.db.prepare('PRAGMA busy_timeout').get().timeout,2000);
+  assert.equal(store.db.prepare('PRAGMA journal_mode').get().journal_mode,'wal');
+  for(let i=0;i<30;i++)store.append(input(i,'我喜欢手冲咖啡','user-'+i),undefined,now);
+  const target=memberKey(group,'user-21');
+  store.request(target,'manual',now);
+  store.close();
+  store=new GroupProfiles(base,group,6,7);
+  t.mock.method(store,'all',()=>assert.fail('poll loaded all member records'));
+  const load=t.mock.method(store,'load');
+  assert.equal(store.due(now).key,target);
+  assert.equal(store.due(now,false),undefined);
+  assert.equal(store.list().length,30);
+  assert.equal(load.mock.callCount(),0);
+  assert.equal(store.remove(target,0),true);
+  assert.equal(store.due(now),undefined);
+  assert.equal(store.list().length,29);
+});
 
 test('6 hour cursors and evidence are scoped by account, group and member, survive restart and handle correction',t=>{
   const base=dir(t), b='qq:123:group:B';
@@ -105,6 +127,52 @@ test('a multi-part refresh is resumable and atomic, excludes forwards, rejects f
   assert.equal(s.commit(old,result(),now+six),'stale');
 });
 
+test('ready profile requests outrank old periodic work and take turns between draft slices',t=>{
+  const store=new GroupProfiles(dir(t),group,6,7);
+  t.after(()=>store.close());
+  const user=id=>memberKey(group,id);
+  const due=now+six;
+  store.append(input('ordinary','ordinary','ordinary'),undefined,now);
+  const hint=input('hint','我喜欢手冲咖啡','hint');
+  store.append(hint,undefined,now+10);
+  store.hint(hint,due+1000,0);
+  assert.equal(store.due(due+500).key,user('ordinary'));
+  assert.equal(store.due(due+1000).key,user('hint'));
+  for(let i=0;i<30;i++)store.append(input(i),undefined,due);
+  store.append(input('next','我喜欢手冲咖啡','next'),undefined,due);
+  store.observeRole('owner','owner');
+  store.request(key,'manual',due+2000);
+  store.request(user('next'),'admin',due+2100,user('owner'));
+  assert.equal(store.due(due+2200).key,key);
+  assert.equal(store.commit(store.prepare(key,due+2200),result(),due+2300),'partial');
+  assert.equal(store.due(due+2400).key,user('next'));
+  store.observeRole('owner','member');
+  assert.equal(store.due(due+2500).key,key);
+  assert.deepEqual(store.detail(user('next')).requested,[]);
+});
+
+test('late profile hints cover only their source and a newer suggestion respects cooldown after publication',t=>{
+  const store=new GroupProfiles(dir(t),group,6,7);
+  t.after(()=>store.close());
+  const cooldown=30*60000;
+  const a=input('a'),b=input('b'),c=input('c');
+  store.append(a,undefined,now);
+  const first=store.prepare(key,now);
+  store.append(b,undefined,now+100);
+  store.hint(a,now+200,cooldown);
+  assert.equal(store.commit(first,result(),now+300,cooldown),'published');
+  assert.deepEqual(store.detail(key).requested,[]);
+  assert.equal(store.detail(key).pending,1);
+  const second=store.prepare(key,now+400);
+  store.append(c,undefined,now+500);
+  store.hint(c,now+600,cooldown);
+  store.hint(b,now+700,cooldown);
+  assert.equal(store.commit(second,result([{keep:'C01'}]),now+800,cooldown),'published');
+  assert.deepEqual(store.detail(key).requested,['hint']);
+  assert.equal(store.due(now+799+cooldown),undefined);
+  assert.equal(store.due(now+800+cooldown).key,key);
+});
+
 test('only current trusted outer owner/admin role can issue a refresh command for a single verified target',()=>{
   const m=input(1,'更新我的画像');
   for(const role of ['admin','owner']){
@@ -147,7 +215,10 @@ async function instance(t,opts={}) {
   });
   const cache=opts.images?.(base,models);
   const contexts=opts.persistContexts ? new ModelContexts(join(base,'model-context'),7) : undefined;
-  const panel=new Controller(conf,join(base,'admin.local.json'),models,true,'ws://127.0.0.1:6700',false,cache,true,opts.web,opts.draw,contexts,opts.webAgent);
+  const configFile=opts.editable ? join(base,'harness.json') : undefined;
+  if(configFile)writeFileSync(configFile,JSON.stringify({profileRefresh:conf.profileRefresh}));
+  const panel=new Controller({config:conf,configFile,file:join(base,'admin.local.json'),models,
+    allowSend:true,initialUrl:'ws://127.0.0.1:6700',images:cache,perPeer:true,web:opts.web,draw:opts.draw,contexts,webAgent:opts.webAgent});
   t.after(async()=>{await panel.disconnect();cache?.close();});
   await panel.action('qq-connect',{appId:'123',appSecret:'test-only-fixture'});
   function push(id,content,extra={},kind='GROUP_AT_MESSAGE_CREATE',room='G'){
@@ -239,6 +310,95 @@ test('automatic hints are scoped to each actual speaker, merged, budgeted and ne
   assert.equal(requests.filter(r=>r.role==='memory').length,1);
   assert.equal(panel.snapshot().dialogues[0].profiles.find(x=>x.key===b).pending,1);
   assert.equal(sent.length,0);
+});
+
+test('a foreground turn cannot starve a manual profile update in another room',async t=>{
+  const {panel,push,mode,requests}=await instance(t);
+  await mode(true,false);
+  push('discover-B','unread',{},'GROUP_MESSAGE_CREATE','B');
+  await mode(true,false,'B');
+  push('a','我喜欢手冲咖啡',{},'GROUP_MESSAGE_CREATE');
+  push('b','我喜欢手冲咖啡',{},'GROUP_MESSAGE_CREATE','B');
+  const target={group:hash('qq:123:group:B'),key:memberKey('qq:123:group:B',uid)};
+  assert.ok(panel.live.busy);
+  await panel.action('profile-refresh',target);
+  await tick();
+  await panel.live.background.idle();
+  assert.equal(requests.filter(r=>r.role==='memory').length,1);
+  assert.equal(panel.profileDetail(target).revision,1);
+  assert.equal(panel.profileDetail({group:hash(group),key}).revision,0);
+});
+
+test('profile quota parks text work, keeps local statistics and resumes priority requests at Shanghai midnight',async t=>{
+  const start=Date.parse('2026-12-23T16:00:00+08:00');
+  t.mock.timers.enable({apis:['Date'],now:start});
+  const {panel,push,mode,requests}=await instance(t,{settings:{dailyCalls:1},respond:(req,data)=>{
+    if(req.role==='memory' && data.previous.revision)return {text:result([{keep:'C01'}])};
+  }});
+  await mode(true,false);
+  const target={group:hash(group),key};
+  push('a','我喜欢手冲咖啡');
+  push('old','我喜欢手冲咖啡',{author:{member_openid:'ordinary'}});
+  await panel.live.flush();
+  await panel.action('profile-refresh',target);
+  await tick();await panel.live.flush();
+  assert.equal(panel.snapshot().profileRefresh.calls,1);
+  t.mock.timers.setTime(start+7*3600000);
+  push('fresh','我喜欢手冲咖啡');
+  push('stats','〔图片〕',{author:{member_openid:'stats'}});
+  await panel.live.flush();
+  const scheduled=t.mock.method(panel.live.background,'schedule');
+  await panel.action('profile-refresh',target);
+  await tick();
+  panel.profiles.tick();
+  assert.equal(scheduled.mock.callCount(),0);
+  assert.equal(panel.profileDetail(target).running,false);
+  assert.deepEqual(panel.profileDetail(target).requested,['manual']);
+  const stats={group:hash(group),key:memberKey(group,'stats')};
+  await panel.action('profile-refresh',stats);
+  await tick();await panel.live.flush();
+  assert.equal(panel.profileDetail(stats).revision,1);
+  assert.equal(requests.filter(r=>r.role==='memory').length,1);
+  assert.match(panel.snapshot().profileRefresh.warning,/零点/);
+  t.mock.timers.setTime(start+8*3600000);
+  assert.equal(panel.snapshot().profileRefresh.warning,'');
+  panel.profiles.tick();
+  assert.equal(panel.profileDetail(target).running,true);
+  await panel.live.flush();
+  assert.equal(panel.profileDetail(target).revision,2);
+  assert.equal(panel.profileDetail(target).pending,0);
+  assert.equal(panel.profileDetail({...target,key:memberKey(group,'ordinary')}).pending,1);
+  assert.equal(panel.snapshot().profileRefresh.calls,1);
+  assert.equal(requests.filter(r=>r.role==='memory').length,2);
+});
+
+test('raising the shared profile limit resumes a queued manual request before older work across rooms',async t=>{
+  const start=Date.parse('2026-12-23T09:00:00+08:00');
+  t.mock.timers.enable({apis:['Date'],now:start});
+  const {panel,push,mode,requests}=await instance(t,{settings:{dailyCalls:1},editable:true});
+  await mode(true,false);
+  push('discover-B','ignored',{},'GROUP_MESSAGE_CREATE','B');
+  await mode(true,false,'B');
+  push('a','我喜欢手冲咖啡');
+  push('b1','我喜欢手冲咖啡',{},'GROUP_MESSAGE_CREATE','B');
+  await panel.live.flush();
+  const first={group:hash('qq:123:group:B'),key:memberKey('qq:123:group:B',uid)};
+  await panel.action('profile-refresh',first);
+  await tick();await panel.live.flush();
+  assert.equal(panel.profileDetail(first).revision,1);
+  t.mock.timers.setTime(start+7*3600000);
+  const target={...first,key:memberKey('qq:123:group:B','fresh')};
+  push('b2','我喜欢手冲咖啡',{author:{member_openid:'fresh'}},'GROUP_MESSAGE_CREATE','B');
+  await panel.live.flush();
+  await panel.action('profile-refresh',target);
+  await tick();
+  assert.equal(panel.profileDetail(target).revision,0);
+  await panel.action('profile-limit',{previous:1,next:2});
+  await panel.live.flush();await tick();
+  assert.equal(panel.profileDetail(target).revision,1);
+  assert.equal(panel.profileDetail({group:hash(group),key}).revision,0);
+  assert.equal(panel.snapshot().profileRefresh.calls,2);
+  assert.equal(requests.filter(r=>r.role==='memory').length,2);
 });
 
 test('permissions persist across restart and remain separate for private and group conversations',async t=>{
@@ -902,4 +1062,28 @@ test('QQ console tracks real page progress while foreground messages in the same
   assert.equal(state.webSearch.found,1);
   assert.deepEqual(sent.map(r=>[r.replyToId,r.sequence]),[['query',1],['later',undefined],['query',2]]);
   assert.equal(state.entries.live.find(e=>e.search).search.links[0].url,url);
+});
+
+test('reply feedback triggers a refresh without a self-description keyword and Main reads its confirmed preference',async t=>{
+  const phrase='以后回答先给结论';
+  const {panel,push,mode,requests}=await instance(t,{respond:(r,data)=>{
+    if(r.role==='interest' && data.triggerIds?.[0]==='1')
+      return {text:JSON.stringify({reply:false,needRag:false,profileHints:[0]})};
+    if(r.role==='memory')return {text:JSON.stringify({
+      schemaVersion:1,facts:[],summary:[],retired:[],replyPreferences:[
+        {topic:'结构',text:'先给结论',basis:'explicit',evidence:[{source:'s1',excerpt:phrase}]}],
+    })};
+  }});
+  await mode(true,false);
+  push(1,phrase);
+  await panel.live.flush();
+  assert.deepEqual(panel.snapshot().dialogues[0].profiles[0].requested,['hint']);
+  panel.profiles.tick(Date.now()+65000);
+  await panel.live.flush();
+  await mode(true,true);
+  push(2,'周末怎么安排');
+  await panel.live.flush();
+  const call=requests.find(r=>r.role==='main');
+  assert.deepEqual(JSON.parse(call.data.profile).replyPreferences.explicit,['结构 · 先给结论']);
+  assert.ok(requests.filter(r=>r.role==='interest').every(r=>!r.data.profile));
 });

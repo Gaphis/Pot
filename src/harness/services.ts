@@ -1,4 +1,5 @@
 import { BridgeError } from '../bridge/protocol.js';
+import { mediaDeadline } from './media-retention.js';
 import type {
   AssetRef, AssetStore, CapabilityRequest, Evidence, MemoryWriter, Message, SearchBackend, TaskRunner,
 } from './contracts.js';
@@ -27,6 +28,7 @@ export class InMemoryMessages implements MessageStore {
       this.groups.set(message.groupId, group);
     }
     if (group.index.has(message.id)) return false;
+    mediaDeadline(message);
     const position = group.next++;
     const slot = position % this.capacity;
     const old = group.rows[slot];
@@ -41,7 +43,9 @@ export class InMemoryMessages implements MessageStore {
   get(groupId: string, id: string) {
     const group = this.groups.get(groupId);
     const position = group?.index.get(id);
-    return position === undefined ? undefined : group?.rows[position % this.capacity];
+    const message = position === undefined ? undefined : group?.rows[position % this.capacity];
+    if (message) mediaDeadline(message);
+    return message;
   }
 
   recent(groupId: string, throughId: string, limit: number) {
@@ -50,7 +54,11 @@ export class InMemoryMessages implements MessageStore {
     const end = (group.index.get(throughId) ?? -1) + 1;
     const start = Math.max(0, end - limit, group.next - this.capacity);
     const result: Message[] = [];
-    for (let i = start; i < end; ++i) result.push(group.rows[i % this.capacity]!);
+    for (let i = start; i < end; ++i) {
+      const message = group.rows[i % this.capacity]!;
+      mediaDeadline(message);
+      result.push(message);
+    }
     return result;
   }
 }

@@ -100,11 +100,18 @@ export class ProfileManager {
 
   snapshot() {
     let calls=0;
-    try { calls=this.quota(Date.now()).calls; }catch { this.error='画像用量账本不可用，已暂停刷新。'; }
-    return {hours:this.config.hours,recentDays:this.config.recentDays,calls,limit:this.config.dailyCalls,warning:this.error};
+    const {hours,recentDays,dailyCalls:limit}=this.config;
+    let warning=this.error;
+    try {
+      calls=this.quota(Date.now()).calls;
+      if(!limit)warning='画像模型调用已停用。';
+      else if(calls>=limit)warning='今日画像调用额度已用完，北京时间零点恢复。';
+      else if(!this.models.ready||!this.models.roleReady('memory'))warning='画像模型未就绪。';
+    } catch { warning='画像用量账本不可用，已暂停刷新。'; }
+    return {hours,recentDays,calls,limit,warning};
   }
   list(group:string) {
-    try{return this.store(group)?.list().map(row=>({...row,running:this.scheduled?.group===group&&this.scheduled.key===row.key}))??[];}
+    try{return this.store(group)?.list().map(row=>({...row,running:this.running(group,row.key)}))??[];}
     catch{this.warn();return [];}
   }
 
@@ -133,8 +140,8 @@ export class ProfileManager {
   }
 
   suggest(m:Message,now=Date.now()) {
-    if(m.isSelf||m.clipped||isProfileCommand(m.text)||m.embedded?.length||
-       !/(?:我|本人|自己).{0,30}(?:喜欢|不爱|偏好|习惯|改用|改喝|改成|希望|不再|只用|常用|叫我|讨厌)|(?:以后|平时)叫我/.test(m.text))return;
+    // Gate/Main select potential feedback. Publication still requires cited speaker evidence.
+    if(m.isSelf||m.clipped||isProfileCommand(m.text)||m.embedded?.length||!m.text.trim())return;
     try {this.store(m.groupId)?.hint(m,now+this.config.mergeSeconds*1000,this.config.cooldownMinutes*60000);}
     catch {this.warn();}
   }
@@ -144,7 +151,13 @@ export class ProfileManager {
   async get(group:string,user:string,level:0|1|2,query='',recentRefs:string[]=[]) {
     try {return this.store(group)?.read(user,level,query,recentRefs);}catch {this.warn();return;}
   }
-  detail(group:string,key:string) {return this.store(group)?.detail(key);}
+  private running(group:string,key:string) {
+    return this.scheduled?.group===group && this.scheduled.key===key;
+  }
+  detail(group:string,key:string) {
+    const data=this.store(group)?.detail(key);
+    return data && {...data,running:this.running(group,key)};
+  }
   manual(group:string,key:string,now=Date.now()) {
     const accepted=this.store(group)?.request(key,'manual',now);
     if(accepted)this.kick();
@@ -162,13 +175,18 @@ export class ProfileManager {
   private kick(){setImmediate(()=>this.tick()).unref();}
   tick(now=Date.now()) {
     const host=this.hooks.host();
-    if(!host||host.busy||this.scheduled||!this.models.ready||!this.models.roleReady('memory'))return;
+    // The background scheduler already serializes work in a conversation.
+    // Foreground chat, including activity in other groups, need not be idle.
+    if(!host||this.scheduled)return;
     try{
+      const allowModel=this.models.ready && this.models.roleReady('memory') &&
+        this.quota(Date.now()).calls<this.config.dailyCalls;
       const candidates=this.hooks.groups().flatMap(group=>{
         const store=this.store(group);
-        const due=store?.due(now);
+        const due=store?.due(now,allowModel);
         return store&&due ? [{store,group,...due}] : [];
-      }).sort((a,b)=>(this.lastRun.get(a.group)??0)-(this.lastRun.get(b.group)??0)||a.time-b.time);
+      }).sort((a,b)=>a.priority-b.priority ||
+        (this.lastRun.get(a.group)??0)-(this.lastRun.get(b.group)??0) || a.time-b.time);
       const choice=candidates[0];
       if(!choice)return;
       const {store,group,key}=choice;
@@ -185,12 +203,13 @@ export class ProfileManager {
           if(!trusted())return 'skipped';
           let raw:string|undefined;
           if(work.input){
+            if(!allowModel)return 'skipped';
             const batch=work;
             raw=await this.models.refreshProfile(work.input,signal,store.scope,{
               member:key,
-              beforeAttempt:attempt=>{
+              beforeAttempt:()=>{
                 if(!valid()||!trusted()) throw new BridgeError('PROFILE_STALE','Profile request no longer active.');
-                const q=this.quota(attempt===1 ? now : Date.now());
+                const q=this.quota(Date.now());
                 if(q.calls>=this.config.dailyCalls) throw new BridgeError('PROFILE_LIMIT','Profile quota exhausted.');
                 mkdirSync(this.root,{recursive:true,mode:0o700});
                 atomicText(this.quotaFile,JSON.stringify({day:q.day,calls:q.calls+1}));
@@ -200,7 +219,7 @@ export class ProfileManager {
             });
           }
           if(!valid()||!trusted())return 'skipped';
-          const outcome=store.commit(work,raw,Date.now());
+          const outcome=store.commit(work,raw,Date.now(),this.config.cooldownMinutes*60000);
           if(outcome==='stale')return 'skipped';
           this.lastRun.set(group,Date.now());
           this.error='';
@@ -208,11 +227,7 @@ export class ProfileManager {
           more=true;
           return 'proposed';
         }catch(err){
-          if (err instanceof BridgeError && err.code==='PROFILE_STALE') return 'skipped';
-          if (err instanceof BridgeError && err.code==='PROFILE_LIMIT') {
-            this.error='今日画像调用额度已用完，未消费的增量已保留。';
-            return 'skipped';
-          }
+          if(err instanceof BridgeError && (err.code==='PROFILE_STALE'||err.code==='PROFILE_LIMIT'))return 'skipped';
           if(valid())store.fail(key,Date.now(),err instanceof BridgeError ? err.code:'PROFILE_ERROR',work);
           throw err;
         }finally{

@@ -2,6 +2,17 @@ export const $ = (id) => document.getElementById(id);
 
 export function decorate() {
   const icons = {
+    home: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
+    sliders: 'M3 5h10m4 0h4M3 12h4m4 0h10M3 19h10m4 0h4M15 3a2 2 0 1 1 0 4 2 2 0 0 1 0-4M9 10a2 2 0 1 1 0 4 2 2 0 0 1 0-4M15 17a2 2 0 1 1 0 4 2 2 0 0 1 0-4',
+    image: 'M6 3h12q3 0 3 3v12q0 3-3 3H6q-3 0-3-3V6q0-3 3-3ZM3 17l5-5 4 4 5-6 4 5M9 8a1 1 0 1 1-2 0 1 1 0 1 1 2 0',
+    clock: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 6v6l4 2',
+    arrow: 'M4 12h16m-6-6 6 6-6 6',
+    layers: 'M12 3 2 8l10 5 10-5L12 3ZM2 12l10 5 10-5M2 16l10 5 10-5',
+    menu: 'M3 6h18M3 12h18M3 18h18',
+    refresh: 'M20 10A8 8 0 0 0 6 6l-2 3M4 4v5h5M4 14a8 8 0 0 0 14 4l2-3m0 5v-5h-5',
+    power: 'M12 2v10M6.5 5.5a9 9 0 1 0 11 0',
+    search: 'M18 10.5A7.5 7.5 0 1 1 3 10.5a7.5 7.5 0 1 1 15 0ZM16 16l5 5',
+    coins: 'M17 7a7 3.5 0 1 1-14 0 7 3.5 0 1 1 14 0ZM3 7v9c0 2 3 3.5 7 3.5M3 11.5c0 2 3 3.5 6 3.5M17 7v2m4 7a5 5 0 1 1-10 0 5 5 0 1 1 10 0Z',
     meter: 'M4 4v16h16M9 15v-3m5 3V6m5 9V9',
     pot: 'M2 10h20M4 11q0 10 5 10h6q5 0 5-10M5 7h14M10 4h4M2 14h2m16 0h2',
     log: 'M8 6h12M8 12h12M8 18h12M3 6h.5M3 12h.5M3 18h.5',
@@ -31,33 +42,6 @@ export function decorate() {
       '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="' +
       icons[node.dataset.i] +
       '"/></svg>';
-  }
-  for (let i = 0; i < 43; i++) {
-    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    path.setAttribute(
-      'd',
-      'M-80 ' +
-        (122 + i * 2) +
-        ' C240 ' +
-        (248 - i * 2) +
-        ' 336 ' +
-        (208 - i * 6) +
-        ' 470 ' +
-        (86 - i * 2.4) +
-        ' S660 ' +
-        (30 + i * 6.2) +
-        ' 805 ' +
-        (157 + i * 2) +
-        ' S1080 ' +
-        (128 - i * 4) +
-        ' 1220 ' +
-        (20 - i * 4),
-    );
-    path.setAttribute('stroke', '#6de6ba');
-    path.setAttribute('opacity', 0.08 + i * 0.003);
-    path.setAttribute('stroke-width', '.85');
-    path.setAttribute('fill', 'none');
-    $('waves').append(path);
   }
 }
 let timer;

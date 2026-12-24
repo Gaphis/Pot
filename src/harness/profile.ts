@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { BridgeError } from '../bridge/protocol.js';
+import { isReplyPreference, mergePreference, preferenceLabel, replyBasis, replyGuidance, replyTopic } from './reply-preferences.js';
 
 const short = (n:number) => z.string().trim().min(1).max(n).regex(/^[^\r\n]+$/);
 const support = z.strictObject({source:z.string().regex(/^s[1-9]\d*$/),excerpt:short(120)});
@@ -15,6 +16,9 @@ const proposal = z.strictObject({
     }),
   ])).max(12),
   summary:z.array(z.int().min(0).max(11)).max(3),
+  replyPreferences:z.array(z.strictObject({
+    ...topicFields,topic:replyTopic,text:short(48),basis:replyBasis,supportingRef:ref.optional(),
+  })).max(replyTopic.options.length).default([]),
   recent:z.array(z.strictObject(topicFields)).max(4).default([]),
   retired:z.array(z.strictObject({
     ref,reason:z.enum(['withdrawn','corrected']),evidence:support,
@@ -43,24 +47,28 @@ const shortDate=(ms:number)=>new Date(ms+8*3600000).toISOString().slice(0,10);
 // v1 persisted activities beside stable facts. Keep the original evidence and
 // revision IDs, but never let a past event act as a trait or consume a trait slot.
 export function separateProfile(p:Profile,cutoff=0) {
-  const stable=p.facts.filter(f=>f.kind!=='activity');
+  const stable=p.facts.filter(f=>f.kind!=='activity' && !isReplyPreference(f));
+  const preferences=p.facts.filter(f=>isReplyPreference(f) &&
+    (f.kind!=='replyInferred' || f.evidence.length>=2) &&
+    (f.kind!=='replyPending' || observedAt(f)>=cutoff));
   const recent=p.facts.filter(f=>f.kind==='activity' && observedAt(f)>=cutoff)
     .sort((a,b)=>observedAt(b)-observedAt(a)).slice(0,6);
   const summary=p.summary.filter(ref=>stable.some(f=>f.ref===ref));
-  return {stable,recent,summary};
+  return {stable,recent,summary,preferences};
 }
 
 export function currentProfile(p:Profile,cutoff:number):Profile {
-  const {stable,recent,summary}=separateProfile(p,cutoff);
-  return {serial:p.serial,facts:[...stable,...recent],summary};
+  const {stable,recent,summary,preferences}=separateProfile(p,cutoff);
+  return {serial:p.serial,facts:[...stable,...recent,...preferences],summary};
 }
 
 export function profileInput(profile:Profile,revision:number, stats:Stats, events:ProfileEvent[]) {
-  const {stable,recent,summary}=separateProfile(profile);
+  const {stable,recent,summary,preferences}=separateProfile(profile);
   return JSON.stringify({
     previous:{revision,facts:stable.map(({ref,kind,topic,text})=>({ref,kind,topic,text})),summary,
-      recentTopics:recent.map(f=>f.topic)},
-    stats,utterances:events.map((e,i)=>({source:'s'+(i+1),text:e.body})),
+      recentTopics:recent.map(f=>f.topic),
+      replyPreferences:preferences.map(({ref,kind,topic,text})=>({ref,kind,topic,text}))},
+    stats,utterances:events.map((e,i)=>({source:'s'+(i+1),text:e.body,...(e.mentioned && {mentionedBot:true})})),
   });
 }
 
@@ -73,6 +81,7 @@ export function applyProfile(previous:Profile,events:ProfileEvent[],raw:string):
   const reject=():never=>{throw new BridgeError('PROFILE_INVALID','Unverified profile update.');};
   const value=parseProposal(raw);
   const prior=separateProfile(previous);
+  const preferences=new Map(prior.preferences.map(f=>[f.topic,f]));
   const old=new Map(prior.stable.map(item=>[item.ref,item]));
   function consume(id:string) {
     const item=old.get(id);
@@ -89,10 +98,24 @@ export function applyProfile(previous:Profile,events:ProfileEvent[],raw:string):
   function add(f:z.infer<typeof proposal>['recent'][number],kind:string):Fact {
     if(new Set(f.evidence.map(e=>e.source)).size!==f.evidence.length)return reject();
     const evidence=f.evidence.map(confirm);
-    return {...f,kind,ref:'C'+String(++serial).padStart(2,'0'),evidence};
+    return {topic:f.topic,text:f.text,kind,ref:'C'+String(++serial).padStart(2,'0'),evidence};
   }
   const facts=value.facts.map(f=>'keep' in f ? consume(f.keep) : add(f,f.kind));
-  for(const removal of value.retired){consume(removal.ref);confirm(removal.evidence);}
+  for(const removal of value.retired){
+    const preference=prior.preferences.find(f=>f.ref===removal.ref);
+    if(preference) {
+      if(!preferences.delete(preference.topic))return reject();
+    } else consume(removal.ref);
+    confirm(removal.evidence);
+  }
+  const seen=new Set<string>();
+  for(const entry of value.replyPreferences){
+    if(seen.has(entry.topic))return reject();
+    seen.add(entry.topic);
+    const proposed=add(entry,'replyPending');
+    const previous=preferences.get(entry.topic);
+    preferences.set(entry.topic,mergePreference(previous,proposed,entry.basis,entry.supportingRef));
+  }
   if(old.size || new Set(value.summary).size!==value.summary.length ||
       new Set(facts.map(f=>f.topic+'\0'+f.text)).size!==facts.length)return reject();
   const summary=value.summary.map(i=>facts[i]?.ref ?? reject());
@@ -100,7 +123,7 @@ export function applyProfile(previous:Profile,events:ProfileEvent[],raw:string):
   for(const f of [...facts.filter(f=>f.kind==='activity'),...value.recent.map(f=>add(f,'activity'))]){
     recent.set(f.topic,f);
   }
-  return currentProfile({serial,facts:[...facts.filter(f=>f.kind!=='activity'),...recent.values()],summary},0);
+  return currentProfile({serial,facts:[...facts.filter(f=>f.kind!=='activity'),...recent.values(),...preferences.values()],summary},0);
 }
 
 export function selectFacts(profile:Profile) {
@@ -110,11 +133,12 @@ export function selectFacts(profile:Profile) {
 export function readProfile(profile:Profile, level:0|1|2, query:string, member:string, recentRefs:string[]=[]) {
   if(!level || !profile.facts.length)return;
   const short=selectFacts(profile);
-  const {stable,recent}=separateProfile(profile);
+  const {stable,recent,preferences}=separateProfile(profile);
+  const replyPreferences=replyGuidance(preferences);
   const extra=level===2 ? stable.filter(f=>!short.includes(f) && query.includes(f.topic)).slice(0,2) : [];
   const relevant=recent.filter(f=>recentRefs.includes(f.ref)).slice(0,2);
-  if(!short.length&&!extra.length&&!relevant.length)return;
-  return JSON.stringify({member,summary:short.map(f=>f.text).join('。').slice(0,240),
+  if(!short.length&&!extra.length&&!relevant.length&&!replyPreferences)return;
+  return JSON.stringify({member,replyPreferences,summary:short.map(f=>f.text).join('。').slice(0,240),
     recent:relevant.length ? relevant.map(f=>({date:shortDate(observedAt(f)),text:f.text})) : undefined,
     topics:extra.map(f=>({topic:f.topic,text:f.text}))});
 }
@@ -123,7 +147,7 @@ const md=(s:string)=>s.replace(/[\r\n\p{Cc}]/gu,' ').replaceAll('&','&amp;').rep
   .replaceAll('>','&gt;').replace(/[\\`*_[\]|#]/g,'\\$&');
 export function renderProfile(p:Profile,info:{name:string;member:string;scope:string;revision:number;
     at:number;from:number;to:number;stats:Stats}) {
-  const {stable,recent}=separateProfile(p);
+  const {stable,recent,preferences}=separateProfile(p);
   const lines=['# '+md(info.name)+' 的群内画像','',
     '会话 '+info.scope+' · 成员 '+info.member+' · 第 '+info.revision+' 版',
     '','更新时间 '+new Date(info.at).toISOString()+' · 本人序号 '+info.from+' 至 '+info.to,
@@ -144,10 +168,19 @@ export function renderProfile(p:Profile,info:{name:string;member:string;scope:st
     });
     return refs.join('、');
   }
-  if(stable.length) {
+  for (const [heading,rows] of [
+    ['',stable.filter(f=>f.kind!=='communication')],
+    ['本人表达习惯',stable.filter(f=>f.kind==='communication')],
+  ] as const) {
+    if(!rows.length)continue;
+    if(heading)lines.push('','## '+heading);
     lines.push('','| 条目 | 主题 | 长期信息 | 依据 |','| --- | --- | --- | --- |');
-    for(const f of stable) lines.push('| '+f.ref+' | '+md(f.topic)+' | '+md(f.text)+' | '+evidenceFor(f)+' |');
+    for(const f of rows) lines.push('| '+f.ref+' | '+md(f.topic)+' | '+md(f.text)+' | '+evidenceFor(f)+' |');
   }
+  lines.push('','## 回复偏好','');
+  const active=preferences.filter(f=>f.kind!=='replyPending');
+  if(!active.length)lines.push('暂无明确要求或足够的反馈。');
+  for(const f of active)lines.push('- '+preferenceLabel(f.kind)+' · '+md(f.topic)+' · '+md(f.text)+' （'+f.ref+' · '+evidenceFor(f)+'）');
   lines.push('','## 近期话题','');
   if(!recent.length) lines.push('暂无可用的近期话题。');
   for(const f of recent) lines.push('- '+shortDate(observedAt(f))+' · '+md(f.topic)+' · '+md(f.text)+' （'+f.ref+' · '+evidenceFor(f)+'）');

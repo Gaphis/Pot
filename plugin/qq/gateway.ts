@@ -5,6 +5,7 @@ import { references, type QQReferences } from './references.js';
 import { safeText, transcript } from './transcript.js';
 import { normalizeFaces } from './faces.js';
 import type { QQImage } from './images.js';
+import { SingleFlight } from '../../network/single-flight.js';
 import { qqAgent } from '../../network/qq.js';
 import { BridgeError } from '../../bridge/protocol.js';
 import { imageType } from '../../bridge/image-file.js';
@@ -236,6 +237,7 @@ export class QQGateway implements OutputAdapter {
   private deadline?: NodeJS.Timeout;
   private token = '';
   private refreshAt = 0;
+  private readonly tokens = new SingleFlight<'access', string>();
   private readonly account: Credentials;
   private readonly hooks: Hooks;
   private readonly transport: { api: typeof api; connectSocket: typeof connectSocket };
@@ -247,14 +249,21 @@ export class QQGateway implements OutputAdapter {
   }
 
   private async accessToken() {
+    this.abort.signal.throwIfAborted();
     if (Date.now() < this.refreshAt) return this.token;
+    return this.tokens.run('access', this.abort.signal, signal => this.refreshToken(signal));
+  }
+
+  private async refreshToken(signal: AbortSignal) {
     const { appId, appSecret } = this.account;
     const data = await this.transport.api('/app/getAppAccessToken', '',
-      { appId, clientSecret: appSecret }, this.abort.signal);
-    this.abort.signal.throwIfAborted();
+      { appId, clientSecret: appSecret }, signal);
+    signal.throwIfAborted();
     if (typeof data.access_token !== 'string' || !data.access_token) throw new QQFailure('未获取到腾讯访问凭据。');
     this.token = data.access_token;
-    this.refreshAt = Date.now() + Math.max(0, Number(data.expires_in) - 55) * 1000;
+    const ttl = Number(data.expires_in);
+    const lifetime = Number.isFinite(ttl) && ttl > 0 ? ttl : 300;
+    this.refreshAt = Date.now() + (lifetime - Math.min(55, lifetime / 2)) * 1000;
     return this.token;
   }
 

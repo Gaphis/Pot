@@ -50,7 +50,9 @@ export function connectionPanel({ act, poll }, { peerTitle, scopeTitle }) {
     $('authMethod').textContent = manual ? '改用手机 QQ 扫码' : '使用 AppID 和 AppSecret';
     const showAccess = online || (qq && state.revocationOnly);
     $('qqAccess').hidden = !showAccess;
-    $('qrPanel').hidden = !active || online;
+    const disconnecting = state.phase === 'disconnecting';
+    $('connect').disabled = disconnecting;
+    $('qrPanel').hidden = !active || online || disconnecting;
     $('qrHelp').textContent =
       state.phase === 'retrying'
         ? '正在等待自动重连，可随时断开。'
@@ -101,6 +103,7 @@ export function connectionPanel({ act, poll }, { peerTitle, scopeTitle }) {
           checking: '检查账号中',
           online: '账号在线',
           retrying: '等待重连',
+          disconnecting: '正在断开',
           error: '连接失败',
         }[state.phase]
       : '未连接';
@@ -118,6 +121,7 @@ export function connectionPanel({ act, poll }, { peerTitle, scopeTitle }) {
             : state.phase === 'pairing'
               ? '请在手机 QQ 确认授权'
               : '正在确认连接和账号状态…');
+    $('connectionStatus').textContent = [$('phase').textContent, $('detail').textContent].filter(Boolean).join(' · ');
   }
   $('rebind').onclick = () => act('qq-bind');
   $('forgetLogin').onclick = async () => {
@@ -134,19 +138,11 @@ export function connectionPanel({ act, poll }, { peerTitle, scopeTitle }) {
     connectionView();
   };
   function showDialogues() {
-    const q = state.profileRefresh;
-    $('profileQueue').textContent = q
-      ? '画像每 ' +
-        q.hours +
-        ' 小时增量刷新 · 今日调用 ' +
-        q.calls +
-        ' / ' +
-        q.limit +
-        (q.warning ? ' · ' + q.warning : '')
-      : '';
     const rows = state.dialogues ?? [];
     const pending = state.peers.filter((p) => !rows.some((d) => d.kind === p.kind && d.id === p.id));
-    const signature = JSON.stringify([rows, pending, state.allowSend, state.modelReady, state.revocationOnly]);
+    const signature = JSON.stringify([
+      rows.map(({profiles, ...room}) => room), pending, state.allowSend, state.modelReady, state.revocationOnly,
+    ]);
     if (peerList === signature) return;
     peerList = signature;
     function updatePeer(d, read, reply) {
@@ -251,6 +247,7 @@ export function connectionPanel({ act, poll }, { peerTitle, scopeTitle }) {
     $('token').type = $('token').type === 'password' ? 'text' : 'password';
   };
   $('auto').onclick = () => {
+    if (state.suspendedSending) return act('send-mode', { enabled: false });
     const scope = state.privateOnly ? '白名单内的私聊' : '自动回复群和白名单私聊';
     if (
       state.sending ||
@@ -328,8 +325,8 @@ export function connectionPanel({ act, poll }, { peerTitle, scopeTitle }) {
       }),
     );
     for (const k of ['received', 'replies', 'sent']) $(k).textContent = data.counts[k];
-    $('auto').hidden = data.managed || !(data.allowSend && data.identity);
-    $('auto').textContent = data.sending ? '停止自动回复' : '开启自动回复';
+    $('auto').hidden = data.managed || !(data.suspendedSending || (data.allowSend && data.identity));
+    $('auto').textContent = data.suspendedSending ? '取消恢复自动回复' : data.sending ? '停止自动回复' : '开启自动回复';
     $('liveHint').textContent = data.sending
       ? data.privateOnly
         ? '仅回复白名单内的私聊。'

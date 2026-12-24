@@ -139,6 +139,25 @@ export function usagePanel({ scopeTitle }) {
     $('gateTable').replaceChildren(table);
   }
 
+  function composition(totals) {
+    const entries = [
+      ['uncached', '非缓存输入'], ['cacheRead', '缓存读取'], ['cacheWrite', '缓存写入'],
+      ['unclassified', '未拆分输入'], ['output', '输出'],
+    ].filter(([key]) => totals[key] > 0);
+    const count = entries.reduce((n, [key]) => n + totals[key], 0);
+    $('composition').hidden = !count;
+    if (!count) return;
+    $('tokenBar').replaceChildren(...entries.map(([key]) => {
+      const part = element('span', '', key);
+      part.style.flexGrow = String(totals[key]);
+      return part;
+    }));
+    $('tokenLegend').replaceChildren(...entries.map(([key, label]) => {
+      const part = element('span', label + ' ' + percent.format(totals[key] / count), key);
+      part.title = number.format(totals[key]) + ' Token';
+      return part;
+    }));
+  }
   function showUsage() {
     if (!state?.usage) return;
     const usage = state.usage;
@@ -148,6 +167,7 @@ export function usagePanel({ scopeTitle }) {
     values.hitRate = parts(totals.chat).hitRate;
     for (const [key, value] of Object.entries(values)) $(key).textContent = value;
     if (!$('usage').open) return;
+    composition(totals);
     const ratio = (r) =>
       r.hitRate == null
         ? '暂无样本'
@@ -167,9 +187,11 @@ export function usagePanel({ scopeTitle }) {
       ['主回复压缩', 'mainCompact'],
       ['WebFetch', 'web'],
     ]
+      .filter(([,key]) => totals[key].calls > 0)
       .map(([name, key]) => name + ' ' + ratio(totals[key]))
       .concat('全部角色 ' + ratio(totals))
       .join(' · ');
+    $('cacheBreakdown').hidden = !totals.calls;
     showGateContexts();
     for (const b of $('period').children) b.setAttribute('aria-pressed', b.dataset.range === range);
     $('calls').textContent =

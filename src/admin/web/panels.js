@@ -2,10 +2,11 @@ import { $, element, stamp } from './dom.js';
 
 export function systemPanels({ act }, { labelText }) {
   let state;
-  $('clearLog').onclick = () => act('clear', { channel: 'log' });
+  $('clearLog').onclick = () => {
+    if (confirm('清空本次运行日志？')) return act('clear', { channel: 'log' });
+  };
   for (const [id, target, title] of [
     ['help', 'guide', '接入指南'],
-    ['log', 'history', '运行日志'],
     ['network', 'net', 'QQ 网络设置'],
   ]) {
     $(id).onclick = () => {
@@ -15,7 +16,7 @@ export function systemPanels({ act }, { labelText }) {
         $('proxyUrl').value = state.proxy === 'direct' ? '' : state.proxy;
         $('netResult').textContent = '测试使用已保存的设置，不带账号凭据。';
       }
-      for (const section of ['guide', 'history', 'net']) $(section).hidden = section !== target;
+      for (const section of ['guide', 'net']) $(section).hidden = section !== target;
       $('panelTitle').textContent = title;
       $('panel').showModal();
     };

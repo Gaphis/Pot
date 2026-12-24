@@ -8,6 +8,8 @@ export const modelSchema = z.strictObject({
   maxTokens: z.int().min(1).max(8192).default(1024),
 });
 export const maxFrameBytes = 4 * 1024 * 1024;
+export const mediaMaxHours = 7 * 24;
+export const mediaMaxAge = mediaMaxHours * 3600000;
 export const maxParallelRequests = 4;
 // Chat, delegated jobs, automatic image descriptions and both drawing captions
 // have independent schedulers. Each can have one Pi call per running job.
@@ -92,6 +94,7 @@ const completion = modelSchema.extend({
   scheduleTools:z.enum(['initial','update','cancel','result']).optional(),
   sessionId:z.uuidv4().optional(),
   jsonObject: z.boolean().optional(),
+  captionId: z.uuidv4().optional(),
   imageSha256: z.union([digest, z.array(digest).min(2).max(maxImageBatch)
     .refine(items => new Set(items).size === items.length)]).optional(),
   system: z.string().max(65536).optional(),

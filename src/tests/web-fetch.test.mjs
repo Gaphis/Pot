@@ -49,6 +49,17 @@ test('WebFetch renders the requested format, resolves relative links and bounds 
   assert.equal(long.truncated,true);
 });
 
+test('WebFetch accepts identical media types but rejects ambiguous repeated page headers', async ()=>{
+  const page=(headers,status)=>webFetch({url},signal(),async()=>response('ok',headers,status));
+  assert.equal((await page({'content-type':['text/plain','text/plain']})).content,'ok');
+  for(const headers of [
+    {'content-type':['text/html','image/png']},
+    {'content-encoding':['gzip','br']},
+    {'content-length':['2','9999999']},
+  ])await assert.rejects(page(headers),{code:'WEBFETCH_TYPE'});
+  await assert.rejects(page({location:['/a','/b']},302),{code:'WEBFETCH_BLOCKED'});
+});
+
 test('URLs, address classes, redirects, deadlines and payload limits are enforced before returning content',async()=>{
   for(const bad of ['file:///etc/passwd','http://127.0.0.1','http://[::1]','https://localhost/',
     'https://internal.local/','https://example.org:8443/','https://user:pass@example.org/',
@@ -483,7 +494,7 @@ test('ALL_PROXY SOCKS5 keeps the checked address and HTTP host, and rejects priv
             socket.end('HTTP/1.1 302 Found\r\nLocation: http://private.example.org/\r\nContent-Length: 1\r\n\r\nx');
             return;
           }
-          socket.end('HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 6\r\nConnection: close\r\n\r\nsocks!');
+          socket.end('HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Type: text/plain\r\nContent-Length: 6\r\nConnection: close\r\n\r\nsocks!');
         });
       });
     });

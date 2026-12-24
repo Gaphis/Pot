@@ -1,8 +1,9 @@
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import {mkdir,mkdtemp,rm,writeFile} from 'node:fs/promises';
+import {mkdir,mkdtemp,open,rm,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import {fingerprint,imageType,readImage} from '../bridge/image-file.js';
+import {captionFile,fingerprint,imageType,readImage} from '../bridge/image-file.js';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
@@ -173,29 +174,34 @@ export class PiProvider implements ModelProvider {
     return result;
   }
 
+  get drawingInput() { return !!this.imageCache; }
+
   async complete(request: ModelRequest, target: ModelTarget): Promise<ModelResult> {
-    if (request.drawing) {
-      if(!this.imageCache)throw new BridgeError('IMAGE_DISABLED','No image bridge configured.');
-      request.signal.throwIfAborted();
-      const digest=fingerprint(request.drawing);
-      const path=join(this.imageCache,digest+'.bin');
-      let created=false;
-      try {
-        await writeFile(path,request.drawing,{flag:'wx',mode:0o600});
-        created=true;
-      } catch(e) {if((e as NodeJS.ErrnoException).code!=='EEXIST')throw e;}
-      try {
-        return await this.complete({...request,drawing:undefined,imageSha256:digest},target);
-      } finally {
-        if(created)await rm(path,{force:true}).catch(()=>{});
-      }
+    if (!request.drawing) return this.completeFrame(request, target);
+    if (!this.imageCache) throw new BridgeError('IMAGE_DISABLED','No image bridge configured.');
+    request.signal.throwIfAborted();
+    const digest = fingerprint(request.drawing);
+    const id = randomUUID();
+    // Publish only the unique reference, and only after the file has closed.
+    // Never write, borrow or unlink the cache's canonical <digest>.bin.
+    const path = captionFile(this.imageCache, digest, id);
+    const file = await open(path, 'wx', 0o600);
+    try {
+      try { await file.writeFile(request.drawing, {signal: request.signal}); }
+      finally { await file.close(); }
+      return await this.completeFrame({...request, drawing: undefined, imageSha256: digest}, target, id);
+    } finally {
+      await rm(path, {force:true}).catch(() => {});
     }
+  }
+
+  private completeFrame(request: ModelRequest, target: ModelTarget, captionId?: string): Promise<ModelResult> {
     const { system, signal, content, timeoutMs } = request;
     const jsonObject = !request.imageSha256 && !request.scheduleTools && target.provider==='deepseek' && ['main','interest','mention','personality'].includes(request.role) ? true : undefined;
     const params = { ...target, role:this.native||request.scheduleTools?request.role:undefined,system, jsonObject,
       webSearch:request.webSearch,scheduleTools:request.scheduleTools,
       sessionId:this.native && target.provider==='openai-codex'?request.cacheSessionId:undefined,
-      imageSha256: request.imageSha256, messages: [{ role: 'user', content }], timeoutMs };
+      imageSha256: request.imageSha256, captionId, messages: [{ role: 'user', content }], timeoutMs };
     return this.exchange('complete',params,signal,timeoutMs,(result,usage)=>{
       if (result.stopReason !== 'stop') throw new BridgeError('INCOMPLETE', 'Model response was truncated.', usage);
       if (typeof result.text !== 'string') throw new BridgeError('PROTOCOL_ERROR','Missing text.');

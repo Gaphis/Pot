@@ -5,26 +5,32 @@ export function createClient(render) {
   let state,
     busy = false,
     fetching = false,
-    requestNo = 0;
+    requestNo = 0,
+    membersLoaded = false;
+  const wantsMembers = () => document.body.dataset.page === 'sessions';
   function health(up) {
+    $('offline').hidden = up;
+    if (up) $('updated').textContent = '更新于 ' + new Date().toLocaleTimeString('zh-CN', { hour12: false });
     const el = $('health');
     el.classList.toggle('down', !up);
     el.lastChild.textContent = up ? '本地服务正常' : '服务离线';
   }
   async function request(action, body) {
     const n = ++requestNo;
+    const full = wantsMembers();
     const options = { headers: { 'X-Pot': 'admin' }, signal: AbortSignal.timeout(10000) };
+    if (!full) options.headers['X-Pot-View'] = 'compact';
     if (body) {
       options.method = 'POST';
       options.headers['Content-Type'] = 'application/json';
       options.body = JSON.stringify(body);
-    } else if (state) options.headers['X-Pot-Version'] = String(state.version);
+    } else if (state && (!full || membersLoaded)) options.headers['X-Pot-Version'] = String(state.version);
     let response;
     try {
       response = await fetch('/api/' + action, options);
     } catch {
-      health(false);
       if (n === requestNo) {
+        health(false);
         $('phase').textContent = '服务离线';
         $('detail').textContent = '请检查本地管理服务。';
         if (state) state.version = -1;
@@ -35,30 +41,38 @@ export function createClient(render) {
     health(true);
     if (response.status === 204) return;
     const data = await response.json();
+    if (n !== requestNo) return;
     if (!response.ok) throw new Error(data.error || '操作失败');
 
     const init = !state;
+    membersLoaded = full;
     state = data;
     render(data, init);
   }
   async function poll() {
-    if (busy || fetching || document.hidden) return;
+    if (busy || fetching || document.hidden) return false;
     fetching = true;
+    const full = wantsMembers();
     try {
       await request('state');
+      return true;
     } catch {
+      return false;
     } finally {
       fetching = false;
+      if (!full && wantsMembers()) void poll();
     }
   }
 
   async function exclusive(action) {
     if (busy || !state) return false;
     busy = true;
+    const full = wantsMembers();
     try {
       return await action();
     } finally {
       busy = false;
+      if (!full && wantsMembers()) void poll();
     }
   }
   function act(action, body = {}, success) {
