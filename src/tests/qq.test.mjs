@@ -124,6 +124,32 @@ test('official handshake waits for READY, checks heartbeat and sends only a pass
   assert.equal(socket.readyState, 3);
 });
 
+test('QQ overload counts an authorized message once and retains it for later context without a reply',async t=>{
+  const dir=mkdtempSync(root+'tmp/qq-overload-');
+  const config=loadConfig(root+'config/harness.json');
+  const panel=new Controller(config,join(dir,'settings.json'),directRouter(config),true,'ws://127.0.0.1:6700');
+  t.after(async()=>{await panel.shutdown();rmSync(dir,{recursive:true,force:true});});
+  let hooks;
+  t.mock.method(QQGateway.prototype,'start',async function(){hooks=this.hooks;hooks.online('fixture');});
+  t.mock.method(QQGateway.prototype,'send',async()=>assert.fail('overloaded input cannot send'));
+  await panel.action('qq-connect',login);
+  await panel.action('qq-access',{groups:['G1'],gateGroups:[],friends:[]});
+  await panel.action('send-mode',{enabled:true});
+  for(let i=0;i<32;i++)panel.live.scheduler.enqueue('direct','busy',[String(i)],async()=>'skipped');
+  const {message,peer}=translate('123','GROUP_AT_MESSAGE_CREATE',{...example,id:'overflow',attachments:[]});
+  hooks.receive(peer,message);
+  hooks.receive(peer,message);
+  await panel.live.flush();
+  const state=panel.snapshot();
+  assert.deepEqual(state.counts,{received:1,replies:0,sent:0});
+  assert.equal(state.members.rows[0].count,1);
+  assert.equal(state.gateContexts[0].retained,1);
+  assert.equal(panel.live.messages.get(message.groupId,'overflow').text,message.text);
+  assert.equal(state.usage.session.calls,0);
+  await panel.disconnect();
+  assert.equal(JSON.parse(readFileSync(join(dir,'qq-members.local.json'),'utf8')).members[0].count,1);
+});
+
 test('failed authentication does not expose error details or connect a socket', async () => {
   const failures = [];
   const gateway = new QQGateway(login, { failed: message => failures.push(message) }, {
@@ -133,6 +159,67 @@ test('failed authentication does not expose error details or connect a socket', 
   await gateway.start();
   assert.equal(failures.length, 1);
   assert.doesNotMatch(failures[0], /private-test-secret/);
+});
+
+test('QQ resumes with a fresh token, accepts ordered replays and discards expired sessions', async t => {
+  const session = {}, received = [], names = [], failures = [];
+  let generation = 0;
+  async function open(appId='123') {
+    const sent = [];
+    const socket = Object.assign(new EventEmitter(), {readyState:1,terminate(){this.readyState=3;},
+      send:data=>sent.push(JSON.parse(data))});
+    const gateway = new QQGateway({...login,appId}, {
+      online:name=>names.push(name),receive:(_,m)=>received.push(m.id),
+      failed:(...args)=>failures.push(args),
+    }, {
+      async api(path){return path==='/gateway'?{url:'wss://api.bot.qq.com/websocket/'}:
+        {access_token:'ticket-'+(++generation),expires_in:7200};},
+      connectSocket:()=>socket,
+    });
+    t.after(()=>gateway.close());
+    await gateway.start(session);
+    const push = frame => socket.emit('message',Buffer.from(JSON.stringify(frame)));
+    push({op:10,d:{heartbeat_interval:30000}});
+    return {hello:sent[0],push,close:code=>socket.emit('close',code)};
+  }
+  const ready={op:0,t:'READY',s:0,d:{session_id:'session-a',user:{username:'Pot'}}};
+  const message=s=>({op:0,t:'GROUP_MESSAGE_CREATE',s,d:{...example,id:'event-'+s}});
+  const a=await open();
+  assert.equal(a.hello.op,2);
+  a.push(ready);
+  a.push(message(1));
+  a.close(4009);
+  a.push(message(2));
+  const b=await open();
+  assert.deepEqual(b.hello,{op:6,d:{token:'QQBot ticket-2',session_id:'session-a',seq:1}});
+  b.push(message(1));
+  b.push(message(2));
+  b.push({op:0,t:'RESUMED',s:3,d:{}});
+  b.push(message(4));
+  b.push({op:7});
+  assert.deepEqual(names,['Pot','Pot']);
+  assert.deepEqual(received,['event-1','event-2','event-4']);
+  const c=await open();
+  assert.equal(c.hello.d.seq,4);
+  c.push({op:0,t:'RESUMED',s:5,d:{}});
+  assert.equal(names.length,3);
+  c.push({op:9,d:false});
+  const d=await open();
+  assert.equal(d.hello.op,2);
+  d.push(ready);
+  d.close(1006);
+  const e=await open();
+  assert.equal(e.hello.d.seq,0);
+  e.close(4007);
+  const f=await open();
+  assert.equal(f.hello.op,2);
+  f.push(ready);
+  f.close(1006);
+  const other=await open('456');
+  assert.equal(other.hello.op,2);
+  other.close(4915);
+  assert.equal(failures.at(-1)[1],false);
+  assert.equal(failures.length,7);
 });
 
 test('admin discovers only peer IDs before consent, isolates QQ allowlists and deduplicates events', async t => {
@@ -265,6 +352,7 @@ test('observation is independent from sending, even for mentions, positive gates
   assert.equal(state.usage.all.totalTokens,44);
   assert.equal(state.usage.all.rows.length,3);
   assert.equal(state.monitoring,true);
+  await panel.meter.flush();
   assert.doesNotMatch(readFileSync(join(dir,'token-usage.local.json'),'utf8'),/GroupToObserve|quiet|group_openid/);
   hooks.failed('disconnect',true);
   t.mock.timers.tick(2000);

@@ -1,0 +1,101 @@
+import { maxBackgroundRequests } from '../bridge/protocol.js';
+import type { Message, Segment } from './contracts.js';
+import { Scheduler, type Outcome, type Task } from './scheduler.js';
+import type { WebProgress } from './web.js';
+
+const stages = {
+  acknowledging:'正在发回执',queued:'排队中',image:'核对原图',memory:'查找聊天记忆',
+  search:'搜索来源',fetch:'读取网页',summary:'总结网页',asset:'处理附件',
+  personality:'更新人设',writing:'整理回复',sending:'发送结果',
+};
+type Stage = keyof typeof stages;
+export type Progress = (stage:Stage, web?:WebProgress)=>void;
+type Job = {
+  groupId:string;userId:string;name:string;stage:Stage;web?:WebProgress;
+  started:number;updated:number;
+};
+interface Assignment {
+  message:Message;
+  sourceIds:string[];
+  name:string;
+  acknowledgement:string;
+  allowed:()=>boolean;
+  send:(segments:Segment[],signal:AbortSignal,sequence?:1|2)=>Promise<void>;
+  run:(signal:AbortSignal,progress:Progress)=>Promise<Segment[]>;
+  settled?:()=>void;
+}
+
+const text=(value:string):Segment[]=>[{type:'text',text:value}];
+
+// Admission only holds the foreground until the acknowledgement is confirmed.
+// The scheduler owns cancellation from then on, including jobs still queued.
+export class Delegations {
+  readonly scheduler:Scheduler;
+  private readonly jobs=new Set<Job>();
+  constructor(notify?:(task:Task)=>void,private readonly changed:()=>void=()=>{}) {
+    this.scheduler=new Scheduler(task=>notify?.({...task,id:'background-'+task.id}),maxBackgroundRequests);
+  }
+
+  snapshot(label:(groupId:string)=>string) {
+    return Array.from(this.jobs,job=>({
+      group:label(job.groupId),name:job.name,stage:stages[job.stage],web:job.web,
+      started:job.started,updated:job.updated,
+    }));
+  }
+
+  current({groupId,userId}:Message) {
+    return [...this.jobs].filter(job=>job.groupId===groupId && job.userId===userId)
+      .map(job=>job.name+' · '+stages[job.stage]+(job.web?' · 已读 '+job.web.pages+' 页':''));
+  }
+
+  async submit(task:Assignment,signal:AbortSignal):Promise<Outcome> {
+    const {groupId,userId}=task.message;
+    signal.throwIfAborted();
+    if(!task.allowed())return 'skipped';
+    if (this.jobs.size>=8 || [...this.jobs].filter(job=>job.groupId===groupId).length>=3) {
+      await task.send(text('手上的任务还没做完，这次没接下，稍后再试吧。'),signal);
+      return 'replied';
+    }
+    const job:Job={groupId,userId,name:task.name,stage:'acknowledging',started:Date.now(),updated:Date.now()};
+    this.jobs.add(job);
+    this.changed();
+    const progress:Progress=(stage,web)=>{
+      job.stage=stage;
+      if(web)job.web=web;
+      job.updated=Date.now();
+      this.changed();
+    };
+    const remove=()=>{this.jobs.delete(job);this.changed();};
+    let scheduled=false;
+    try {
+      await task.send(text(task.acknowledgement),signal,1);
+      signal.throwIfAborted();
+      if(!task.allowed())return 'replied';
+      progress('queued');
+      const work=this.scheduler.schedule('direct',groupId,task.sourceIds,async abort=>{
+        if(!task.allowed())return 'skipped';
+        let result:Segment[];
+        try {
+          result=await task.run(abort,progress);
+        } catch(error) {
+          if(!abort.aborted && task.allowed()){
+            progress('sending');
+            await task.send(text('刚才的'+task.name+'没能完成，稍后再试吧。'),abort,2);
+          }
+          throw error;
+        }
+        abort.throwIfAborted();
+        if(!task.allowed())return 'skipped';
+        // Never attempt a second delivery if the first send was ambiguous.
+        progress('sending');
+        await task.send(result,abort,2);
+        return 'replied';
+      });
+      scheduled=true;
+      void work.done.then(()=>{remove();task.settled?.();});
+      return 'replied';
+    } finally {
+      if(!scheduled)remove();
+    }
+  }
+}

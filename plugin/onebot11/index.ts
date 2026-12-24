@@ -5,12 +5,12 @@ import { BridgeError } from '../../bridge/protocol.js';
 import type { Message, OutputAdapter, Reply } from '../../harness/contracts.js';
 import { decode, encode, settings, type Settings } from './codec.js';
 
-/** One forward WebSocket carries both events and API replies. The host sends serially. */
+/** One WebSocket carries events and replies for multiple independent conversations. */
 export class OneBot implements OutputAdapter {
   private readonly config: Settings;
   private socket?: WebSocket;
   private sequence = 0;
-  private pending?: { echo: string; finish: (error?: string) => void };
+  private readonly pending = new Map<string, (error?: string) => void>();
 
   private constructor(config: Settings) { this.config = config; }
 
@@ -30,14 +30,22 @@ export class OneBot implements OutputAdapter {
         if (frame.meta_event_type === 'heartbeat' && frame.status?.online === false) offline?.();
         return;
       }
-      if (this.pending && frame?.echo === this.pending.echo) {
-        this.pending.finish(frame.status === 'ok' && frame.retcode === 0 ? undefined : 'ONEBOT_SEND');
+      const finish = this.pending.get(frame?.echo);
+      if (finish) {
+        finish(frame.status === 'ok' && frame.retcode === 0 ? undefined : 'ONEBOT_SEND');
         return;
       }
       const message = decode(this.config, frame);
       if (message) receive(message);
     });
-    socket.once('close', () => this.pending?.finish('ONEBOT_DISCONNECTED'));
+    socket.once('close', () => {
+      for (const finish of this.pending.values()) finish('ONEBOT_DISCONNECTED');
+    });
+  }
+
+  destinations(){
+    const {selfId,groups,friends}=this.config;
+    return [...groups.map(id=>'ob11:'+selfId+':group:'+id),...friends.map(id=>'ob11:'+selfId+':private:'+id)];
   }
 
   static async load(path: string) {
@@ -55,14 +63,21 @@ export class OneBot implements OutputAdapter {
       headers: token ? { Authorization: 'Bearer ' + token } : {},
       maxPayload: 128 * 1024, handshakeTimeout: 10000, perMessageDeflate: false,
     });
-    this.bind(socket, receive);
+    this.bind(socket, receive, () => socket.terminate());
     return new Promise<void>((resolve, reject) => {
       const stop = () => socket.terminate();
+      let denied = false;
       socket.once('open', ready);
+      socket.once('unexpected-response', (_, response) => {
+        denied = response.statusCode === 401 || response.statusCode === 403;
+        response.resume();
+        stop();
+      });
       socket.on('error', stop);
       socket.once('close', () => {
         signal.removeEventListener('abort', stop);
         if (signal.aborted) resolve();
+        else if (denied) reject(new BridgeError('ONEBOT_AUTH', 'OneBot rejected the token.'));
         else reject(new BridgeError('ONEBOT_DISCONNECTED', 'OneBot disconnected.'));
       });
       signal.addEventListener('abort', stop, { once: true });
@@ -74,21 +89,19 @@ export class OneBot implements OutputAdapter {
     signal.throwIfAborted();
     const socket = this.socket;
     if (socket?.readyState !== WebSocket.OPEN) throw new BridgeError('ONEBOT_DISCONNECTED', 'Not connected.');
-    if (this.pending) throw new BridgeError('ONEBOT_BUSY', 'Previous send pending.');
     const echo = String(++this.sequence);
     const frame = JSON.stringify({ ...encode(this.config, reply), echo });
     await new Promise<void>((resolve, reject) => {
       const abort = () => finish('CANCELLED');
       const timer = setTimeout(() => finish('ONEBOT_TIMEOUT'), 10000);
       const finish = (error?: string) => {
-        if (this.pending?.echo !== echo) return;
-        this.pending = undefined;
+        if (!this.pending.delete(echo)) return;
         clearTimeout(timer);
         signal.removeEventListener('abort', abort);
         if (error) reject(new BridgeError(error, 'OneBot send not confirmed.'));
         else resolve();
       };
-      this.pending = { echo, finish };
+      this.pending.set(echo, finish);
       signal.addEventListener('abort', abort, { once: true });
       socket.send(frame, err => { if (err) finish('ONEBOT_SEND'); });
     });

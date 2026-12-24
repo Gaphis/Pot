@@ -86,7 +86,7 @@ export function encode(config: Settings, reply: Reply) {
     params: {
       [group ? 'group_id' : 'user_id']: Number(peer),
       message: [
-        { type: 'reply', data: { id: reply.replyToId } },
+        ...(reply.proactive ? [] : [{ type: 'reply', data: { id: reply.replyToId } }]),
         ...(text.trim() ? [{ type: 'text', data: { text } }] : []),
         ...images.map(({data})=>({type:'image',data:{file:'base64://'+data.toString('base64')}})),
       ],

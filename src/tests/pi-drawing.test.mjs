@@ -48,7 +48,7 @@ test('Pi drawing has only the image tool, sends the verified original for edits 
   assert.equal(calls[0].payload.tools[0].action,'edit');
   assert.equal(calls[0].context.messages[0].content[1].data,png.toString('base64'));
   emit=false;
-  await assert.rejects(drawImage(pi,dir,params,signal),{code:'DRAW_NO_IMAGE'});
+  await assert.rejects(drawImage(pi,dir,params,signal),{code:'DRAW_ACTION_MISMATCH'});
   assert.equal(calls[1].payload.tools[0].action,'generate');
   assert.equal(calls[1].context.messages[0].content.length,1);
   await assert.rejects(drawImage(pi,dir,{...request,model:'other'},signal),{code:'DRAW_DISABLED'});
@@ -59,6 +59,22 @@ test('Pi drawing has only the image tool, sends the verified original for edits 
   for(const bad of [{imageSha256:'../../other'},{url:'https://example.com/'},{prompt:''},{timeoutMs:600000}]){
     assert.ok(!requestSchema.safeParse({id:'1',method:'draw',params:{...params,...bad}}).success);
   }
+});
+
+test('drawing failures report only the allowlisted error code and usage',async()=>{
+  const {BridgeError}=await import('../../bin/bridge/protocol.js');
+  const events=[];
+  let code='DRAW_SIZE';
+  const model=new ModelRouter(config,'deepseek',{'openai-codex':{
+    async generate(){throw new BridgeError(code,'private credentials and prompt',usage);},
+  }},event=>events.push(event),target);
+  const draw=()=>model.drawingProvider().generate({groupId:'test',prompt:'private brief'},new AbortController().signal);
+  await assert.rejects(draw(),{code:'DRAW_SIZE'});
+  code='untrusted-user-content';
+  await assert.rejects(draw());
+  assert.deepEqual(events.map(e=>e.drawError),['DRAW_SIZE','DRAW_FAILED']);
+  assert.equal(events[0].usage,usage);
+  assert.doesNotMatch(JSON.stringify(events),/private|untrusted-user-content/);
 });
 
 test('Pi drawing uses the configured drawing role and reports usage separately from chat',async()=>{
@@ -127,7 +143,6 @@ test('mentions and edits do not bypass source, delivery, read-only or registrati
     [{observe:true},{loadReference:async()=>png},{}],
     [{failAck:true},{loadReference:async()=>png},{}],
     [{},{referenceKind:'multiple'},{}],
-    [{},{loadReference:async()=>undefined},{}],
     [{},undefined,{}],
     [{},undefined,{clipped:true}],
     [{decide:()=>({...draw(),draw:{...draw().draw,model:'anima'}})},undefined,{}],
@@ -139,4 +154,49 @@ test('mentions and edits do not bypass source, delivery, read-only or registrati
     assert.deepEqual(jobs,[]);
     assert.ok(!sent.some(s=>s.segments[0].text==='我来画！'));
   }
+});
+
+test('draw diagnostics distinguish missing tool, incomplete, failed and malformed events without recording response text',async t=>{
+  const dir=mkdtempSync(fileURLToPath(new URL('../../tmp/pi-worker-',import.meta.url)));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const item=(status,result)=>({type:'response.output_item.done',item:{type:'image_generation_call',status,result}});
+  for(const [event,code] of [
+    [undefined,'DRAW_TEXT_ONLY'],
+    [{type:'response.image_generation_call.in_progress'},'DRAW_INCOMPLETE'],
+    [item('failed'),'DRAW_TOOL_FAILED'],
+    [item('completed'),'DRAW_EMPTY_RESULT'],
+    [item('completed','not an image'),'DRAW_FORMAT'],
+    [{type:'response.refusal.done'},'DRAW_REFUSED'],
+  ]){
+    const runtime={getModel:()=>target,async completeSimple(model,context,opts){
+      if(event)opts.onProviderStreamEvent(event);
+      return {usage,stopReason:'stop',content:[{type:'text',text:'secret'}]};
+    }};
+    await assert.rejects(drawImage({selection:target,runtime},dir,params,AbortSignal.timeout(5000)),err=>{
+      assert.equal(err.code,code);
+      assert.equal(err.usage.totalTokens,usage.totalTokens);
+      assert.doesNotMatch(String(err),/secret/);
+      return true;
+    });
+  }
+});
+
+test('delegated edits wait for confirmed receipt then load in the background and never generate without a reference',
+  {timeout:3000},async()=>{
+  const {bot,jobs,receive,sent}=chat({decide:(_,i)=>i===1?draw(0,'edit'):{text:'还在呢'}});
+  const hold=Promise.withResolvers();
+  const loaded=Promise.withResolvers();
+  receive('1','把图改成红色',{referenceKind:'current',loadReference:async()=>{
+    loaded.resolve(sent[0]?.sequence);
+    return hold.promise;
+  }},{mentionedBot:true});
+  assert.equal(await loaded.promise,1);
+  receive('2','还在吗',undefined,{mentionedBot:true});
+  await bot.scheduler.idle();
+  assert.equal(sent[1].replyToId,'2');
+  hold.resolve(undefined);
+  await bot.flush();
+  assert.deepEqual(jobs,[]);
+  assert.equal(sent[2].sequence,2);
+  assert.match(sent[2].segments[0].text,/引用的原图/);
 });

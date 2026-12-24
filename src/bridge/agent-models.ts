@@ -13,6 +13,12 @@ export function codexImages(model:Model<string>){
     model.baseUrl==='https://chatgpt.com/backend-api' && model.input.includes('image');
 }
 
+export function searchBackend(model:Model<string>) {
+  if (model.provider==='openai-codex' && model.api==='openai-codex-responses' &&
+      model.baseUrl==='https://chatgpt.com/backend-api') return 'Codex';
+  if (model.provider==='deepseek' && /^https:\/\/api\.deepseek\.com(?:\/|$)/.test(model.baseUrl)) return 'DeepSeek';
+}
+
 export function defaultModel(settings:SettingsManager):Assignment {
   const provider=settings.getDefaultProvider()??'deepseek';
   return {provider,model:settings.getDefaultModel()??(provider==='deepseek'?'deepseek-flash':'')};

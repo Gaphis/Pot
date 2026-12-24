@@ -1,8 +1,9 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
 import { z } from 'zod';
 import type { QQSender } from '../plugin/qq/gateway.js';
 import { recognitionScope } from '../harness/recognition.js';
+import { JsonWriter } from '../harness/json-writer.js';
 
 const name = z.string().trim().min(1).max(96);
 const member = z.object({
@@ -22,33 +23,41 @@ export const idFor = (key: string) => '#' + Buffer.from(key,'hex').toString('bas
 // quoted messages, free text, an @ target, an image or a matching nickname in another group.
 export class MemberDirectory {
   private readonly members = new Map<string,Member>();
-  private readonly file: string;
-  private readOnly = false;
+  private readonly writer?: JsonWriter;
   private warning = '';
 
-  constructor(file:string) {
-    this.file = file;
-    if (!existsSync(file)) return;
-    try {
-      const state = saved.parse(JSON.parse(readFileSync(file,'utf8')));
-      for (const entry of state.members) this.members.set(entry.key,entry);
-    } catch {
-      this.readOnly = true;
-      this.warning = '成员缓存无法读取，已保留原文件，本次只在内存记录。';
+  constructor(file:string, private readonly capacity=10000, changed=()=>{}) {
+    if (!Number.isSafeInteger(capacity) || capacity < 1) throw new RangeError('Invalid member capacity.');
+    if (existsSync(file)) {
+      try {
+        const state = saved.parse(JSON.parse(readFileSync(file,'utf8')));
+        for (const entry of state.members) this.members.set(entry.key,entry);
+        this.trim();
+      } catch {
+        this.warning = '成员缓存无法读取，已保留原文件，本次只在内存记录。';
+        return;
+      }
     }
+    this.writer = new JsonWriter(file, () => ({version:1,members:[...this.members.values()]}), failed => {
+      this.warning = failed ? '成员缓存写入失败，正在重试。' : '';
+      changed();
+    });
   }
 
-  private save() {
-    if (this.readOnly) return;
-    const tmp = this.file + '.' + randomUUID() + '.tmp';
-    try {
-      writeFileSync(tmp, JSON.stringify({version:1,members:[...this.members.values()]})+'\n',{flag:'wx',mode:0o600});
-      renameSync(tmp,this.file);
-      this.warning = '';
-    } catch {
-      this.warning = '成员缓存写入失败，本次资料保留在内存。';
-      try { rmSync(tmp,{force:true}); } catch { /* Never block message delivery. */ }
-    }
+  flush() { return this.writer?.flush(); }
+
+  resolve(groupId:string,id:string) {
+    const scope=recognitionScope(groupId);
+    const matches=[...this.members.values()].filter(m=>m.scope===scope && idFor(m.key)===id);
+    return matches.length===1 ? matches[0]!.key : undefined;
+  }
+
+  private trim() {
+    if (this.members.size <= this.capacity) return;
+    // Leave headroom so a burst of new speakers doesn't sort the table on every event.
+    const keep = this.capacity - Math.floor(this.capacity / 10);
+    const oldest = [...this.members.values()].sort((a,b)=>a.lastSeen-b.lastSeen);
+    for (const entry of oldest.slice(0,oldest.length-keep)) this.members.delete(entry.key);
   }
 
   observe(groupId:string, userId:string, timestamp:number, sender?:QQSender) {
@@ -68,7 +77,8 @@ export class MemberDirectory {
     }
     current.lastSeen = Math.max(current.lastSeen,timestamp);
     this.members.set(key,current);
-    this.save();
+    this.trim();
+    this.writer?.changed();
     return { id:idFor(key), name:current.card ?? current.username, role:current.role };
   }
 

@@ -86,6 +86,30 @@ test('QQ image cache verifies raw bytes, deduplicates parallel requests and pers
   await assert.rejects(c2.read(fingerprint(png)),{code:'IMAGE_UNAVAILABLE'});
 });
 
+test('concurrent recognition of the same image cannot share another group’s cancellation', {timeout:4000},async t=>{
+  const a=new AbortController(), b=new AbortController(), started=Promise.withResolvers();
+  const cache=new ImageCache(workspace(t),config.imageCache,{
+    ready:true,
+    async describeImage(_digest,signal) {
+      if(signal===a.signal) {
+        started.resolve();
+        await new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason)));
+      }
+      return {summary:'second room',samples:1};
+    },
+  },async()=>png);
+  t.after(()=>{a.abort();cache.close();});
+  const run=(groupId,signal)=>cache.enrich({groupId,attachments:[{id:'x',kind:'image'}]},[source],signal,
+    undefined,()=>{});
+  const first=assert.rejects(run('A',a.signal),{name:'AbortError'});
+  await started.promise;
+  await run('B',b.signal);
+  a.abort();
+  await first;
+  assert.equal(cache.snapshot().recognized,1);
+  assert.equal(cache.snapshot().files,1);
+});
+
 test('Pi receives ordered originals in one isolated album call, without a public link or prior messages',async t=>{
   const dir=workspace(t);
   const files = Array.from({length:5},(_,i)=>Buffer.concat([png,Buffer.from([i])]));

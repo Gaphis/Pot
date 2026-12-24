@@ -1,6 +1,7 @@
 import { imageType } from '../bridge/image-file.js';
 import type { Message, Reply, Segment } from './contracts.js';
 import { isImage } from './image-query.js';
+import { sameRepeatImage } from './repeat-image.js';
 
 export type Original = (message: Message, signal: AbortSignal) => Promise<Buffer | undefined>;
 export interface Pending { message: Message; previous?: Message }
@@ -57,7 +58,8 @@ export class GroupRepeater {
         const first = await this.original(previous, signal);
         if (!first || first.length >= 5 * 1024 * 1024 || !imageType(first)) return;
         const second = await this.original(message, signal);
-        if (!second || !first.equals(second)) return;
+        if (!second || second.length >= 5 * 1024 * 1024 || !imageType(second) ||
+            !await sameRepeatImage(first, second, signal)) return;
         segments.push({ type: 'image', data: second });
       } catch {
         signal.throwIfAborted();

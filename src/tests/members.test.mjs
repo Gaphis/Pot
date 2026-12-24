@@ -39,7 +39,7 @@ test('identity metadata comes from author only, tolerates blank optional fields 
   assert.equal(dm.sender.username,'昵称');
 });
 
-test('historical digests match returning speakers, preserve earlier names and stay isolated per conversation',t=>{
+test('historical digests match returning speakers, preserve earlier names and stay isolated per conversation',async t=>{
   const file=join(workspace(t),'qq-members.local.json');
   const key=createHash('sha256').update(JSON.stringify([gid,id])).digest('hex');
   writeFileSync(file,JSON.stringify({version:1,members:[{scope:recognitionScope(gid),key,count:7,imported:7,lastSeen:1}]}));
@@ -50,6 +50,7 @@ test('historical digests match returning speakers, preserve earlier names and st
   assert.equal(directory.observe(gid,id,5,{}).name,'猫猫');
   assert.equal(directory.observe(gid,id,3,{card:'过期数据'}).name,'猫猫');
   directory.observe('qq:123:group:other',id,5,{username:'另一个群'});
+  await directory.flush();
   const reopened=new MemberDirectory(file);
   const {rows}=reopened.snapshot([gid]);
   assert.equal(rows.length,1);
@@ -95,9 +96,22 @@ test('only allowed senders count, duplicate events do not rename, gate sees just
   assert.equal(calls[0].messages[0].senderName,'组内名');
   assert.match(entries.live[0].label,/组内名/);
   assert.doesNotMatch(JSON.stringify(calls),/invalid|昵称|admin|member-over-twelve|example\.invalid/);
+  await panel.members.flush();
   assert.doesNotMatch(readFileSync(join(dir,'qq-members.local.json'),'utf8'),/today|private|member-over-twelve/);
   await panel.action('qq-access',{groups:[],gateGroups:[],friends:[]});
   assert.equal(panel.snapshot().members.rows.length,0);
+});
+
+test('member snapshots evict least recently seen speakers and flush the latest counts',async t=>{
+  const file=join(workspace(t),'qq-members.local.json');
+  const directory=new MemberDirectory(file,3);
+  for(const [id,time] of [['a',1],['b',2],['c',3],['a',4],['d',5]]) {
+    directory.observe(gid,id,time,{card:'name-'+id});
+  }
+  assert.deepEqual(directory.snapshot([gid]).rows.map(m=>m.card),['name-d','name-a','name-c']);
+  await directory.flush();
+  const saved=new MemberDirectory(file).snapshot([gid]).rows;
+  assert.deepEqual(saved.map(m=>m.count),[1,2,1]);
 });
 
 test('unreadable member file is not overwritten',t=>{

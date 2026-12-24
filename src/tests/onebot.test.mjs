@@ -7,6 +7,8 @@ import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { decode, encode, settings } from '../../bin/plugin/onebot11/codec.js';
+import { OneBot } from '../../bin/plugin/onebot11/index.js';
+import { EventEmitter } from 'node:events';
 import { InMemoryMessages } from '../../bin/harness/services.js';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -57,6 +59,20 @@ test('structured mentions, replies, opaque attachments and text-only output', ()
   const drawing=encode(config,{...reply,segments:[{type:'image',data}]});
   assert.deepEqual(drawing.params.message.map(r=>r.type),['reply','image']);
   assert.equal(drawing.params.message[1].data.file,'base64://'+data.toString('base64'));
+});
+
+test('independent OneBot deliveries match out-of-order echoes and fail pending sends on close',async()=>{
+  const frames=[];
+  const socket=Object.assign(new EventEmitter(),{readyState:1,send(line){frames.push(JSON.parse(line));}});
+  const bot=OneBot.attach({...config,groups:['3','4','6']},socket,()=>assert.fail('not inbound'));
+  const send=id=>bot.send({groupId:'ob11:900:group:'+id,replyToId:'m',segments:[{type:'text',text:'hello'}]},
+    new AbortController().signal);
+  const a=send(3), b=send(4), c=send(6);
+  socket.emit('message',JSON.stringify({echo:frames[1].echo,status:'ok',retcode:0}));
+  await b;
+  const failed=Promise.all([a,c].map(p=>assert.rejects(p,{code:'ONEBOT_DISCONNECTED'})));
+  socket.emit('close');
+  await failed;
 });
 
 test('bounded message store evicts old IDs, preserves group order and respects cutoffs across wraparound', () => {
@@ -115,7 +131,7 @@ async function openPeer(t, send) {
     }
   }
   assert.equal((await next('onebot')).send, send);
-  return { actions, socket, next, closed, proc, push: event => socket.send(JSON.stringify(event)) };
+  return { actions, socket, server, next, closed, proc, push: event => socket.send(JSON.stringify(event)) };
 }
 
 test('OneBot CLI only receives by default and sends no actions', { timeout: 10000 }, async t => {
@@ -142,7 +158,23 @@ test('local WebSocket reuses one connection, correlates echoes and does not retr
   assert.deepEqual(peer.actions.map(a => a.action), ['send_group_msg', 'send_group_msg', 'send_private_msg']);
   assert.equal(peer.actions[0].params.message[1].data.text, 'PI 你好');
   assert.equal(peer.actions[2].params.user_id, 5);
+  const reconnect = once(peer.server,'connection');
   peer.socket.close();
-  assert.equal((await peer.next('error')).code, 'ONEBOT_DISCONNECTED');
+  assert.equal((await peer.next('onebot')).connected,false);
+  const [again, request] = await reconnect;
+  assert.equal(request.headers.authorization,'Bearer fake-key');
+  assert.equal((await peer.next('onebot')).connected,true);
+  const frames = [];
+  again.on('message',data=>{
+    const frame=JSON.parse(data);
+    frames.push(frame);
+    again.send(JSON.stringify({echo:frame.echo,status:'ok',retcode:0}));
+  });
+  again.send(JSON.stringify(group([at(900),text('duplicate')],{message_id:-7})));
+  again.send(JSON.stringify(group([at(900),text('after')],{message_id:-9})));
+  await peer.next('task','completed');
+  assert.deepEqual(frames.map(f=>f.params.message[0].data.id),['-9']);
+  peer.proc.kill('SIGTERM');
+  // The earlier failed delivery still controls the CLI's exit status.
   assert.equal((await peer.closed)[0], 1);
 });

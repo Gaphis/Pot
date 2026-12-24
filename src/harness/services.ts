@@ -81,6 +81,8 @@ export class CapabilityRegistry implements TaskRunner, AssetStore {
     this.workers.set(name, worker);
   }
 
+  supports(name:string) { return this.workers.has(name); }
+
   get(groupId: string, id: string) {
     return this.assets.get(groupId)?.get(id);
   }

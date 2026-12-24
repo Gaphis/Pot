@@ -1,0 +1,99 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { PiProvider } from '../../bin/harness/pi-provider.js';
+import { ModelRouter } from '../../bin/harness/models.js';
+import { loadConfig } from '../../bin/harness/config.js';
+
+const config = loadConfig(new URL('../../config/harness.json',import.meta.url));
+const target = config.profiles.deepseek.main;
+const request = (content, timeoutMs=1000) => ({
+  content, timeoutMs, signal: new AbortController().signal, role:'main', system:'fixture',
+});
+
+// Real child process, synthetic JSONL protocol. No provider, network, or QQ traffic.
+function fixture(t, native=false) {
+  const dir=mkdtempSync(join(tmpdir(),'pot-pi-restart-'));
+  const entry=join(dir,'test-bridge.mjs');
+  writeFileSync(entry,[
+    "import {createInterface} from 'node:readline';",
+    "import {appendFileSync} from 'node:fs';",
+    "const note = x => appendFileSync(new URL('events',import.meta.url),x+'\\n');",
+    "note('boot');",
+    "for await(const line of createInterface({input:process.stdin})){",
+    "  const {id,method,params}=JSON.parse(line);",
+    "  note(method);",
+    "  const send=result=>console.log(JSON.stringify({id,result}));",
+    "  if(method==='hello'){send({protocolVersion:1});continue;}",
+    "  if(method==='selection'){send({provider:'deepseek',model:'fixture',ready:true,images:false,search:false,reasoning:'none'});continue;}",
+    "  const text=params.messages[0].content;",
+    "  if(text==='crash')process.exit(3);",
+    "  if(text==='stall')continue;",
+    "  if(text==='noise'){console.log('sdk diagnostic');console.log(JSON.stringify({id:'older',result:{text:'stale'}}));}",
+    "  send({text:process.env.DEEPSEEK_API_KEY==='test-local'?'ok':'missing',stopReason:'stop'});",
+    "}",
+  ].join('\n'));
+  const saved={POT_PI_BRIDGE:process.env.POT_PI_BRIDGE,DEEPSEEK_API_KEY:process.env.DEEPSEEK_API_KEY};
+  process.env.POT_PI_BRIDGE=entry;
+  process.env.DEEPSEEK_API_KEY='test-local';
+  let pi;
+  try {
+    pi=new PiProvider(native?'pi':{deepseek:true,openai:false});
+  } finally {
+    for (const [key,value] of Object.entries(saved)) {
+      if(value===undefined) delete process.env[key]; else process.env[key]=value;
+    }
+  }
+  const changes=[];
+  pi.onHealth=(ready,selection)=>changes.push([ready,selection?.model]);
+  t.after(async()=>{await pi.close();rmSync(dir,{recursive:true,force:true});});
+  const router=new ModelRouter(config,'deepseek',{deepseek:pi});
+  return {pi,router,changes,events:()=>readFileSync(join(dir,'events'),'utf8').trim().split('\n')};
+}
+
+async function until(predicate) {
+  for(let i=0;i<200;i++) {
+    if(predicate())return;
+    await sleep(25);
+  }
+  assert.fail('bridge state did not change');
+}
+
+test('Pi skips stdout noise and stale IDs, restores a crashed child, never replays paid work', async t=>{
+  const {pi,router,changes,events}=fixture(t);
+  assert.equal((await pi.complete(request('noise'),target)).text,'ok');
+  await assert.rejects(pi.complete(request('crash'),target),{code:'BRIDGE_EXIT'});
+  await until(()=>!router.ready);
+  assert.equal(router.roleReady('main'),false);
+  await assert.rejects(pi.complete(request('during outage'),target),{code:'BRIDGE_EXIT'});
+  await until(()=>router.ready);
+  assert.equal((await pi.complete(request('fresh'),target)).text,'ok');
+  assert.deepEqual(changes.map(x=>x[0]),[false,true]);
+  assert.deepEqual(events(),['boot','complete','complete','boot','hello','complete']);
+});
+
+test('native Pi rechecks selection after idle death, intentional close cancels pending restart',async t=>{
+  const {pi,changes,events}=fixture(t,true);
+  await pi.selection();
+  pi.worker.child.kill('SIGKILL');
+  await until(()=>changes.length===2);
+  assert.deepEqual(changes,[[false,undefined],[true,'fixture']]);
+  assert.deepEqual(events(),['boot','selection','boot','selection']);
+  pi.worker.child.kill('SIGKILL');
+  await until(()=>!pi.ready);
+  await pi.close();
+  await sleep(2200);
+  assert.equal(events().filter(x=>x==='boot').length,2);
+});
+
+test('watchdog terminates a stalled worker and verifies its replacement before accepting requests',async t=>{
+  const {pi,router,events}=fixture(t);
+  await assert.rejects(pi.complete(request('stall',5),target),{code:'BRIDGE_EXIT'});
+  await until(()=>!router.ready);
+  await until(()=>router.ready);
+  assert.equal((await pi.complete(request('after watchdog'),target)).text,'ok');
+  assert.deepEqual(events(),['boot','complete','boot','hello','complete']);
+});

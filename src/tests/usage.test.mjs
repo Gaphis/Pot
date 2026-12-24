@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { UsageMeter } from '../../bin/harness/usage.js';
+import { JsonWriter } from '../../bin/harness/json-writer.js';
 
 function storage(t) {
   const dir = mkdtempSync(fileURLToPath(new URL('../../tmp/usage-test-',import.meta.url)));
@@ -12,6 +13,41 @@ function storage(t) {
 function sample(usage, role = 'interest', failed = false) {
   return { role, target:{ provider:'deepseek',model:'deepseek-flash' }, failed, durationMs:12, usage };
 }
+
+test('continuous updates coalesce on a fixed deadline, including updates during a write', async t=>{
+  const file=storage(t);
+  t.mock.timers.enable({apis:['setTimeout']});
+  let value=0,writes=0;
+  const writer=new JsonWriter(file,()=>{writes++;return {value};},()=>{});
+  for(let i=0;i<50;i++){
+    value++;
+    writer.changed();
+    t.mock.timers.tick(19);
+  }
+  assert.equal(writes,0);
+  assert.equal(existsSync(file),false);
+  t.mock.timers.tick(50);
+  await Promise.resolve();
+  assert.equal(writes,1);
+  value++;
+  writer.changed();
+  await Promise.all([writer.flush(),writer.flush()]);
+  assert.equal(writes,2);
+  assert.deepEqual(JSON.parse(readFileSync(file,'utf8')),{value:51});
+});
+
+test('failed persistence keeps counters in memory and retries without losing updates',async t=>{
+  const parent=storage(t),file=parent+'/ledger.json';
+  const meter=new UsageMeter(file);
+  meter.record(sample({input:7,output:1}));
+  await meter.flush();
+  assert.ok(meter.snapshot().warning);
+  mkdirSync(parent);
+  meter.record(sample({input:8,output:2}));
+  await meter.flush();
+  assert.equal(meter.snapshot().warning,'');
+  assert.equal(new UsageMeter(file).snapshot().all.totalTokens,18);
+});
 
 test('cache rates weight reported input only and usage on failed requests counts once', () => {
   const meter = new UsageMeter();
@@ -29,7 +65,7 @@ test('cache rates weight reported input only and usage on failed requests counts
   assert.equal(recent[1].hitRate,null);
 });
 
-test('Beijing midnight rolls only daily counters, persisted usage excludes recent samples and user content', t => {
+test('Beijing midnight rolls only daily counters, persisted usage excludes recent samples and user content', async t => {
   const file = storage(t);
   t.mock.timers.enable({ apis:['Date'], now:Date.parse('2026-12-19T15:59:59Z') });
   const meter = new UsageMeter(file);
@@ -42,6 +78,7 @@ test('Beijing midnight rolls only daily counters, persisted usage excludes recen
   assert.equal(meter.snapshot().today.calls,0);
   meter.record(sample({input:10,output:1},'main'));
   assert.equal(meter.snapshot().session.calls,23);
+  await meter.flush();
   const { all, today, recent, session, day } = new UsageMeter(file).snapshot();
   assert.equal(day, '2026-12-20');
   assert.equal(all.totalTokens,55);
@@ -52,22 +89,24 @@ test('Beijing midnight rolls only daily counters, persisted usage excludes recen
   if (process.platform !== 'win32') assert.equal(statSync(file).mode & 0o077,0);
 });
 
-test('unreadable history is preserved and a failed disk write does not stop accounting', t => {
+test('unreadable history is preserved and a failed disk write does not stop accounting', async t => {
   const file = storage(t);
   writeFileSync(file,'invalid');
   for (const path of [file, file + '/bad']) {
     const meter = new UsageMeter(path);
     meter.record(sample({input:2,output:1}));
+    await meter.flush();
     assert.ok(meter.snapshot().warning);
     assert.equal(meter.snapshot().session.totalTokens,3);
     assert.equal(readFileSync(file,'utf8'),'invalid');
   }
 });
 
-test('empty or cleared ledger starts from zero and accepts fresh usage without a baseline',t=>{
+test('empty or cleared ledger starts from zero and accepts fresh usage without a baseline',async t=>{
   const file=storage(t);
   const old=new UsageMeter(file);
   old.record(sample({input:240000,cacheRead:128,output:21}));
+  await old.flush();
   rmSync(file);
   const meter=new UsageMeter(file);
   const initial=meter.snapshot();
@@ -80,6 +119,7 @@ test('empty or cleared ledger starts from zero and accepts fresh usage without a
     assert.equal(stat.chat.hitRate,null);
   }
   meter.record(sample({input:5,cacheRead:95,output:10},'main'));
+  await meter.flush();
   const reloaded=new UsageMeter(file).snapshot();
   assert.equal(reloaded.all.totalTokens,110);
   assert.equal(reloaded.all.chat.hitRate,0.95);
@@ -87,7 +127,7 @@ test('empty or cleared ledger starts from zero and accepts fresh usage without a
   assert.equal(reloaded.session.calls,0);
 });
 
-test('only conversational main requests affect chat rates, task totals persist and routing metadata is transient',t=>{
+test('only conversational main requests affect chat rates, task totals persist and routing metadata is transient',async t=>{
   const file=storage(t);
   const meter=new UsageMeter(file);
   for(const task of ['chat','accepted','finished','full']){
@@ -97,6 +137,7 @@ test('only conversational main requests affect chat rates, task totals persist a
   assert.equal(recent[0].routing,'reused');
   assert.equal(session.main.hitRate,0.9);
   assert.equal(session.chat.hitRate,0.9);
+  await meter.flush();
   assert.equal(session.drawingText.calls,3);
   assert.equal(session.hitRate,900/1300);
   assert.equal(session.rows.length,4);
@@ -104,16 +145,18 @@ test('only conversational main requests affect chat rates, task totals persist a
   assert.doesNotMatch(readFileSync(file,'utf8'),/routing|reused|sessionId/);
 });
 
-test('legacy usage without retry counters retains exact chat rates independently of vision',t=>{
+test('legacy usage without retry counters retains exact chat rates independently of vision',async t=>{
   const file=storage(t);
   const initial=new UsageMeter(file);
   initial.record(sample({input:10,cacheRead:90,output:1},'main',true));
+  await initial.flush();
   const data=JSON.parse(readFileSync(file,'utf8'));
   for(const item of [...data.all,...data.today])delete item.retries;
   writeFileSync(file,JSON.stringify(data));
   const meter=new UsageMeter(file);
   meter.record({...sample({input:5,cacheRead:95,output:2},'main'),attempt:2});
   meter.record(sample({input:300,cacheRead:0,output:20},'vision'));
+  await meter.flush();
   const snapshot=new UsageMeter(file).snapshot();
   assert.equal(snapshot.warning,'');
   assert.equal(snapshot.all.chat.hitRate,185/200);

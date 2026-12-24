@@ -6,21 +6,30 @@ import {fingerprint,imageType,readImage} from '../bridge/image-file.js';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
-import { agentRole,BridgeError,piSelection,piTargetFor,usageSchema,webResults } from '../bridge/protocol.js';
+import { agentRole,BridgeError,maxBridgeRequests,piSelection,piTargetFor,usageSchema,webResults,webLinks,webFetchResult,webFetchTask,type WebFetchTask,type PiSelection } from '../bridge/protocol.js';
 import type { ModelProvider, ModelRequest, ModelResult, ModelTarget } from './contracts.js';
 
-// One serial host, one persistent Pi child. The host never imports the Pi SDK.
+type Frame = {id:string; progress?:true; result?:Record<string,unknown>; error?:{code:string;message:string;usage?:unknown}};
+type Pending = { resolve:(frame:Frame)=>void; reject:(error:BridgeError)=>void; progress?:()=>void };
+
+// One persistent Pi process. Only the dispatcher reads stdout, including
+// cancellation acknowledgements, so concurrent calls cannot steal a frame.
 export class PiProvider implements ModelProvider {
-  private readonly child;
-  private readonly lines;
-  private readonly closed;
+  private readonly args: string[];
+  private readonly env: NodeJS.ProcessEnv;
+  private worker: ReturnType<PiProvider['spawnWorker']>;
+  private retry?: NodeJS.Timeout;
+  private failures = 0;
+  private stopped = false;
+  private healthy = true;
+  onHealth?: (ready: boolean, selection?: PiSelection) => void;
+  get ready() { return this.healthy && !this.stopped; }
   private sequence = 0;
-  private busy = false;
   private readonly enabled = new Set<ModelTarget['provider']>();
   private readonly native:boolean;
 
   constructor(enabled: { deepseek: boolean; openai: boolean }|'pi', private readonly imageCache?: string,
-      drawWorker=false) {
+      private readonly drawWorker=false) {
     this.native=enabled==='pi';
     const script = process.env.POT_PI_BRIDGE || fileURLToPath(new URL('../bridge/bridge.js', import.meta.url));
     if (!existsSync(script)) throw new BridgeError('PI_BRIDGE_MISSING', 'Set POT_PI_BRIDGE to the local bridge.js path.');
@@ -28,6 +37,7 @@ export class PiProvider implements ModelProvider {
     if (imageCache && (enabled==='pi'||enabled.deepseek)) args.push('--image-cache', imageCache);
     const env = { ...process.env };
     delete env.ONEBOT_ACCESS_TOKEN;
+    env.POT_PI_PARALLEL = drawWorker ? '0' : '1';
     if(enabled==='pi'){
       args.push('--pi-settings');
       if(drawWorker)args.push('--draw-worker');
@@ -39,16 +49,94 @@ export class PiProvider implements ModelProvider {
       if (!enabled.openai) delete env.OPENAI_API_KEY;
       if (!enabled.deepseek) delete env.DEEPSEEK_API_KEY;
     }
-    this.child = spawn(process.execPath, ['--', ...args], { stdio: ['pipe', 'pipe', 'inherit'], env });
-    this.lines = createInterface({ input: this.child.stdout, crlfDelay: Infinity })[Symbol.asyncIterator]();
-    this.closed = new Promise<void>(resolve => this.child.once('close', () => resolve()));
-    this.child.on('error', () => this.child.stdin.destroy());
-    this.child.stdin.on('error', () => this.child.kill());
+    // The admin process removes provider keys from process.env after startup.
+    this.args = ['--', ...args];
+    this.env = env;
+    this.worker = this.spawnWorker();
+  }
+
+  private spawnWorker() {
+    const child = spawn(process.execPath, this.args, { stdio: ['pipe', 'pipe', 'inherit'], env: this.env });
+    const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+    const closed = new Promise<void>(resolve => child.once('close', () => resolve()));
+    const pending = new Map<string,Pending>();
+    const worker = { child, pending, closed, started: Date.now() };
+    let noise = 0;
+    lines.on('line', line => {
+      let frame: Frame | undefined;
+      try { frame = JSON.parse(line); } catch { /* A diagnostic can precede a valid response. */ }
+      if (typeof frame?.id === 'string' && frame.id.startsWith('cancel-')) return;
+      const request = frame && pending.get(frame.id);
+      if (!request || !frame) {
+        if (pending.size && ++noise > 16) {
+          for (const item of pending.values()) item.reject(new BridgeError('PROTOCOL_ERROR','Too many unexpected bridge frames.'));
+          pending.clear();
+          child.kill('SIGKILL');
+        }
+        return;
+      }
+      noise = 0;
+      if (frame.progress===true && !frame.result && !frame.error) {
+        request.progress?.();
+        return;
+      }
+      pending.delete(frame.id);
+      request.resolve(frame);
+    });
+    const lost = () => {
+      for (const request of pending.values()) request.reject(new BridgeError('BRIDGE_EXIT','Pi bridge exited.'));
+      pending.clear();
+      if (this.worker !== worker || this.stopped || this.drawWorker || this.retry) return;
+      if (this.healthy) {
+        if (Date.now() - worker.started >= 60000) this.failures = 0;
+        this.healthy = false;
+        this.onHealth?.(false);
+      }
+      this.scheduleRestart();
+    };
+    child.once('close', lost);
+    child.once('error', lost);
+    child.stdin.on('error', () => child.kill('SIGKILL'));
+    child.stdout.once('end', () => {
+      if (!this.stopped && child.exitCode === null) child.kill('SIGKILL');
+    });
+    return worker;
+  }
+
+  private scheduleRestart() {
+    if (this.stopped || this.retry || this.drawWorker) return;
+    const delay = Math.min(30000, 1000 * 2 ** Math.min(this.failures++, 5));
+    this.retry = setTimeout(async () => {
+      this.retry = undefined;
+      if (this.stopped) return;
+      try {
+        const worker = this.worker = this.spawnWorker();
+        const selection = this.native ? await this.selection() : undefined;
+        if (!this.native) {
+          await this.exchange('hello', undefined, AbortSignal.timeout(12000), 12000,
+            data => z.object({protocolVersion:z.literal(1)}).parse(data));
+        }
+        if (this.stopped || worker !== this.worker || this.retry || worker.child.exitCode !== null) return;
+        this.healthy = true;
+        this.onHealth?.(true, selection);
+      } catch {
+        // Only the handshake is retried. Never replay an interrupted billable request.
+        this.worker.child.kill('SIGKILL');
+        this.scheduleRestart();
+      }
+    }, delay);
+    this.retry.unref();
   }
 
   async selection() {
+    const worker = this.worker;
     const result=await this.exchange('selection',undefined,AbortSignal.timeout(12000),12000,
-      data=>piSelection.parse(data));
+      data=>piSelection.parse(data)).catch(error => {
+        // An invalid startup handshake can leave a live but unusable process.
+        if (!(error instanceof BridgeError && error.code === 'BUSY')) worker.child.kill('SIGKILL');
+        throw error;
+      });
+    this.enabled.clear();
     for(const role of agentRole.options){
       const target=piTargetFor(result,role);
       if(target.ready)this.enabled.add(target.provider);
@@ -74,15 +162,19 @@ export class PiProvider implements ModelProvider {
       }
     }
     const { system, signal, content, timeoutMs } = request;
-    const jsonObject = !request.imageSha256 && target.provider==='deepseek' && ['main','interest'].includes(request.role) ? true : undefined;
-    const params = { ...target, role:this.native?request.role:undefined,system, jsonObject,
+    const jsonObject = !request.imageSha256 && !request.scheduleTools && target.provider==='deepseek' && ['main','interest','mention','personality'].includes(request.role) ? true : undefined;
+    const params = { ...target, role:this.native||request.scheduleTools?request.role:undefined,system, jsonObject,
+      webSearch:request.webSearch,scheduleTools:request.scheduleTools,
       sessionId:this.native && target.provider==='openai-codex'?request.cacheSessionId:undefined,
       imageSha256: request.imageSha256, messages: [{ role: 'user', content }], timeoutMs };
     return this.exchange('complete',params,signal,timeoutMs,(result,usage)=>{
       if (result.stopReason !== 'stop') throw new BridgeError('INCOMPLETE', 'Model response was truncated.', usage);
       if (typeof result.text !== 'string') throw new BridgeError('PROTOCOL_ERROR','Missing text.');
-      return {text:result.text,usage,samples:typeof result.samples==='number'?result.samples:undefined};
-    });
+      const sources = request.webSearch ? webLinks.safeParse(result.sources) : undefined;
+      if (sources && !sources.success) throw new BridgeError('WEB_SEARCH_RESPONSE','Invalid search links.',usage);
+      return {text:result.text,usage,samples:typeof result.samples==='number'?result.samples:undefined,
+        ...(sources ? {sources:sources.data} : {})};
+    },request.onProgress);
   }
 
   // Drawing may take minutes. Never monopolize the chat bridge or put image
@@ -117,48 +209,59 @@ export class PiProvider implements ModelProvider {
     return this.exchange('search',{query,timeoutMs},signal,timeoutMs,result=>webResults.parse(result.results));
   }
 
+  async webFetch(task:WebFetchTask,signal:AbortSignal) {
+    const params = webFetchTask.safeParse(task);
+    if (!params.success) throw new BridgeError('WEBFETCH_BLOCKED','Invalid page request.');
+    return this.exchange('webfetch',params.data,signal,(params.data.timeout ?? 15)*1000,
+      result=>webFetchResult.parse(result));
+  }
+
   async listModels(provider:ModelTarget['provider'],signal:AbortSignal) {
     if (!this.enabled.has(provider)) return [];
     return this.exchange('models',{provider},signal,5000,result=>
       z.array(z.object({id:z.string().min(1).max(200)})).parse(result).map(m=>m.id));
   }
 
-  private async exchange<T>(method:'complete'|'draw'|'search'|'models'|'selection',params:object|undefined,signal:AbortSignal,timeoutMs:number,
-      decode:(result:Record<string,unknown>,usage:ModelResult['usage'])=>T):Promise<T> {
-    if (this.busy) throw new BridgeError('BUSY', 'Pi is already serving a request.');
+  private async exchange<T>(method:'complete'|'draw'|'search'|'webfetch'|'models'|'selection'|'hello',params:object|undefined,signal:AbortSignal,timeoutMs:number,
+      decode:(result:Record<string,unknown>,usage:ModelResult['usage'])=>T,progress?:()=>void):Promise<T> {
+    const worker = this.worker;
+    const {child, pending} = worker;
+    if (this.stopped || (!this.healthy && method !== 'selection' && method !== 'hello') ||
+        !child.stdin.writable) throw new BridgeError('BRIDGE_EXIT','Pi bridge unavailable.');
+    if (pending.size >= maxBridgeRequests) throw new BridgeError('BUSY','Bridge capacity reached.');
     signal.throwIfAborted();
     const id = String(++this.sequence);
-    const send = (frame: object) => this.child.stdin.write(JSON.stringify(frame) + '\n');
+    const send = (frame: object) => child.stdin.write(JSON.stringify(frame) + '\n');
     const cancel = () => {
       send({ id: 'cancel-' + id, method: 'cancel', params: { id } });
-      if(method==='draw')setTimeout(()=>this.child.kill(),3000).unref();
+      if(method==='draw')setTimeout(()=>child.kill('SIGKILL'),3000).unref();
     };
     // The bridge times out the SDK call. Also bound the wait for a stalled process.
-    const watchdog = setTimeout(() => this.child.kill(), timeoutMs + 5000);
-    this.busy = true;
+    const watchdog = setTimeout(() => child.kill('SIGKILL'), timeoutMs + 5000);
     try {
-      send({ id, method, params });
-      signal.addEventListener('abort', cancel, { once: true });
-      while (true) {
-        const line = await this.lines.next();
-        if (line.done) throw new BridgeError('BRIDGE_EXIT', 'Pi bridge exited.');
-        const frame = JSON.parse(line.value);
-        if (frame.id !== id && frame.id?.startsWith('cancel-')) continue;
-        if (frame.id !== id) throw new BridgeError('PROTOCOL_ERROR', 'Unexpected bridge response.');
-        const usage = usageSchema.safeParse(frame.error?.usage ?? frame.result?.usage).data;
-        if (signal.aborted) throw new BridgeError('CANCELLED', 'Cancelled by host.', usage);
-        if (frame.error) throw new BridgeError(frame.error.code, frame.error.message, usage);
-        return decode(frame.result,usage);
-      }
+      const frame = await new Promise<Frame>((resolve,reject) => {
+        pending.set(id,{resolve,reject,progress});
+        send({ id, method, params });
+        signal.addEventListener('abort', cancel, { once: true });
+      });
+      const usage = usageSchema.safeParse(frame.error?.usage ?? frame.result?.usage).data;
+      if (signal.aborted) throw new BridgeError('CANCELLED', 'Cancelled by host.', usage);
+      if (frame.error) throw new BridgeError(frame.error.code, frame.error.message, usage);
+      if (!frame.result) throw new BridgeError('PROTOCOL_ERROR','Missing bridge result.');
+      return decode(frame.result,usage);
     } finally {
-      this.busy = false;
+      pending.delete(id);
       clearTimeout(watchdog);
       signal.removeEventListener('abort', cancel);
     }
   }
 
   async close() {
-    this.child.stdin.end();
-    await this.closed;
+    this.stopped = true;
+    clearTimeout(this.retry);
+    const {child,closed} = this.worker;
+    child.stdin.end();
+    const force = setTimeout(() => child.kill('SIGKILL'), 3000);
+    try { await closed; } finally { clearTimeout(force); }
   }
 }

@@ -36,6 +36,7 @@ type Job={
   active:()=>boolean;
   controller:AbortController;
   finish:(image:Buffer|undefined,signal:AbortSignal)=>Promise<void>;
+  loadReference?:(signal:AbortSignal)=>Promise<Buffer|undefined>;
   acknowledged:boolean;
 };
 type Lane={queue:Job[]; worker?:Promise<void>; blocked:Map<string,number>};
@@ -106,7 +107,7 @@ export class DrawingQueues {
     return true;
   }
 
-  offer(request:DrawingRequest,active:Job['active'],finish:Job['finish']):Admission {
+  offer(request:DrawingRequest,active:Job['active'],finish:Job['finish'],loadReference?:Job['loadReference']):Admission {
     if (!this.provider(request)) return {status:'unavailable'};
     const lane=this.lanes[request.model?'named':'regular'];
     const now=Date.now(),owner=drawOwner(request);
@@ -118,7 +119,7 @@ export class DrawingQueues {
       return {status:'full'};
     }
     lane.blocked.clear();
-    const job:Job={request,active,finish,controller:new AbortController(),acknowledged:false};
+    const job:Job={request,active,finish,loadReference,controller:new AbortController(),acknowledged:false};
     const waiting=lane.queue.length;
     lane.queue.push(job);
     this.changed();
@@ -158,8 +159,14 @@ export class DrawingQueues {
       if (signal.aborted || !job.active())return;
       const provider=this.provider(job.request);
       if(provider){
-        const data=await provider.generate(job.request,signal);
-        if(Buffer.isBuffer(data) && ['image/png','image/jpeg'].includes(imageType(data)??'')) image=data;
+        if(job.loadReference){
+          job.request.referenceImage=await job.loadReference(signal);
+          if(signal.aborted || !job.active())return;
+        }
+        if(!job.loadReference || job.request.referenceImage){
+          const data=await provider.generate(job.request,signal);
+          if(Buffer.isBuffer(data) && ['image/png','image/jpeg'].includes(imageType(data)??'')) image=data;
+        }
       }
     } catch { /* A provider error must not reveal its address or credentials. */ }
     if (signal.aborted) return;

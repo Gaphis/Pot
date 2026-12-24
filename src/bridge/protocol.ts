@@ -8,8 +8,15 @@ export const modelSchema = z.strictObject({
   maxTokens: z.int().min(1).max(8192).default(1024),
 });
 export const maxFrameBytes = 4 * 1024 * 1024;
+export const maxParallelRequests = 4;
+// Chat, delegated jobs, automatic image descriptions and both drawing captions
+// have independent schedulers. Each can have one Pi call per running job.
+export const maxBackgroundRequests = 2;
+export const maxVisionRequests = 2;
+export const maxMentionRequests = 4;
+export const maxBridgeRequests = maxParallelRequests + maxBackgroundRequests + maxVisionRequests + maxMentionRequests + 2;
 // The bridge publishes model metadata only. Credentials and OAuth never cross JSONL.
-export const agentRole=z.enum(['main','interest','memory','rag','vision','detail','compact','mainCompact','draw']);
+export const agentRole=z.enum(['main','interest','memory','rag','vision','detail','compact','mainCompact','draw','web','mention','personality']);
 export type AgentRole=z.infer<typeof agentRole>;
 export const thinkingLevel=z.enum(['off','minimal','low','medium','high','xhigh','max']);
 // A level-only assignment follows changes to the inherited model.
@@ -19,7 +26,7 @@ export const agentAssignments=z.partialRecord(agentRole,z.union([
 ]));
 export type AgentAssignments=z.infer<typeof agentAssignments>;
 export const inheritFrom:Partial<Record<AgentRole,AgentRole>>={
-  compact:'interest',mainCompact:'main',detail:'vision',draw:'main',
+  compact:'interest',mainCompact:'main',detail:'vision',draw:'main',web:'main',mention:'interest',personality:'main',
 };
 const piTarget = modelSchema.omit({maxTokens:true}).extend({
   reasoning:modelSchema.shape.reasoning.unwrap(),ready:z.boolean(),images:z.boolean(),search:z.boolean(),
@@ -36,6 +43,25 @@ export const maxImageBatch = 8;
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 export const webQuery = z.string().trim().min(1).max(180)
   .refine(q=>!/[\p{Cc}\p{Cf}]|@|:\/\/|\bsk-[\w-]{8,}|(?:token|secret|api[_-]?key|rkey)\s*[:=]|\d{8,}|[a-f0-9]{24,}/iu.test(q));
+// Validate both the initial URL and every redirect. DNS checks happen on
+// the connection itself, after this syntactic check.
+export const publicPage = z.string().max(2048).refine(raw=>{
+  if (!/^https?:\/\//i.test(raw) || /[\s\\\p{Cc}\p{Cf}]/u.test(raw) || !URL.canParse(raw)) return false;
+  const u = new URL(raw);
+  if (u.username || u.password || u.port || !/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(u.hostname) ||
+      /(?:^|\.)(?:local|localhost|internal|lan|home|arpa|onion|invalid|test)$/i.test(u.hostname)) return false;
+  if (/(?:^|\.)(?:qpic\.cn|qlogo\.cn|multimedia\.nt\.qq\.com\.cn)$/i.test(u.hostname)) return false;
+  try {
+    return !/(?:token|api.?key|secret|password|auth|signature|rkey|skey|session|access.?key|cookie|ticket|[?&](?:key|sig|code))=|\b(?:sk-|gh[pousr]_|github_pat_)[\w-]{8,}|[\p{Cc}\p{Cf}]/iu.test(decodeURIComponent(raw));
+  } catch { return false; }
+}).transform(raw=>{const u=new URL(raw);u.hash='';return u.href;}).pipe(z.string().max(2048));
+export const webLinks = z.array(z.object({title:z.string().min(1).max(180),url:publicPage})).max(6);
+export type WebLink = z.infer<typeof webLinks>[number];
+const webFormat = z.enum(['markdown','text','html']);
+export const webFetchTask = z.strictObject({
+  url: publicPage, format: webFormat.optional(), timeout: z.int().min(1).max(60).optional(),
+});
+export type WebFetchTask = z.infer<typeof webFetchTask>;
 export const webResult = z.object({
   title:z.string().min(1).max(180),
   url:z.string().max(2048).refine(s=>{
@@ -48,6 +74,11 @@ export const webResult = z.object({
 });
 export const webResults = z.array(webResult).max(6);
 export type WebResult = z.infer<typeof webResult>;
+export const webFetchResult = z.strictObject({
+  url:publicPage, format:webFormat, title:z.string().max(180), contentType:z.string().max(120),
+  content:z.string().min(1).max(48000), truncated:z.boolean(),
+});
+export type WebFetchResult = z.infer<typeof webFetchResult>;
 const search = z.strictObject({query:webQuery,timeoutMs:z.int().min(1).max(30000).default(10000)});
 const draw = z.strictObject({
   sessionId:z.uuidv4().optional(),
@@ -57,6 +88,8 @@ const draw = z.strictObject({
 export type DrawParams=z.infer<typeof draw>;
 const completion = modelSchema.extend({
   role:agentRole.optional(),
+  webSearch:z.literal(true).optional(),
+  scheduleTools:z.enum(['initial','update','cancel','result']).optional(),
   sessionId:z.uuidv4().optional(),
   jsonObject: z.boolean().optional(),
   imageSha256: z.union([digest, z.array(digest).min(2).max(maxImageBatch)
@@ -76,6 +109,7 @@ export const requestSchema = z.discriminatedUnion('method', [
   z.strictObject({ id, method: z.literal('complete'), params: completion }),
   z.strictObject({ id, method: z.literal('draw'), params: draw }),
   z.strictObject({ id, method: z.literal('search'), params: search }),
+  z.strictObject({ id, method: z.literal('webfetch'), params: webFetchTask }),
   z.strictObject({ id, method: z.literal('cancel'), params: z.strictObject({ id }) }),
 ]);
 

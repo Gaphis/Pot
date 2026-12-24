@@ -175,10 +175,11 @@ details.usage{display:block;padding:0 25px;margin-bottom:22px}
 
 #members{font-size:13px;margin:9px 0;min-width:0;max-width:100%}
 #members summary{cursor:pointer;color:var(--mint);font-weight:600}
-#drawAccess{border-top:1px solid var(--line);margin-top:16px;padding-top:14px;font-size:13px}
-#drawAccess summary{cursor:pointer;font-weight:600;color:var(--mint)}
-#drawForm,.drawItem{display:flex;gap:8px;align-items:center;margin-top:10px}
-#drawForm .input{flex:1;min-width:0}
+#drawAccess,#personalityAccess,#scheduled{border-top:1px solid var(--line);margin-top:16px;padding-top:14px;font-size:13px}
+#drawAccess summary,#personalityAccess summary,#scheduled summary{cursor:pointer;font-weight:600;color:var(--mint)}
+#drawForm,#personalityForm,.drawItem{display:flex;gap:8px;align-items:center;margin-top:10px}
+#drawForm .input,#personalityForm .input{flex:1;min-width:0}
+#personalityRows,#scheduleRows{max-height:210px;overflow:auto}
 .memoryActions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
 .memoryActions button{font-size:13px}
 #comfyMemory{border-bottom:1px solid var(--line);margin-bottom:12px}

@@ -93,6 +93,26 @@ test('regular and named work run simultaneously, each strictly FIFO and serial, 
   assert.equal(bot.gateHistories.size+bot.mainHistories.size,0);
 });
 
+test('a delivered image releases the lane while another group remains busy',async()=>{
+  const {bot,submit,pending,sent}=setup();
+  submit(1);
+  submit(2);
+  await bot.scheduler.idle();
+  const hold=Promise.withResolvers();
+  bot.scheduler.enqueue('direct','other-room',[],async()=>{await hold.promise;return 'observed';});
+  await tick();
+  pending[0].work.resolve(png);
+  await tick();
+  assert.equal(sent.filter(r=>r.sequence===2).length,1);
+  assert.equal(bot.scheduler.busy,true);
+  assert.equal(pending[1].id,'2');
+  pending[1].work.resolve(png);
+  await tick();
+  assert.equal(bot.drawings.snapshot().regular.running,false);
+  hold.resolve();
+  await bot.flush();
+});
+
 test('each lane allows five waiters, only a full lane cools repeated rejections for 60 seconds',async t=>{
   t.mock.timers.enable({apis:['Date'],now:1000});
   const {bot,submit,sent,started,calls,pending}=setup();

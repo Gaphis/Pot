@@ -1,6 +1,6 @@
 import { ModelRuntime, SettingsManager } from '@earendil-works/pi-coding-agent';
 import { agentRole,piSelection,type PiSelection } from './protocol.js';
-import { codexImages,defaultModel,readAssignments,resolveAssignment,thinkingOptions } from './agent-models.js';
+import { codexImages,defaultModel,readAssignments,resolveAssignment,thinkingOptions,searchBackend } from './agent-models.js';
 import { configurePiNetwork } from './pi-network.js';
 
 // Run only inside Pi Bridge. Use the same profile, credential store, model
@@ -26,7 +26,7 @@ export async function loadPiSettings() {
     return {provider,model:model||'unconfigured',ready,reasoning:level==='off'?'none':level,
       ...(ready && codexOAuth && selected && codexImages(selected) && {imageGeneration:true as const}),
       images:ready && !!selected?.input.includes('image'),
-      search:ready && provider==='deepseek' && /^https:\/\/api\.deepseek\.com(?:\/|$)/.test(selected!.baseUrl)};
+      search:ready && !!searchBackend(selected!) && (provider!=='openai-codex' || codexOAuth)};
   }
   const agents=Object.fromEntries(resolved.map(([role,m])=>[role,target(m)]));
   const selection=piSelection.parse({...target(defaults),...(resolved.length&&{agents})});

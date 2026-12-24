@@ -226,13 +226,16 @@ test('Pi web frame isolates its login steps, lists native providers and persists
   assert.equal(settings.defaultProvider,'deepseek');
   assert.equal(settings.defaultModel,'deepseek-flash');
   const assignments={main:{thinkingLevel:'high'},interest:{...ds,model:'deepseek-v4-pro'},vision:selected,
-    detail:{thinkingLevel:'off'},compact:{thinkingLevel:'high'}};
+    detail:{thinkingLevel:'off'},compact:{thinkingLevel:'high'},web:selected,mention:selected,personality:selected};
   await call('agents/save',{agents:assignments});
   const routes=await call('agents');
   assert.deepEqual(routes.defaultModel,selected);
   assert.deepEqual(routes.agents,assignments);
-  assert.deepEqual(routes.inheritFrom,{compact:'interest',mainCompact:'main',detail:'vision',draw:'main'});
-  assert.equal(routes.roles.length,9);
+  assert.deepEqual(routes.inheritFrom,{compact:'interest',mainCompact:'main',detail:'vision',draw:'main',web:'main',mention:'interest',personality:'main'});
+  assert.equal(routes.roles.length,12);
+  assert.ok(routes.roles.includes('personality'));
+  assert.ok(routes.roles.includes('mention'));
+  assert.ok(routes.roles.includes('web'));
   assert.ok(routes.providers.find(p=>p.id==='deepseek').models.some(m=>m.images && m.id===selected.model));
   assert.deepEqual(routes.providers.find(p=>p.id==='deepseek').models.find(m=>m.id===selected.model).levels,flash.levels);
   for(const agents of [{draw:selected},{vision:assignments.interest},{detail:assignments.interest},

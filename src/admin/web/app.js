@@ -161,6 +161,64 @@ function control(text, handler, className='') {
   return b;
 }
 
+const scheduledTime=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit',
+  hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
+function showScheduledTasks(){
+  const {rows=[],warning}=state.scheduledTasks??{};
+  const count=rows.filter(row=>row.due!==null).length;
+  $('scheduleCount').textContent='待执行 '+count+' · 执行中 '+rows.filter(row=>row.status==='running').length;
+  $('scheduleNote').textContent=warning||(!state.sending?'等待会话开启回复。':
+    state.official?'QQ 主动推送可能受限。关闭回复会暂停任务，关闭读取会清除该会话的任务。':'这里只显示当前可回复会话的任务状态。');
+  const status={waiting:'等待执行',running:'执行中',sent:'已发送',cancelled:'已停止',interrupted:'上次中断',failed:'执行失败'};
+  $('scheduleRows').replaceChildren(...rows.map(row=>{
+    const line=element('div','','drawItem');
+    const detail=element('div','');
+    const kind=row.kind==='reminder'?'提醒':'主 Agent';
+    detail.append(element('b',kind+' #'+row.id+' · '+scopeTitle(row.group)));
+    detail.append(element('small',(status[row.status]||'未成功 · '+row.status)+
+      (row.due?' · 下次 '+scheduledTime.format(row.due):row.last?' · '+scheduledTime.format(row.last):'')));
+    line.append(detail);
+    return line;
+  }));
+}
+function personalityBot(){
+  return state?.phase==='online' && state.identity ? (state.official?'qq:':'ob11:')+state.identity.id : '';
+}
+function authorizePersonality(target,label){
+  const bot=personalityBot();
+  if(!bot || !confirm('确认允许 '+label+' 在此机器人的所有可回复会话中修改全局人设并重启服务？'))return false;
+  return act('personality-grant',{bot,...target},'人格更新权限已保存');
+}
+$('personalityForm').onsubmit=async e=>{
+  e.preventDefault();
+  const userId=$('personalityUser').value.trim();
+  if(!userId)return;
+  if(await authorizePersonality({userId},userId))$('personalityUser').value='';
+};
+function showPersonalityAccess(){
+  const access=state.personality;
+  $('personalityAccess').hidden=!access;
+  if(!access)return;
+  const bot=personalityBot();
+  const {accounts,available,warning}=access;
+  $('personalityCount').textContent=accounts.length?'已授权 '+accounts.length+' 项':'无人授权';
+  $('personalityHint').textContent=state.official
+    ? '可在「实时消息 → 发言者」按成员授权，或填写当前机器人的用户 OpenID。请核对短 ID，昵称可能重复。'
+    : '输入 OneBot 机器人收到的发送者 QQ 号。';
+  $('personalityForm').hidden=!bot || !available || !!warning;
+  $('personalityUser').placeholder=state.official?'用户 OpenID（非 QQ 号）':'发送者 QQ 号';
+  $('personalityNote').textContent=warning||(!available?'当前系统不支持自动重启，更新已停用。':
+    !bot?'连接机器人后可添加授权。':'更新模型将读取当前人设和请求。建议私聊发送，避免在群内公开人设。');
+  $('personalityRows').replaceChildren(...accounts.map(a=>{
+    const row=element('div','','drawItem');
+    const info=element('div','');
+    const member=state.members?.rows.find(m=>m.scope===a.scope && m.id===a.id);
+    info.append(element('b',[member?.card||member?.username,a.id].filter(Boolean).join(' · ')));
+    info.append(element('small',a.bot+' · '+(a.scope?scopeTitle(a.scope):'手动指定')));
+    row.append(info,control('撤销',()=>act('personality-revoke',{grant:a.grant},'授权已撤销')));
+    return row;
+  }));
+}
 let drawSignature='';
 $('comfyOffload').onclick=()=>act('comfy-release',{mode:'vram'});
 $('comfyFree').onclick=()=>act('comfy-release',{mode:'all'});
@@ -321,7 +379,7 @@ function showMembers() {
   if (!$('members').open) return;
   const table = document.createElement('table');
   const header = table.createTHead().insertRow();
-  for (const title of ['会话','群名片 / 昵称','画像','成员短 ID','角色','头像字段','发言数','历史名称']) {
+  for (const title of ['会话','群名片 / 昵称','画像','成员短 ID','人格更新','角色','头像字段','发言数','历史名称']) {
     header.append(element('th',title));
   }
   const body = table.createTBody();
@@ -336,7 +394,15 @@ function showMembers() {
     if(profile)cell.append(control('v'+profile.revision+' · '+(profile.running?'刷新中':profile.pending+' 条待处理'),
       ()=>openProfile(d.key,profile.key)));
     else cell.textContent='—';
-    for (const v of [r.id,role[r.role],r.avatar?'有':null,r.count,r.aliases.join('、')]) tr.insertCell().textContent=v||'—';
+    tr.insertCell().textContent=r.id;
+    const access=tr.insertCell();
+    const grant=state.personality?.accounts.find(a=>a.scope===r.scope && a.id===r.id);
+    if(grant)access.append(control('撤销',()=>act('personality-revoke',{grant:grant.grant},'授权已撤销')));
+    else if(d?.read && personalityBot() && state.personality?.available && !state.personality.warning)
+      access.append(control('授权',()=>authorizePersonality({group:d.key,id:r.id},
+        [scopeTitle(r.scope),r.card||r.username,r.id].filter(Boolean).join(' · '))));
+    else access.textContent='—';
+    for (const v of [role[r.role],r.avatar?'有':null,r.count,r.aliases.join('、')]) tr.insertCell().textContent=v||'—';
   }
   $('memberTable').replaceChildren(table);
 }
@@ -372,13 +438,22 @@ function display() {
   const rows = state.entries.live;
   const a = state.aggregation;
   $('aggregation').textContent = '普通群聊静默 ' + a.windowMs / 1000 + ' 秒或满 ' + a.maxBatch + ' 条提交，最长等 ' + a.maxWaitMs / 1000 +
-    ' 秒。门控和主回复各有独立上下文。';
+    ' 秒。门控和主回复各有独立上下文。' + (state.scheduling ?
+      '最多同时处理 ' + state.scheduling.parallelGroups + ' 个会话，普通批次等待超过 ' + state.scheduling.maxBatchAgeMs / 1000 + ' 秒只保留上下文。' : '');
+  for (const task of state.background??[]) {
+    const w=task.web;
+    const pages=w?.candidates?'（已尝试 '+w.attempted+'/'+w.candidates+'，已读 '+w.pages+' 页）':'';
+    $('aggregation').textContent+='　'+labelText(task.group)+' · '+task.name+' · '+task.stage+pages;
+  }
   $('profile').textContent = state.modelReady ? state.model : '模型未就绪';
   $('profile').title = state.profile==='pi' ? 'Pi · '+state.provider+' / '+state.model : state.model;
   const web=state.webSearch;
   $('searchStats').hidden=!web;
-  if (web) $('searchStats').textContent='联网搜索 · DeepSeek · 本次请求 '+web.calls+
-    ' · 有结果 '+web.found+' · 无结果 '+web.empty+' · 失败 '+web.failed+' · 已拦截 '+web.blocked+' · 按次计费';
+  if (web) $('searchStats').textContent=('fetches' in web
+    ? 'WebFetch · '+(state.agentModels?.web?.model??state.model)+' · 委托 '+web.calls+' · 搜索 '+web.searches+' · 读取 '+web.fetches
+    : '联网搜索 · DeepSeek · 本次请求 '+web.calls)+
+    ' · 有结果 '+web.found+' · 无结果 '+web.empty+' · 失败 '+web.failed+' · 已拦截 '+web.blocked+
+    ('partial' in web?' · 部分成功 '+web.partial+' · 已取消 '+web.cancelled:'');
   const images = state.official && state.images;
   $('imageStats').hidden = !images;
   const vision=state.agentModels?.vision;
@@ -458,7 +533,7 @@ function display() {
 const number = new Intl.NumberFormat('zh-CN');
 const percent = new Intl.NumberFormat('zh-CN', { style:'percent', maximumFractionDigits:1 });
 const ranges = { today:'今日合计', session:'本次运行', all:'累计用量' };
-const roles = { draw:'普通绘图',mainCompact:'主回复压缩', detail:'原图补查', compact:'门控压缩', vision:'原图识别', interest:'兴趣', main:'主回复', rag:'检索', memory:'记忆' };
+const roles = { personality:'人格更新',mention:'@ 关联抽取',web:'WebFetch',draw:'普通绘图',mainCompact:'主回复压缩', detail:'原图补查', compact:'门控压缩', vision:'原图识别', interest:'兴趣', main:'主回复', rag:'检索', memory:'记忆' };
 let range='today';
 function parts(row) {
   const split = row.hitRate != null;
@@ -488,7 +563,7 @@ function usageTable(container, rows, recent) {
     const name = tr.insertCell();
     const label=row.role==='main' ? ({chat:'主回复',accepted:'主回复 · 绘图接单',finished:'主回复 · 成图配文',full:'主回复 · 队满说明'}[row.task]??'主回复 · 未细分') : roles[row.role];
     name.append(element('b', row.gateGroup ? (row.role === 'interest' ? '仅门控' : label) + ' · ' + scopeTitle(row.gateGroup) : label), element('small',row.provider + ' / ' + row.model));
-    if(recent && row.routing)name.append(element('small',row.routing==='first'?'首次使用会话标识':'沿用会话标识'));
+    if(recent && row.routing)name.append(element('small',row.routing==='first'?'本次运行首次使用该标识':'沿用会话标识'));
     if (recent && row.failed) name.append(element('small','失败','error'));
     if (row.retries) name.append(element('small',recent?'重试':'含重试 '+row.retries+' 次'));
     const values = [recent ? row.durationMs + ' ms' : number.format(row.calls), data.uncached, data.cacheRead,
@@ -499,19 +574,20 @@ function usageTable(container, rows, recent) {
   container.replaceChildren(table);
 }
 function showGateContexts() {
-  const rows = [...(state.gateContexts??[]),...(state.mainContexts??[]).map(r=>({...r,main:true}))];
+  const rows = [...(state.gateContexts??[]),...(state.mainContexts??[]).map(r=>({...r,main:true})),
+    ...(state.mentionContexts??[]).map(r=>({...r,mention:true}))];
   $('gateUsage').hidden = !rows.length;
   if (!rows.length) return;
-  $('gateLimit').textContent = '门控 ' + number.format(state.gateContextTokens) + ' · 主回复 ' + number.format(state.mainContextTokens) + ' Token，分别在约 90% 时压缩';
+  $('gateLimit').textContent = '门控 ' + number.format(state.gateContextTokens) + ' · 主回复 ' + number.format(state.mainContextTokens) + ' · @ 关联抽取 ' + number.format(state.mentionContextTokens??256000) + ' Token，分别在约 90% 时压缩';
   const table = document.createElement('table');
   const head = table.createTHead().insertRow();
-  for (const title of ['会话','当前保留条数','上次提交条数','上次输入 Token','摘要覆盖条数','压缩次数','其中模型压缩','超长批次截短']) head.append(element('th',title));
+  for (const title of ['会话','启动后恢复条数','当前保留条数','上次提交条数','上次输入 Token','摘要覆盖条数','压缩次数','其中模型压缩','超长批次截短']) head.append(element('th',title));
   const body = table.createTBody();
   const observed = new Set(state.observations.map(o => o.label));
   for (const r of rows) {
     const tr = body.insertRow();
-    const mode = r.main?'主回复':observed.has(r.label)?'门控（只读）':'门控';
-    for (const value of [mode + ' · ' + scopeTitle(r.label), number.format(r.retained),number.format(r.messages),
+    const mode = r.mention?'@ 关联抽取':r.main?'主回复':observed.has(r.label)?'门控（只读）':'门控';
+    for (const value of [mode + ' · ' + scopeTitle(r.label), number.format(r.restored??0), number.format(r.retained),number.format(r.messages),
       r.inputTokens == null ? '—' : number.format(r.inputTokens), number.format(r.summarized),number.format(r.compactions),
       number.format(r.refined),number.format(r.clippedBatches)]) {
       tr.insertCell().textContent = value;
@@ -531,8 +607,8 @@ function showUsage() {
   if (!$('usage').open) return;
   const ratio=r=>r.hitRate==null?'暂无样本':(r.hitRate*100).toFixed(2)+'%（'+number.format(r.calls)+' 次）';
   $('cacheBreakdown').textContent=[['门控','interest'],['主回复','main'],['绘图接单与配文','drawingText'],
-    ['原图识别','vision'],['原图补查','detail'],['普通绘图','draw'],['画像与记忆','memory'],['检索','rag'],
-    ['门控压缩','compact'],['主回复压缩','mainCompact']].map(([name,key])=>name+' '+ratio(totals[key]))
+    ['原图识别','vision'],['原图补查','detail'],['普通绘图','draw'],['画像与记忆','memory'],['检索','rag'],['@ 关联抽取','mention'],['人格更新','personality'],
+    ['门控压缩','compact'],['主回复压缩','mainCompact'],['WebFetch','web']].map(([name,key])=>name+' '+ratio(totals[key]))
     .concat('全部角色 '+ratio(totals)).join(' · ');
   showGateContexts();
   for (const b of $('period').children) b.setAttribute('aria-pressed',b.dataset.range === range);
@@ -542,6 +618,7 @@ function showUsage() {
     (totals.failed ? ' · 失败 ' + totals.failed + ' 次' : '');
   const warnings = [usage.warning, totals.missing ? totals.missing + ' 次调用未返回用量，未计入 Token 总数。' : '',
     totals.unclassified ? '有 ' + number.format(totals.unclassified) + ' 个输入 Token 未拆分缓存。' : ''].filter(Boolean);
+  if (state.contextWarning) warnings.push(state.contextWarning);
   $('usageWarning').hidden = !warnings.length;
   $('usageWarning').textContent = warnings.join(' ');
   if (totals.rows.length) usageTable($('roleUsage'), totals.rows, false);
@@ -555,6 +632,8 @@ function update(data, init) {
   state = data;
   $('piOpen').hidden=!data.piWeb;
   scopeNames = new Map(data.dialogues.map(d=>[d.scope,peerTitle(d)]));
+  showScheduledTasks();
+  showPersonalityAccess();
   showDrawTokens();
   showUsage();
   if (init) {

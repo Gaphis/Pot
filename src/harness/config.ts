@@ -1,12 +1,13 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { configSchema, personaSchema } from './contracts.js';
+import {z} from 'zod';
 
 function createMissing(path: string, value: unknown) {
   if (existsSync(path)) return;
   try {
-    writeFileSync(path, JSON.stringify(value, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+    writeFileSync(path, typeof value==='string' ? value : JSON.stringify(value, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
   }
@@ -18,7 +19,9 @@ export function initLocalConfig(folder: string) {
   if (!existsSync(harness)) {
     createMissing(harness, JSON.parse(readFileSync(resolve(folder, 'harness.defaults.json'), 'utf8')));
   }
-  createMissing(resolve(folder, 'persona.local.json'), { persona: '' });
+  createMissing(resolve(folder, 'persona.local.md'), '');
+  createMissing(resolve(folder, 'persona.local.json'), { ref: 'persona.local.md' });
+  createMissing(resolve(folder, 'personality-access.local.json'), { accounts:[], handled:[] });
   createMissing(resolve(folder, 'onebot.json'), {
     url: 'ws://127.0.0.1:6700/', selfId: '', groups: [], friends: [],
   });
@@ -29,6 +32,31 @@ export function initLocalConfig(folder: string) {
   });
 }
 
+const manifest=personaSchema.omit({persona:true}).extend({
+  ref:z.string().regex(/^[\p{L}\p{N}_-][\p{L}\p{N}_. -]*\.md$/u),
+});
+
+// A ref names a Markdown file next to the card. A chat request cannot
+// supply a file path. Only the validated manifest controls the reference.
+export function readPersonality(file:string) {
+  const {personaFile}=JSON.parse(readFileSync(file,'utf8'));
+  const cardPath=resolve(dirname(file),personaFile);
+  const raw=readFileSync(cardPath,'utf8');
+  const card=JSON.parse(raw);
+  if(!Object.hasOwn(card,'ref')){
+    // Read old cards without silently rewriting a user's configuration.
+    if(personaFile==='persona.local.json' && card.persona==='')card.persona='你是群聊助手。';
+    return {card:personaSchema.parse(card)};
+  }
+  const {ref,participation}=manifest.parse(card);
+  const path=resolve(dirname(cardPath),ref);
+  const stat=lstatSync(path);
+  if(!stat.isFile() || stat.size>65536)throw new Error('Invalid personality Markdown file.');
+  const source=readFileSync(path,'utf8');
+  const persona=source.trimEnd() || '你是群聊助手。';
+  return {card:personaSchema.parse({persona,participation}),path,source,cardPath,raw};
+}
+
 export function loadConfig(path: string | URL) {
   const file = typeof path === 'string' ? path : fileURLToPath(path);
   const folder = dirname(file);
@@ -37,7 +65,5 @@ export function loadConfig(path: string | URL) {
   }
   const { personaFile, ...settings } = JSON.parse(readFileSync(path, 'utf8'));
   if (personaFile === undefined) return configSchema.parse(settings);
-  const card = JSON.parse(readFileSync(resolve(folder, personaFile), 'utf8'));
-  if (personaFile === 'persona.local.json' && card?.persona === '') card.persona = '你是群聊助手。';
-  return configSchema.parse({ ...settings, ...personaSchema.parse(card) });
+  return configSchema.parse({ ...settings, ...readPersonality(file).card });
 }

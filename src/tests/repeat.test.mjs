@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { test } from 'node:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -7,6 +8,7 @@ import { Controller } from '../../bin/admin/controller.js';
 import { ImageCache } from '../../bin/admin/images.js';
 import { loadConfig } from '../../bin/harness/config.js';
 import { Harness } from '../../bin/harness/harness.js';
+import { sameRepeatImage } from '../../bin/harness/repeat-image.js';
 import { ModelRouter } from '../../bin/harness/models.js';
 import { QQGateway, translate } from '../../bin/plugin/qq/gateway.js';
 import { gate } from './role-fixtures.mjs';
@@ -134,6 +136,81 @@ test('images require the same bytes and caption, never a matching label or URL',
   host.receive(post('4','b','caption',image('new-id')));
   await host.flush();
   assert.deepEqual(sent[0].segments,[{type:'text',text:'caption'},{type:'image',data:png}]);
+});
+
+test('PNG sticker, recompressed photo from the same sender, then another member repeating the sticker',async t=>{
+  const pixels=Buffer.alloc(96*96*3);
+  for(let i=0;i<96*96;i++){
+    pixels[i*3]=2*(i%96);
+    pixels[i*3+1]=2*Math.floor(i/96);
+    pixels[i*3+2]=110;
+  }
+  const encode=codec=>execFileSync('ffmpeg',[
+    '-v','error','-f','rawvideo','-s','96x96','-pix_fmt','rgb24','-i','pipe:0',
+    '-frames:v','1','-threads','1','-c:v',codec,'-f','image2pipe','pipe:1',
+  ],{input:pixels});
+  const sticker=encode('png'),photo=encode('mjpeg');
+  const {host,sent}=setup(t,{repeatImage:async m=>m.id==='2'?photo:sticker});
+  for (const [id,userId] of [['1','a'],['2','a'],['3','b']]) {
+    host.receive(post(id,userId,id==='2'?'':'〔表情包〕',image(id)));
+    await host.flush();
+  }
+  assert.deepEqual(sent.map(r=>r.sourceIds),[['2','3']]);
+  assert.deepEqual(sent[0].segments,[{type:'image',data:sticker}]);
+  // A tiny changed region can carry the entire meaning of a sticker.
+  for(let y=60;y<65;y++)pixels.fill(255,3*(y*96+5),3*(y*96+10));
+  assert.equal(await sameRepeatImage(sticker,encode('png'),new AbortController().signal),false);
+  assert.equal(await sameRepeatImage(gif,Buffer.concat([gif,gif]),new AbortController().signal),false);
+});
+
+test('a second GIF repeats while vision is blocked in a previous window and suppresses the stale reply',
+  {timeout: 4000}, async t => {
+    const dir = mkdtempSync(join(tmpdir(),'pot-blocked-vision-'));
+    const started = Promise.withResolvers(), release = Promise.withResolvers(), delivered = Promise.withResolvers();
+    const downloads = [], calls = [], replies = [];
+    const cache = new ImageCache(dir, config.imageCache, {
+      async describeImage() {
+        started.resolve();
+        await release.promise;
+        return {summary:'GIF', samples:2};
+      },
+    }, async ({id}) => { downloads.push(id); return gif; });
+    const sources = m => [{id:m.attachments[0].id,url:'unused'}];
+    const h = new Harness({...config,maxBatch:1}, {
+      models:{async ask(role){calls.push(role);return gate(false,'普通闲聊');}},
+      repeatImage:(m,s)=>cache.original(m,m.attachments[0].id,sources(m),s),
+      output:{async send(reply){replies.push(reply);delivered.resolve();}},
+    });
+    t.after(async () => { release.resolve(); await h.stop(); cache.close(); rmSync(dir,{recursive:true,force:true}); });
+    const push = id => h.receive(post(id,id,'',image(id)),(m,s)=>cache.enrich(m,sources(m),s,undefined,()=>{}));
+    push('a');
+    await started.promise;
+    push('b');
+    await delivered.promise;
+    assert.equal(replies[0].replyToId,'b');
+    assert.deepEqual(replies[0].segments,[{type:'image',data:gif}]);
+    release.resolve();
+    await h.flush();
+    assert.deepEqual(downloads,['a','b']);
+    assert.equal(replies.length,1);
+    assert.deepEqual(calls,[]);
+  });
+
+test('cancelling a queued repeat also aborts its independent original lookup', async t => {
+  const started=Promise.withResolvers(), release=Promise.withResolvers();
+  const {host,sent}=setup(t,{repeatImage:async (_,signal)=>{
+    started.resolve(signal);
+    await release.promise;
+    return png;
+  }});
+  host.receive(post('1','a','',image('i')));
+  host.receive(post('2','b','',image('j')));
+  const signal=await started.promise;
+  host.cancelGroups(()=>true);
+  assert.ok(signal.aborted);
+  release.resolve();
+  await host.flush();
+  assert.equal(sent.length,0);
 });
 
 test('failed original reads and non-replayable QQ elements do not produce placeholder replies', async t => {

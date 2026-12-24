@@ -4,6 +4,8 @@ import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
 import type { Context, Model, ModelThinkingLevel } from '@earendil-works/pi-ai';
 import { gifInfo, imageLimit, readImage } from './image-file.js';
 import { motionFrames } from './gif.js';
+import { SearchSources } from './search.js';
+import {scheduleDefinitions,scheduleTool} from '../harness/timing.js';
 import type { loadPiSettings } from './pi-settings.js';
 import { agentRole,BridgeError,piTargetFor,type Completion,type Provider,type TokenUsage } from './protocol.js';
 
@@ -63,9 +65,8 @@ function legacyModels(){
 
 export function createPi(enabled: { deepseek: boolean; openai: boolean }, imageCache?: string,
     native?:Awaited<ReturnType<typeof loadPiSettings>>) {
-  // The bridge is single-flight. Reuse one recognition-only Pi context for its lifetime,
-  // independently of the chat contexts. Never retain image bytes between completions.
-  const recognition: Context = { messages: [] };
+  // Concurrent recognition calls must never overwrite each other's image blocks.
+  const recognition: Context[] = [];
   const models = native?.runtime ?? legacyModels();
 
   function list(provider: Provider) {
@@ -76,9 +77,14 @@ export function createPi(enabled: { deepseek: boolean; openai: boolean }, imageC
     }));
   }
 
-  async function complete(request: Completion, signal: AbortSignal) {
+  async function complete(request: Completion, signal: AbortSignal, progress?:()=>void) {
     const {provider}=request;
     const chosen=native && piTargetFor(native.selection,request.role??'main');
+    const search = request.webSearch ? new SearchSources() : undefined;
+    if (search && (request.role!=='web' || !chosen?.search || provider!=='openai-codex' ||
+        request.imageSha256 || request.jsonObject)) {
+      throw new BridgeError('DISABLED','Hosted search is restricted to the web agent.');
+    }
     const reasoning=chosen?.reasoning??request.reasoning;
     const model = models.getModel(provider, request.model);
     if (!model) throw new BridgeError('UNKNOWN_MODEL', 'Model not found in the Pi catalog.');
@@ -103,7 +109,14 @@ export function createPi(enabled: { deepseek: boolean; openai: boolean }, imageC
     }
     // A caption or detailed inspection must never overwrite the recognition
     // prompt, nor install a multimodal request in a chat socket's history.
-    const context = request.imageSha256 && request.role==='vision' ? recognition : contextFor(request,model);
+    const vision = request.imageSha256 && request.role === 'vision';
+    let context = contextFor(request,model);
+    if(request.scheduleTools){
+      if(request.role!=='main'||request.imageSha256||request.jsonObject||request.webSearch){
+        throw new BridgeError('DISABLED','Schedule tools require a Main chat turn.');
+      }
+      context.tools=scheduleDefinitions(request.scheduleTools);
+    }
     let samples: number | undefined;
     if (request.imageSha256) {
       const current = request.messages[0];
@@ -131,6 +144,7 @@ export function createPi(enabled: { deepseek: boolean; openai: boolean }, imageC
       signal.throwIfAborted();
       samples = images.length;
       const question={type:'text' as const,text};
+      if (vision) context = recognition.pop() ?? {messages:[]};
       context.systemPrompt = request.system;
       context.messages[0] = { role:'user', timestamp: Date.now(),
         content:provider==='openai-codex' && request.role==='detail' ? [...images,question] : [question,...images] };
@@ -146,19 +160,28 @@ export function createPi(enabled: { deepseek: boolean; openai: boolean }, imageC
         sessionId:provider==='openai-codex'?request.sessionId:undefined,
         transport:provider==='openai-codex' && (request.imageSha256 ||
           (request.role!=='interest' && request.role!=='main'))?'sse':undefined,
-        onPayload: request.imageSha256 && provider==='deepseek' ? originalDetail : request.jsonObject ? payload =>
+        onPayload: search ? payload=>Object.assign(payload as object,{
+          tools:[{type:'web_search',external_web_access:true}],
+          include:['reasoning.encrypted_content','web_search_call.action.sources'],
+          tool_choice:'auto',parallel_tool_calls:false,
+        }) : request.imageSha256 && provider==='deepseek' ? originalDetail : request.jsonObject ? payload =>
           Object.assign(payload as object,{response_format:{type:'json_object'}}) : undefined,
         signal,
         maxTokens: request.maxTokens,
         maxRetries: 0,
         reasoning: level === 'off' ? undefined : level,
-        onResponse: res => { status = res.status; },
-        onProviderStreamEvent: event => { cacheReported ||= reportsCache(event); },
+        onResponse: res => { status = res.status; progress?.(); },
+        onProviderStreamEvent: event => {
+          cacheReported ||= reportsCache(event);
+          search?.capture(event);
+          progress?.();
+        },
       });
     } finally {
       if (request.imageSha256) {
         const turn = context.messages[0];
         if (turn?.role === 'user') turn.content = request.messages[0]!.content;
+        if (vision) recognition.push(context);
       }
     }
     const { input, output, cacheRead, cacheWrite, totalTokens } = response.usage;
@@ -169,6 +192,20 @@ export function createPi(enabled: { deepseek: boolean; openai: boolean }, imageC
     if (signal.aborted) {
       const reason = signal.reason;
       throw new BridgeError(reason instanceof BridgeError ? reason.code : 'CANCELLED', 'Request aborted.', usage);
+    }
+    if(request.scheduleTools && (response.stopReason==='toolUse'||response.stopReason==='stop')){
+      const calls=response.content.filter(block=>block.type==='toolCall');
+      if(calls.length || response.stopReason==='toolUse'){
+        const call=calls[0];
+        if(calls.length!==1 || !call || call.argumentsError || !context.tools?.some(t=>t.name===call.name)
+            || Object.hasOwn(call.arguments,'action')){
+          throw new BridgeError('INVALID_MAIN_SCHEMA','Unexpected scheduling call.',usage);
+        }
+        const parsed=scheduleTool.safeParse({...call.arguments,action:call.name.slice('schedule_'.length)});
+        if(!parsed.success)throw new BridgeError('INVALID_MAIN_SCHEMA','Invalid scheduling arguments.',usage);
+        return {provider,model:model.id,reasoning:levelName(level),stopReason:'stop',usage,
+          text:JSON.stringify({schedule:parsed.data}),durationMs:Math.round(performance.now()-started)};
+      }
     }
     if (response.stopReason !== 'stop' && response.stopReason !== 'length') {
       // Provider errors may contain headers, request bodies or credentials.
@@ -185,7 +222,7 @@ export function createPi(enabled: { deepseek: boolean; openai: boolean }, imageC
     return {
       provider, model: model.id, reasoning: levelName(level), text,
       stopReason: response.stopReason,
-      usage, samples,
+      usage, samples, ...(search ? {sources:search.results(usage)} : {}),
       durationMs: Math.round(performance.now() - started),
     };
   }

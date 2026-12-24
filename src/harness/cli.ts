@@ -1,8 +1,14 @@
 import { createInterface } from 'node:readline';
 import { parseArgs } from 'node:util';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { retryDelay } from '../network/retry.js';
+import type { Message } from './contracts.js';
 import { BridgeError } from '../bridge/protocol.js';
 import { loadConfig } from './config.js';
+import { MentionAgent } from './mention.js';
 import { Harness } from './harness.js';
+import { ScheduledTasks } from './scheduled-tasks.js';
+import {resolve,dirname} from 'node:path';
 import { ModelRouter } from './models.js';
 import { PiProvider } from './pi-provider.js';
 import { UsageMeter } from './usage.js';
@@ -43,6 +49,8 @@ async function run() {
     : undefined;
   const pi = receiveOnly ? undefined : new PiProvider(enabled);
   const meter = new UsageMeter();
+  const schedules=values.onebot && !receiveOnly ?
+    new ScheduledTasks(resolve(dirname(values.onebot),'scheduled-tasks.local.sqlite')) : undefined;
   try {
     const models = new ModelRouter(config, profile, {
       deepseek: pi, openai: pi,
@@ -52,14 +60,16 @@ async function run() {
     let onlineSince=Date.now();
     const bot = new Harness(config, {
       onlineSince:()=>onlineSince,
-      models, memory: knowledge, search: knowledge,
+      mentions:onebot?new MentionAgent(models,config):undefined,
+      models,schedules, memory: knowledge, search: knowledge,
       messages: onebot ? new InMemoryMessages(256) : undefined,
       output: onebot ?? {
         async send(reply) { emit({ type: 'reply', ...reply }); },
       },
       onDecision(event) { emit({ type: 'gate', ...event }); },
+      onSkip(_group,code,count) { emit({type:'dropped',code,count}); },
       onTask(task) {
-        emit({ type: 'task', ...task });
+        emit({ type: 'task', ...task, state:task.outcome==='deferred'?'deferred':task.state });
         if (task.state === 'failed') process.exitCode = 1;
       },
     });
@@ -69,24 +79,40 @@ async function run() {
       process.once('SIGINT', stop);
       process.once('SIGTERM', stop);
       try {
-        await onebot.listen(message => {
+        const receive = (message: Message) => {
           if (receiveOnly) {
             if (!message.isSelf && bot.messages.append(message)) emit({ type: 'received', id: message.id });
             return;
           }
-          if (bot.scheduler.pendingCount >= 32) {
-            emit({ type: 'dropped', code: 'QUEUE_FULL' });
-            return;
-          }
           try { bot.receive(message); }
           catch { emit({ type: 'error', code: 'INVALID_MESSAGE' }); }
-        }, () => {
-          onlineSince=Date.now();
-          emit({ type: 'onebot', connected: true, send: values['onebot-send'] });
-        }, controller.signal);
+        };
+        let attempt = 0;
+        while (!controller.signal.aborted) {
+          onlineSince = 0;
+          try {
+            await onebot.listen(receive, () => {
+              onlineSince = Date.now();
+              schedules?.bind(onebot.destinations(),bot.runScheduled.bind(bot));
+              emit({ type: 'onebot', connected: true, send: values['onebot-send'] });
+            }, controller.signal);
+          } catch (error) {
+            if (!(error instanceof BridgeError) || error.code !== 'ONEBOT_DISCONNECTED') throw error;
+            if (onlineSince && Date.now() - onlineSince >= 60000) attempt = 0;
+            const retryMs = retryDelay(attempt++);
+            emit({ type: 'onebot', connected: false, retryMs });
+            // Cancel outstanding deliveries, retaining the bounded inbound ID history.
+            schedules?.bind([]);
+            await bot.stop();
+            await sleep(retryMs, undefined, { signal: controller.signal }).catch(error => {
+              if (!controller.signal.aborted) throw error;
+            });
+          }
+        }
       } finally {
         process.off('SIGINT', stop);
         process.off('SIGTERM', stop);
+        schedules?.bind([]);
         await bot.stop();
       }
       return;
@@ -105,6 +131,7 @@ async function run() {
   } finally {
     const { session } = meter.snapshot();
     emit({ type: 'usage', session });
+    await schedules?.close();
     await pi?.close();
   }
 }

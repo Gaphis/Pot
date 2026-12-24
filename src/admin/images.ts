@@ -28,9 +28,11 @@ async function atomic(path: string, data: Buffer | string) {
 export class ImageCache {
   private readonly items = new Map<string, Item>();
   private readonly contexts = new Map<string, RecognitionContext>();
-  private readonly pending = new Map<string, Promise<string>>();
+  private readonly pending = new Map<string, Map<string, Promise<string>>>();
   // Keys are the scoped, normalized messages held by the bounded message store.
   private readonly bindings = new WeakMap<Message,Map<string,string>>();
+  private readonly originals = new WeakMap<Message,Map<string,Promise<Buffer>>>();
+  private readonly writes = new Map<string,Promise<Item>>();
   private readonly details = new Map<string, {digests:string[]; results:Finding[]}>();
   private readonly counters = { recognized:0, reused:0, failed:0, detailCalls:0, detailHits:0, detailFailures:0 };
   private bytes = 0;
@@ -82,7 +84,7 @@ export class ImageCache {
   private context(scope: string) {
     let context = this.contexts.get(scope);
     if (!context) {
-      context = new RecognitionContext();
+      context = new RecognitionContext(this.models.visionSession?.(scope));
       this.contexts.set(scope,context);
     }
     return context;
@@ -106,10 +108,9 @@ export class ImageCache {
       rmSync(join(this.root,digest+'.bin'),{force:true});
       this.items.delete(digest);
       for(const [key,v] of this.details) if(v.digests.includes(digest))this.details.delete(key);
-      if (item.scope) {
-        const ctx = this.contexts.get(item.scope);
-        ctx?.forget('image',digest);
-        if (ctx?.stats().records === 0) this.contexts.delete(item.scope);
+      for (const [scope,ctx] of this.contexts) {
+        ctx.forget('image',digest);
+        if (ctx.stats().records === 0) this.contexts.delete(scope);
       }
       this.bytes -= item.size;
     }
@@ -125,6 +126,14 @@ export class ImageCache {
   }
 
   private async store(bytes:Buffer,digest:string) {
+    const existing = this.writes.get(digest);
+    if (existing) return existing;
+    const write = this.storeOnce(bytes, digest);
+    this.writes.set(digest, write);
+    try { return await write; } finally { this.writes.delete(digest); }
+  }
+
+  private async storeOnce(bytes:Buffer,digest:string) {
     let item = this.items.get(digest);
     if (!item || !existsSync(join(this.root,digest+'.bin'))) {
       if (item) { this.items.delete(digest); this.bytes -= item.size; }
@@ -150,15 +159,22 @@ export class ImageCache {
     if(!message.attachments.some(a=>a.id===id))return;
     const digest=this.bindings.get(message)?.get(id);
     if(digest)return (await this.read(digest)).bytes;
+    let loading = this.originals.get(message);
+    const pending = loading?.get(id);
+    if (pending) return pending;
     const source=sources?.find(s=>s.id===id);
     if(!source)return;
-    const bytes=await this.download(source,signal);
-    signal.throwIfAborted();
-    const key=await this.rememberDrawing(bytes);
-    let files=this.bindings.get(message);
-    if(!files)this.bindings.set(message,files=new Map());
-    files.set(id,key);
-    return bytes;
+    if (!loading) this.originals.set(message, loading = new Map());
+    const task = this.download(source,signal).then(async bytes => {
+      signal.throwIfAborted();
+      const key=await this.rememberDrawing(bytes);
+      let files=this.bindings.get(message);
+      if(!files)this.bindings.set(message,files=new Map());
+      files.set(id,key);
+      return bytes;
+    });
+    loading.set(id, task);
+    try { return await task; } finally { loading.delete(id); }
   }
 
   private async recognize(bytes: Buffer, digest: string, signal: AbortSignal, scope: string, group?: string) {
@@ -242,27 +258,23 @@ export class ImageCache {
 
   async enrich(message: Message, sources: QQImage[], signal: AbortSignal, group: string | undefined,
       report: (view: ImageView) => void) {
-    // Called by the serial task scheduler after allowlist filtering and message deduplication.
+    // Different groups can run concurrently after permission checks and deduplication.
     for (const source of sources) {
       signal.throwIfAborted();
       const asset = message.attachments.find(a => a.id === source.id);
       if (!asset) continue;
       let digest: string | undefined;
       try {
-        const known=this.bindings.get(message)?.get(source.id);
-        const bytes = known ? (await this.read(known)).bytes : await this.download(source,signal);
+        const bytes = await this.original(message, source.id, [source], signal);
         signal.throwIfAborted();
+        if (!bytes) throw new Error('Image unavailable.');
         const type = imageType(bytes);
         if (!type) throw new Error('Unsupported image.');
         asset.kind = type;
         digest = fingerprint(bytes);
-        let files=this.bindings.get(message);
-        if(!files)this.bindings.set(message,files=new Map());
-        files.set(asset.id,digest);
         this.prune();
         const frames = type === 'image/gif' ? gifInfo(bytes)?.frames : undefined;
         if(this.models.roleReady?.('vision')===false){
-          await this.store(bytes,digest);
           report({digest,summary:'原图已缓存，识别模型未就绪。',frames,path:asset.path});
           continue;
         }
@@ -272,10 +284,13 @@ export class ImageCache {
           if (old.scope) this.contexts.get(old.scope)?.forget('image',digest);
           old.summary = undefined;
         }
-        const running = this.pending.get(digest);
+        // Share a completed cache entry, never another conversation's cancellation signal.
+        let pending = this.pending.get(digest);
+        if (!pending) this.pending.set(digest,pending=new Map());
+        const running = pending.get(message.groupId);
         const reused = !!running || !!this.items.get(digest)?.summary;
         const task = running ?? this.recognize(bytes,digest,signal,recognitionScope(message.groupId),group);
-        if (!running) this.pending.set(digest,task);
+        if (!running) pending.set(message.groupId,task);
         try {
           const summary = await task;
           signal.throwIfAborted();
@@ -283,7 +298,10 @@ export class ImageCache {
           if (reused) this.counters.reused++;
           report({digest,summary,reused,frames,samples:this.items.get(digest)?.samples,...(asset.path && {path:asset.path})});
         } finally {
-          if (!running) this.pending.delete(digest);
+          if (!running) {
+            pending.delete(message.groupId);
+            if (!pending.size) this.pending.delete(digest);
+          }
         }
       } catch (err) {
         signal.throwIfAborted();

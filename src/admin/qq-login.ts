@@ -74,6 +74,12 @@ export function sealForMachine(bytes:Buffer) {
   return {scheme:useWindows ? 'dpapi' : 'local-key',sealed:blob.toString('base64')};
 }
 
+export function openForMachine(data: {scheme:string; sealed:string}) {
+  if (data.scheme !== (useWindows ? 'dpapi' : 'local-key')) throw new Error('Unexpected machine protector');
+  const blob = Buffer.from(data.sealed, 'base64');
+  return useWindows ? windowsProtect(blob, 'Unprotect') : openLocal(blob);
+}
+
 export class QQLoginStore {
   private readonly file: string;
   constructor(dir: string) {

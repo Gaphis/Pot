@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { modelSchema, type TokenUsage } from '../bridge/protocol.js';
+import { maxParallelRequests, modelSchema, type TokenUsage, type WebFetchTask, type WebFetchResult, type WebLink, type WebResult } from '../bridge/protocol.js';
 
 const id = z.string().min(1).max(128);
 const messageId = z.string().min(1).max(512);
@@ -52,6 +52,10 @@ export const configSchema = personaSchema.extend({
   botId: id,
   windowMs: z.int().min(1).max(60000), maxBatch: z.int().min(1).max(64),
   maxWaitMs: z.int().min(1).max(300000).default(15000),
+  scheduling: z.strictObject({
+    parallelGroups: z.int().min(1).max(maxParallelRequests).default(maxParallelRequests),
+    maxBatchAgeMs: z.int().min(1000).max(600000).default(60000),
+  }).prefault({}),
   profileRefresh:z.strictObject({
     hours:z.int().min(1).max(168), mergeSeconds:z.int().min(1).max(3600),
     cooldownMinutes:z.int().min(1).max(1440), dailyCalls:z.int().min(0).max(10000),
@@ -74,7 +78,10 @@ export const configSchema = personaSchema.extend({
 export type Config = z.infer<typeof configSchema>;
 
 export interface ModelRequest {
-  role: Role | 'vision' | 'detail' | 'compact' | 'mainCompact';
+  role: Role | 'vision' | 'detail' | 'compact' | 'mainCompact' | 'web' | 'mention' | 'personality';
+  webSearch?: true;
+  scheduleTools?:import('./timing.js').SchedulePhase;
+  onProgress?: () => void;
   cacheSessionId?:string;
   imageSha256?: string | string[];
   // Transient generated image, never serialized into a bridge frame.
@@ -86,10 +93,14 @@ export interface ModelRequest {
 }
 export interface ModelResult {
   text: string;
+  sources?: WebLink[];
   samples?: number;
   usage?: TokenUsage;
 }
 export interface ModelProvider {
+  readonly ready?: boolean;
+  webFetch?(task: WebFetchTask, signal: AbortSignal): Promise<WebFetchResult>;
+  search?(query: string, signal: AbortSignal): Promise<WebResult[]>;
   complete(request: ModelRequest, target: ModelTarget): Promise<ModelResult>;
   generate?(model:string,prompt:string,original:Buffer|undefined,signal:AbortSignal,sessionId?:string):Promise<{image:Buffer;usage?:TokenUsage}>;
   listModels?(provider:ModelTarget['provider'],signal:AbortSignal):Promise<string[]>;
@@ -119,17 +130,16 @@ export const capabilitySchema = z.strictObject({
 export type CapabilityRequest = z.infer<typeof capabilitySchema>;
 export interface AssetStore { get(groupId: string, id: string): AssetRef | undefined }
 export interface TaskRunner {
+  supports?(name:string):boolean;
   run(groupId: string, request: CapabilityRequest, signal: AbortSignal): Promise<AssetRef>;
 }
 export type Segment = { type: 'text'; text: string } | { type: 'asset'; asset: AssetRef } | {type:'image';data:Buffer};
-export interface Reply {
+export type Reply = {
   groupId: string;
-  replyToId: string;
   repeat?: true;
-  sequence?:1|2;
-  reference?:string;
   sourceIds: string[];
   segments: Segment[];
-}
+} & ({proactive?:false;replyToId:string;sequence?:1|2;reference?:string} |
+     {proactive:true;replyToId?:never;sequence?:never;reference?:never});
 export interface Delivery { id:string; reference?:string }
 export interface OutputAdapter { send(reply: Reply, signal: AbortSignal): Promise<void | Delivery> }

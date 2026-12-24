@@ -20,6 +20,14 @@ export const credentialsSchema = z.strictObject({
 });
 export type Access = z.infer<typeof accessSchema>;
 export type Credentials = z.infer<typeof credentialsSchema>;
+// Only shared by automatic reconnects of one authenticated account. Never persisted.
+export interface QQSession {
+  appId?: string;
+  id?: string;
+  seq?: number;
+  name?: string;
+  refreshed?: boolean;
+}
 const receiveScope = z.enum(['all', 'only_mention', 'mention_and_context']);
 export type ReceiveScope = z.infer<typeof receiveScope> | 'restricted' | 'unknown';
 export type Peer = { kind: 'group' | 'friend'; id: string };
@@ -40,7 +48,7 @@ export type Hooks = {
   allowReply: (groupId: string) => boolean;
   membership: (group: string, joined: boolean) => void;
   scopeChanged: (group: string, scope: ReceiveScope) => void;
-  failed: (message: string, retryable: boolean) => void;
+  failed: (message: string, retryable: boolean, minimumDelay?: number) => void;
 };
 
 const attachment = z.object({
@@ -175,7 +183,7 @@ export function translate(appId: string, type: string, payload: unknown) {
 
 type Json = Record<string, unknown>;
 class QQFailure extends Error {
-  constructor(message: string, readonly apiCode?: number) { super(message); }
+  constructor(message: string, readonly apiCode?: number, readonly status?: number) { super(message); }
 }
 
 // Fixed OpenAPI origin. Never follow a redirect with a secret or return a raw error body.
@@ -197,7 +205,7 @@ async function api(path: string, token: string, body: Json | undefined, signal: 
       res.on('error', reject);
       res.on('end', () => {
         try { resolve({ status: res.statusCode ?? 0, data: JSON.parse(raw) }); }
-        catch { reject(new QQFailure('腾讯接口返回异常，HTTP ' + res.statusCode)); }
+        catch { reject(new QQFailure('腾讯接口返回异常，HTTP ' + res.statusCode, undefined, res.statusCode)); }
       });
     });
     req.on('error', reject);
@@ -206,7 +214,7 @@ async function api(path: string, token: string, body: Json | undefined, signal: 
   const code = Number(result.data?.code ?? 0);
   if (code || result.status < 200 || result.status >= 300) {
     const hint = !token ? '请检查 AppID、AppSecret 和机器人状态。' : '请检查机器人权限与 IP 白名单。';
-    throw new QQFailure('腾讯接口拒绝请求（' + (code || 'HTTP ' + result.status) + '）。' + hint, code || result.status);
+    throw new QQFailure('腾讯接口拒绝请求（' + (code || 'HTTP ' + result.status) + '）。' + hint, code || result.status, result.status);
   }
   return result.data;
 }
@@ -249,47 +257,86 @@ export class QQGateway implements OutputAdapter {
     return this.token;
   }
 
-  private fail(reason: string, retryable = true) {
+  private fail(reason: string, retryable = true, minimumDelay = 0) {
     if (this.abort.signal.aborted) return;
     this.close();
-    this.hooks.failed(reason, retryable);
+    this.hooks.failed(reason, retryable, minimumDelay);
   }
 
-  async start() {
+  async start(session: QQSession = {}) {
+    const reset = () => {
+      session.id = session.name = session.seq = undefined;
+    };
+    if (session.appId !== this.account.appId) {
+      reset();
+      session.appId = this.account.appId;
+      session.refreshed = false;
+    }
     try {
       const token = await this.accessToken();
       const { url } = await this.transport.api('/gateway', token, undefined, this.abort.signal);
       if (this.abort.signal.aborted) return;
       if (typeof url !== 'string') throw new QQFailure('没有可用的 WebSocket 网关，请检查事件订阅模式。');
       const socket = this.socket = this.transport.connectSocket(url);
-      let seq: number | null = null;
       let waiting = false;
       let online = false;
-      this.deadline = setTimeout(() => this.fail('腾讯网关未就绪，请检查 WebSocket 事件订阅。'), 15000);
+      let resuming = false;
+      this.deadline = setTimeout(() => {
+        if (resuming) reset();
+        this.fail('腾讯网关未就绪，请检查 WebSocket 事件订阅。');
+      }, 15000);
       socket.on('error', () => this.fail('QQ 网关连接失败，请检查网络和 WebSocket 设置。'));
-      socket.once('close', code => this.fail('QQ 网关已断开（' + code + '）。', ![4004, 4010, 4011, 4013, 4014].includes(code)));
+      socket.once('close', code => {
+        if (this.abort.signal.aborted) return;
+        if (code === 4006 || code === 4007 || (code >= 4900 && code <= 4913)) reset();
+        // A token may have expired. Each new gateway obtains a fresh one.
+        const fatal = [4010, 4011, 4013, 4014, 4914, 4915].includes(code) ||
+          (code === 4004 && session.refreshed);
+        if (code === 4004) session.refreshed = true;
+        this.fail('QQ 网关已断开（' + code + '）。', !fatal, code === 4008 ? 60000 : 0);
+      });
+      const connected = () => {
+        clearTimeout(this.deadline);
+        session.refreshed = false;
+        online = true;
+        this.hooks.online(session.name || 'QQ 机器人');
+      };
       socket.on('message', raw => {
         if (this.abort.signal.aborted || socket.readyState !== WebSocket.OPEN) return;
         let f;
         try { f = JSON.parse(raw.toString()); } catch { return; }
-        if (typeof f?.s === 'number') seq = f.s;
         if (f?.op === 10 && !this.heartbeat) {
           const ms = Number(f.d?.heartbeat_interval);
           if (!Number.isInteger(ms) || ms < 1000 || ms > 300000) return this.fail('网关心跳周期异常。', false);
-          socket.send(JSON.stringify({ op: 2, d: { token: 'QQBot ' + token, intents: 1 << 25,
-            shard: [0, 1], properties: { $os: process.platform, $browser: 'Pot', $device: 'Pot' } } }));
+          const authorization = 'QQBot ' + token;
+          resuming = !!session.id && session.seq !== undefined;
+          socket.send(JSON.stringify(resuming
+            ? { op: 6, d: { token: authorization, session_id: session.id, seq: session.seq } }
+            : { op: 2, d: { token: authorization, intents: 1 << 25,
+                shard: [0, 1], properties: { $os: process.platform, $browser: 'Pot', $device: 'Pot' } } }));
           this.heartbeat = setInterval(() => {
             if (waiting || socket.readyState !== WebSocket.OPEN) return this.fail('QQ 网关心跳超时。');
             waiting = true;
-            socket.send(JSON.stringify({ op: 1, d: seq }));
+            socket.send(JSON.stringify({ op: 1, d: session.seq ?? null }));
           }, ms);
         } else if (f?.op === 11) waiting = false;
-        else if (f?.op === 7 || f?.op === 9) this.fail('腾讯网关要求重新鉴权，请检查配置后重连。');
-        else if (f?.op === 0 && f.t === 'READY' && this.heartbeat && !online) {
-          clearTimeout(this.deadline);
-          online = true;
-          this.hooks.online(String(f.d?.user?.username || 'QQ 机器人').slice(0, 48));
-        } else if (online && f?.op === 0) {
+        else if (f?.op === 7 || f?.op === 9) {
+          if (f.op === 9 && f.d !== true) reset();
+          this.fail('腾讯网关要求重新连接。', true, f.op === 9 ? 3000 : 0);
+        } else if (f?.op === 0 && this.heartbeat) {
+          const seq = Number.isSafeInteger(f.s) && f.s >= 0 ? f.s as number : undefined;
+          if (!online && f.t === 'READY') {
+            session.id = typeof f.d?.session_id === 'string' ? f.d.session_id : undefined;
+            session.seq = seq;
+            session.name = String(f.d?.user?.username || 'QQ 机器人').slice(0, 48);
+            return connected();
+          }
+          if (!online && !resuming) return;
+          // A resumed gateway can replay dispatches before the RESUMED marker.
+          if (seq !== undefined && session.seq !== undefined && seq <= session.seq && f.t !== 'RESUMED') return;
+          if (seq !== undefined) session.seq = Math.max(session.seq ?? 0, seq);
+          if (!online) connected();
+          if (f.t === 'RESUMED' || f.t === 'READY' || this.abort.signal.aborted) return;
           if (f.t === 'GROUP_BOT_RECV_SCOPE_CHANGE') {
             const group = openid.safeParse(f.d?.group_openid);
             const scope = receiveScope.safeParse(f.d?.recv_msg_setting);
@@ -311,8 +358,9 @@ export class QQGateway implements OutputAdapter {
         }
       });
     } catch (err) {
-      const transient = !(err instanceof QQFailure) || (err.apiCode !== undefined && err.apiCode >= 500 && err.apiCode < 600);
-      this.fail(err instanceof QQFailure ? err.message : '无法连接腾讯接口，请检查 QQ 网络设置。', transient);
+      const status = err instanceof QQFailure ? err.status ?? err.apiCode ?? 0 : 0;
+      const transient = !(err instanceof QQFailure) || status === 408 || status === 429 || (status >= 500 && status < 600);
+      this.fail(err instanceof QQFailure ? err.message : '无法连接腾讯接口，请检查 QQ 网络设置。', transient, status === 429 ? 60000 : 0);
     }
   }
 
@@ -341,7 +389,7 @@ export class QQGateway implements OutputAdapter {
   async send(reply: Reply, signal: AbortSignal) {
     const [prefix, app, kind, target, ...extra] = reply.groupId.split(':');
     if (prefix !== 'qq' || app !== this.account.appId || !['friend', 'group'].includes(kind ?? '') ||
-        !target || extra.length || !openid.safeParse(target).success || !reply.replyToId) {
+        !target || extra.length || !openid.safeParse(target).success || (!reply.proactive && !reply.replyToId)) {
       throw new BridgeError('QQ_TARGET', 'Invalid reply destination.');
     }
     if (!this.hooks.allowReply(reply.groupId)) throw new BridgeError('QQ_DENIED', 'Reply blocked by group policy.');
@@ -356,7 +404,11 @@ export class QQGateway implements OutputAdapter {
     try {
       const token = await this.accessToken();
       if (abort.aborted || !this.hooks.allowReply(reply.groupId)) throw new BridgeError('QQ_DENIED', 'Reply blocked.');
-      const body:Json={msg_type:image?7:0,msg_id:reply.replyToId,msg_seq:reply.sequence??1};
+      const body:Json={msg_type:image?7:0};
+      if(!reply.proactive){
+        body.msg_id=reply.replyToId;
+        body.msg_seq=reply.sequence??1;
+      }
       if(content.trim())body.content=content.replaceAll('<','＜');
       if(reply.reference)body.message_reference={message_id:reply.reference};
       if(image){

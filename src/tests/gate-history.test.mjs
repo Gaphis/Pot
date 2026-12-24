@@ -30,7 +30,11 @@ test('gate history grows beyond the raw message ring, keeps stable prefixes and 
   const bot = new Harness(config, {messages:new InMemoryMessages(256),
     models:new ModelRouter(config,'deepseek',{deepseek:provider}),
     output:{send:()=>assert.fail('no delivery')}});
-  for(let i=0;i<300;i++) bot.receive(msg('qq:1:group:G',i,'alpha '+i));
+  for(let i=0;i<300;i++) {
+    bot.receive(msg('qq:1:group:G',i,'alpha '+i));
+    // Exercise successive prefixes, not a synchronous backlog of waiting batches.
+    if ((i+1)%25===0) await bot.scheduler.idle();
+  }
   bot.receive(msg('qq:2:group:G',0,'beta'));
   await bot.flush();
   assert.equal(bot.messages.get('qq:1:group:G','0'),undefined);

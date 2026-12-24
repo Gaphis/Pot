@@ -140,25 +140,29 @@ test('short outages restore only already-authorized private replies; explicit di
   assert.equal(a.snapshot().phase,'idle');
 });
 
-test('bad credentials stop immediately and network reconnection has a finite budget', async t => {
-  const { panel, store, connections } = setup(t);
+test('bad credentials stop immediately while network failures keep retrying at a bounded interval', async t => {
+  const { panel, connections } = setup(t);
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  store.save(first);
   const a = panel();
-  a.restore();
+  await a.action('qq-connect',first);
   connections[0].hooks.failed('invalid', false);
   t.mock.timers.tick(120000);
   assert.equal(connections.length, 1);
-  await a.action('qq-resume',{});
-  for (const seconds of [2,5,10,30,60]) {
+  await a.action('qq-connect',first);
+  for (const seconds of [2,5,10,30,60,120,240,300,300,300]) {
+    const before = connections.length;
     connections.at(-1).hooks.failed('offline', true);
     assert.equal(a.snapshot().phase,'retrying');
-    t.mock.timers.tick(seconds*1000);
+    t.mock.timers.tick(seconds*700);
+    assert.equal(connections.length,before);
+    t.mock.timers.tick(seconds*300);
+    assert.equal(connections.length,before+1);
   }
   connections.at(-1).hooks.failed('offline', true);
-  t.mock.timers.tick(120000);
-  assert.equal(connections.length,7);
-  assert.equal(a.snapshot().phase,'error');
+  await a.disconnect();
+  t.mock.timers.tick(600000);
+  assert.equal(connections.length,12);
+  assert.equal(a.snapshot().phase,'idle');
 });
 
 test('a transient first-handshake failure keeps the new credential in memory until READY', async t => {

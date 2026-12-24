@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { basename, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { WebSocketServer } from 'ws';
@@ -12,9 +12,10 @@ import { PiProvider } from '../harness/pi-provider.js';
 import { agentRole,piTargetFor,type PiSelection } from '../bridge/protocol.js';
 import { comfyProviders } from '../plugin/comfyui/index.js';
 import { ImageCache } from './images.js';
-import { WebLookup } from '../harness/web.js';
+import { WebAgent, WebLookup } from '../harness/web.js';
 import { Controller, InputError } from './controller.js';
 import { PiSession } from './pi-session.js';
+import { ModelContexts } from './model-contexts.js';
 
 const { values } = parseArgs({ options: {
   port: { type: 'string', default: '8787' },
@@ -51,7 +52,7 @@ if(values.pi){
   } catch {
     console.error('Pi Bridge 未就绪，请检查 Pi 安装和配置。当前仅启动管理服务。');
   }
-  if(!selection || !piTargetFor(selection,'main').ready || !piTargetFor(selection,'interest').ready){
+  if(selection && (!piTargetFor(selection,'main').ready || !piTargetFor(selection,'interest').ready)){
     await pi?.close();
     pi=undefined;
   }
@@ -65,7 +66,7 @@ if(values.pi){
 }
 const profile=values.pi?'pi':values.profile;
 const routes=structuredClone(limits);
-if(values.pi){
+function applyRoutes(){
   // Pi owns the model selection. Keep only per-task token budgets from Pot.
   for(const role of Object.keys(routes) as (keyof typeof routes)[]){
     const target=selection && piTargetFor(selection,role);
@@ -75,21 +76,43 @@ if(values.pi){
   }
   config.profiles[profile]=routes;
 }
+if (values.pi) applyRoutes();
 const legacyDeepseek = !values.pi && enabled.deepseek && !!process.env.DEEPSEEK_API_KEY?.trim();
-const activeModels=selection && Object.fromEntries(agentRole.options.map(role=>[role,piTargetFor(selection!,role)]));
-const search = values['qq-search'] && pi && (activeModels?.main?.search??legacyDeepseek) ? new WebLookup(pi) : undefined;
+const resolveModels = () => selection && Object.fromEntries(agentRole.options.map(role=>[role,piTargetFor(selection!,role)]));
+let activeModels = resolveModels();
+const search = values['qq-search'] && pi && legacyDeepseek ? new WebLookup(pi) : undefined;
 // Only the Pi subprocess needs provider credentials.
 delete process.env.DEEPSEEK_API_KEY;
 delete process.env.OPENAI_API_KEY;
-const providers=values.pi?Object.fromEntries(Object.values(activeModels??{}).filter(m=>m.ready).map(m=>[m.provider,pi])):
-  {deepseek:pi,openai:pi};
-const router = new ModelRouter(config,profile,providers,undefined,selection);
+const piProviders = () => Object.fromEntries(Object.values(activeModels??{}).filter(m=>m.ready).map(m=>[m.provider,pi]));
+const providers = values.pi ? piProviders() : {deepseek:pi,openai:pi};
+const settingsFile = resolve(values.settings ?? root + 'admin.local.json');
+const settingsDir = dirname(settingsFile);
+const memoryRoot = resolve(settingsDir, basename(settingsDir) === 'config' ? '..' : '.', 'memory');
+const contexts = new ModelContexts(resolve(memoryRoot, 'model-context'), config.profileRefresh.retentionDays);
+const router = new ModelRouter(config,profile,providers,undefined,selection,key=>contexts.session(key));
+const webAgent = values['qq-search'] && pi ? new WebAgent(scope=>router.researchTools(scope)) : undefined;
 // Static repeats compare originals even when the selected Pi models are text-only.
 const cache = imageRoot && pi
   ? new ImageCache(imageRoot, config.imageCache, router) : undefined;
-const manager = new Controller(config, resolve(values.settings ?? root + 'admin.local.json'), router,
+const drawings = {...comfyProviders(root+'comfyui.json'),codex:router.drawingProvider()};
+const manager = new Controller(config, settingsFile, router,
   values['onebot-send'], JSON.parse(readFileSync(root + 'onebot.json', 'utf8')).url, values['qq-private-send'], cache, true, search,
-  {...comfyProviders(root+'comfyui.json'),codex:router.drawingProvider()});
+  drawings, contexts, webAgent,{configFile:root+'harness.json',canRestart,restart:()=>{
+    if(!canRestart())return;
+    restarting=true;
+    void restartProcess();
+  }});
+if (pi) pi.onHealth = (connected, next) => {
+  if (next && pi) {
+    selection = next;
+    applyRoutes();
+    activeModels = resolveModels();
+    router.refreshPi(next, piProviders());
+    drawings.codex = router.drawingProvider();
+  }
+  manager.bridgeStatus(connected, search);
+};
 
 const assets = new Map<string, { mime: string; content: Buffer }>();
 for (const [filename, mime] of [
@@ -103,6 +126,22 @@ for (const [filename, mime] of [
 let authority = '';
 let restarting = false;
 let stopping = false;
+function canRestart(){
+  return !!process.execve && !['win32','os400'].includes(process.platform) && !stopping && !restarting;
+}
+async function restartProcess(){
+  const execve=process.execve;
+  if(stopping || !execve)return;
+  const args=process.argv.slice(1);
+  if(port===0)args.push('--port',authority.split(':')[1]!);
+  try{
+    await close();
+    if(restarting)execve(process.execPath,[process.execPath,...process.execArgv,...args],launchEnv);
+  }catch{
+    console.error('Pot 重启失败，请检查构建结果并重新启动。');
+    process.exitCode=1;
+  }
+}
 const server = createServer({ requestTimeout: 10000, headersTimeout: 8000 }, async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -165,25 +204,10 @@ const server = createServer({ requestTimeout: 10000, headersTimeout: 8000 }, asy
     }
     if (path === '/api/restart') {
       z.strictObject({}).parse(body);
-      const execve = process.execve;
-      if (!execve || ['win32','os400'].includes(process.platform)) {
-        return json(501, {error:'当前系统不支持原进程重启，请在启动终端重新运行。'});
-      }
-      const args = process.argv.slice(1);
-      // Preserve the actual listening port even when started with --port 0.
-      if (port === 0) args.push('--port', authority.split(':')[1]!);
+      if(!canRestart())return json(501,{error:'当前系统不支持原进程重启，请在启动终端重新运行。'});
       restarting = true;
       res.setHeader('Connection','close');
-      res.once('close', async ()=>{
-        if(stopping)return;
-        try {
-          await close();
-          if(restarting)execve(process.execPath, [process.execPath,...process.execArgv,...args], launchEnv);
-        } catch {
-          console.error('Pot 重启失败，请检查构建结果并重新启动。');
-          process.exitCode=1;
-        }
-      });
+      res.once('close',restartProcess);
       return json(202,{restarting:true,instanceId});
     }
     if(path==='/api/profile-read')return json(200,manager.profileDetail(body));

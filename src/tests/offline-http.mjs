@@ -77,7 +77,11 @@ globalThis.fetch = async (url, options) => {
   if (structured) {
     const data = JSON.parse(prompt);
     const system = body.messages[0].content;
-    if (system.includes('自然回复') && body.response_format?.type!=='json_object') throw Error('Missing JSON mode');
+    if (system.includes('自然回复') && body.response_format?.type!=='json_object') {
+      const tools=body.tools?.map(t=>t.function?.name);
+      if(!tools?.length || !tools.every(name=>/^schedule_(create|list|cancel|result|update)$/.test(name)))
+        throw Error('Missing JSON mode or schedule tools');
+    }
     if(data.messages)data.triggers=data.messages.filter(m=>data.triggerIds.includes(m.id));
     if (system.includes('自然回复') && data.triggers[0].text === 'truncate-main') truncated = true;
     if ((data.messages ?? data.recent).some(m => m.text === 'receive-only')) throw new Error('Unexpected passive history');
@@ -97,6 +101,14 @@ globalThis.fetch = async (url, options) => {
         ? { prompt_cache_hit_tokens: cached ? 6 : 0, prompt_cache_miss_tokens: cached ? 2 : 8 } : {}),
     },
   };
+  if(prompt==='schedule-tool-fixture'){
+    const names=body.tools?.map(t=>t.function.name);
+    if(names?.join(',')!=='schedule_create,schedule_list')throw Error('Expected initial scheduling tools.');
+    const args={source:0,kind:'reminder',when:{at:'2030-04-19 07:00'},text:'该浇花啦'};
+    chunk.choices=[{index:0,finish_reason:'tool_calls',delta:{role:'assistant',tool_calls:[
+      {type:'function',index:0,id:'call_timer',function:{name:'schedule_create',arguments:JSON.stringify(args)}}
+    ]}}];
+  }
   return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`,
     { headers: { 'content-type': 'text/event-stream' } });
 };

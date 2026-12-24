@@ -6,6 +6,7 @@ import { mkdtempSync,rmSync,writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { PiProvider } from '../../bin/harness/pi-provider.js';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const ds = { provider: 'deepseek', model: 'deepseek-flash' };
@@ -251,6 +252,25 @@ test('Pi OpenAI usage separates cache reads and writes without double-counting r
   }, response.error?.code);
 });
 
+test('managed Pi completes out of order and cancellation targets just one active ID', {timeout:10000},async t=>{
+  const before = process.env.NODE_OPTIONS;
+  process.env.NODE_OPTIONS = '--import='+new URL('./offline-http.mjs',import.meta.url).href;
+  let provider;
+  try { provider = new PiProvider({deepseek:true,openai:false}); }
+  finally { if(before===undefined)delete process.env.NODE_OPTIONS;else process.env.NODE_OPTIONS=before; }
+  t.after(()=>provider.close());
+  const ask=(content,signal=AbortSignal.timeout(6000))=>provider.complete({
+    role:'interest',system:'offline',content,timeoutMs:5000,signal,
+  },ds);
+  const first=new AbortController();
+  const blocked=assert.rejects(ask('wait', first.signal),{code:'CANCELLED'});
+  const replies=await Promise.all(['second','third','fourth'].map(text=>ask(text)));
+  assert.deepEqual(replies.map(r=>JSON.parse(r.text).messages.at(-1).content),['second','third','fourth']);
+  first.abort();
+  await blocked;
+  assert.equal(JSON.parse((await ask('next')).text).messages.at(-1).content,'next');
+});
+
 test('busy, cancellation, timeout and EOF drain', async t => {
   const { send, read, call, end } = start(t, ['--enable-deepseek'], true);
   send(complete('1', 'wait', ds));
@@ -300,4 +320,45 @@ test('JSONL carries a group gate with an input larger than 1 MiB', async t=>{
   assert.ok(Buffer.byteLength(content)>1024*1024);
   const result=await call(complete('large',content,{...ds, system:'判断是否适合'}));
   assert.equal(JSON.parse(result.result.text).reply,true);
+});
+
+test('real Pi SDK maps a native timer tool call over JSONL without using network or executing it in the child',async t=>{
+  const pi=start(t,['--enable-deepseek'],true);
+  const params={role:'main',scheduleTools:'initial'};
+  const frame=await pi.call(complete('timer','schedule-tool-fixture',params));
+  assert.equal(frame.error,undefined);
+  assert.equal(frame.result.stopReason,'stop');
+  assert.deepEqual(JSON.parse(frame.result.text),{schedule:{
+    source:0,kind:'reminder',action:'create',when:{at:'2030-04-19 07:00'},text:'该浇花啦',
+  }});
+  const wrong=await pi.call(complete('timer-wrong','schedule-tool-fixture',{...params,role:'interest'}));
+  assert.equal(wrong.error.code,'DISABLED');
+});
+
+test('Codex sees only its scheduling phase, and invalid or multiple calls cannot sneak in a second action',async()=>{
+  const {createPi}=await import('../../bin/bridge/pi.js');
+  const target={provider:'openai-codex',model:'gpt-6-luna',reasoning:'none'};
+  const seen=[];
+  const call={type:'toolCall',name:'schedule_cancel',id:'call1',arguments:{source:0,id:'a010203040'}};
+  let content=[call];
+  const runtime={
+    getModel:(provider,id)=>({provider,id,reasoning:false,input:['text'],api:'openai-codex-responses'}),
+    async completeSimple(model,context){
+      seen.push(context.tools.map(t=>t.name));
+      return {stopReason:'toolUse',content,usage:{input:10,output:3,totalTokens:13}};
+    },
+  };
+  const pi=createPi({deepseek:false,openai:false},undefined,{runtime,selection:{...target,ready:true,images:true,search:false}});
+  const run=scheduleTools=>pi.complete({...target,role:'main',scheduleTools,
+    messages:[{role:'user',content:'test'}]},new AbortController().signal);
+  await assert.rejects(run('initial'),{code:'INVALID_MAIN_SCHEMA'});
+  assert.deepEqual(seen[0],['schedule_create','schedule_list']);
+  const result=await run('cancel');
+  assert.equal(JSON.parse(result.text).schedule.action,'cancel');
+  assert.deepEqual(seen.at(-1),['schedule_cancel']);
+  for(const bad of [[call,call],[{...call,argumentsError:'bad'}],
+    [{...call,arguments:{...call.arguments,action:'update'}}],[{...call,arguments:{...call.arguments,userId:'other'}}]]){
+    content=bad;
+    await assert.rejects(run('cancel'),{code:'INVALID_MAIN_SCHEMA'});
+  }
 });

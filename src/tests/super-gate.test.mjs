@@ -124,8 +124,8 @@ test('an injected draw handler receives only this request and signal, and is nev
   await bot.flush();
   assert.deepEqual(draws,[{prompt:'雪山',groupId:'room',userId:'speaker',messageId:'1'}]);
   assert.equal(sent.find(r=>r.sequence===2).segments.at(-1).data,png);
-  assert.match(sent[1].segments[0].text,/提示词/);
-  assert.match(sent[2].segments[0].text,/不能切换/);
+  assert.match(sent.find(r=>r.replyToId==='2').segments[0].text,/提示词/);
+  assert.match(sent.find(r=>r.replyToId==='3').segments[0].text,/不能切换/);
   assert.deepEqual(requests.map(r=>r.role),['main','main']);
   assert.equal(bot.gateHistories.size+bot.mainHistories.size,0);
 });

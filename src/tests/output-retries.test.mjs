@@ -50,8 +50,9 @@ test('the failed stage alone retries, tools run once and no rejected text reache
     assert.deepEqual(second,attempts[i][1]);
   }
   assert.equal(searches,1);assert.equal(prepared,1);assert.equal(details,1);
-  assert.equal(sent.length,1);
-  assert.equal(sent[0].segments[0].text,'有效回答');
+  assert.deepEqual(sent.map(r=>r.sequence),[1,2]);
+  assert.match(sent[0].segments[0].text,/原图.*网页/);
+  assert.equal(sent[1].segments[0].text,'有效回答');
   assert.deepEqual(events.map(e=>[e.attempt,e.failed]),[[1,true],[2,false],[1,true],[2,false]]);
   const {session}=meter.snapshot();
   assert.equal(session.calls,4);
@@ -60,7 +61,7 @@ test('the failed stage alone retries, tools run once and no rejected text reache
   assert.equal(session.totalTokens,416);
   assert.equal(session.chat.hitRate,0.9);
   bot.receive(trigger('m2'));await bot.flush();
-  assert.deepEqual(attempts.at(-1)[1].messages.map(m=>m.text),['测试提问','有效回答','测试提问']);
+  assert.deepEqual(attempts.at(-1)[1].messages.map(m=>m.text),['测试提问',sent[0].segments[0].text,'有效回答','测试提问']);
   assert.doesNotMatch(JSON.stringify([attempts,events,sent]),/rejected secret|should not be repeated/);
 });
 

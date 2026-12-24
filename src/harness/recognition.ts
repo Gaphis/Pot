@@ -11,7 +11,7 @@ const imagePrompt = Object.freeze({
 // A long-lived recognition-only context. Conversations share a fixed prompt but never
 // their messages. Look up earlier observations by content, not by replaying prior media.
 export class RecognitionContext {
-  readonly cacheSessionId=randomUUID();
+  constructor(readonly cacheSessionId: string = randomUUID()) {}
   private readonly observations = new Map<string, string>();
 
   request() { return imagePrompt; }

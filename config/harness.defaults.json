@@ -4,6 +4,7 @@
   "windowMs": 3000,
   "maxBatch": 25,
   "maxWaitMs": 15000,
+  "scheduling": { "parallelGroups": 4, "maxBatchAgeMs": 60000 },
   "profileRefresh": { "hours": 6, "mergeSeconds": 60, "cooldownMinutes": 30, "dailyCalls": 8, "retentionDays": 7, "recentDays": 7 },
   "drawing": { "maxWaiting": 5, "cooldownSeconds": 60 },
   "imageCache": { "maxMiB": 256, "hours": 168, "maxFiles": 2048 },

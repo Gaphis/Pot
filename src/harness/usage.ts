@@ -1,4 +1,5 @@
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { JsonWriter } from './json-writer.js';
 import { z } from 'zod';
 import { agentRole,modelSchema, type TokenUsage } from '../bridge/protocol.js';
 import type { UsageEvent } from './models.js';
@@ -67,35 +68,39 @@ function breakdown(rows:Row[]) {
   return {...report(rows),interest:selected('interest'),main:report(dialogue.filter(r=>r.role==='main')),
     chat:report(dialogue.filter(r=>r.role==='interest'||r.role==='main')),drawingText:report(rows.filter(auxiliary)),
     vision:selected('vision'),detail:selected('detail'),draw:selected('draw'),memory:selected('memory'),
-    rag:selected('rag'),compact:selected('compact'),mainCompact:selected('mainCompact')};
+    personality:selected('personality'),mention:selected('mention'),rag:selected('rag'),web:selected('web'),compact:selected('compact'),mainCompact:selected('mainCompact')};
 }
 
 /** Counts only provider-reported usage. The file contains aggregates, never past messages. */
 export class UsageMeter {
-  private readonly file?: string;
+  private readonly writer?: JsonWriter;
   private readonly session: Row[] = [];
   private readonly recent: Sample[] = [];
   private data: z.infer<typeof stored> = { version: 1, day: dayFormat.format(Date.now()), today: [], all: [] };
   private warning = '';
-  private readOnly = false;
-  
-  constructor(file?: string) {
-    this.file = file;
+  constructor(file?: string, changed=()=>{}) {
     if (file && existsSync(file)) {
       try {
         this.data = stored.parse(JSON.parse(readFileSync(file, 'utf8')));
       } catch {
-        this.readOnly = true;
         this.warning = '历史统计读取失败，原文件已保留。当前仅统计本次运行。';
+        return;
       }
     }
+    if (file) this.writer = new JsonWriter(file, () => this.data, failed => {
+      this.warning = failed ? '统计文件写入失败，正在重试。' : '';
+      changed();
+    });
   }
+
+  flush() { return this.writer?.flush(); }
 
   rollDay() {
     const current = dayFormat.format(Date.now());
     if (this.data.day === current) return false;
     this.data.day = current;
     this.data.today = [];
+    this.writer?.changed();
     return true;
   }
 
@@ -114,16 +119,7 @@ export class UsageMeter {
     }
     this.recent.unshift({ time: Date.now(), role, task, routing:event.routing, provider, model, gateGroup, durationMs, ...delta });
     if (this.recent.length > 20) this.recent.pop();
-    if (this.file && !this.readOnly) {
-      try {
-        writeFileSync(this.file + '.tmp', JSON.stringify(this.data) + '\n', { mode: 0o600 });
-        renameSync(this.file + '.tmp', this.file);
-        this.warning = '';
-      } catch {
-        // Accounting failures must not cause duplicate model calls or drop a chat reply.
-        this.warning = '统计文件写入失败，当前用量暂存于内存。';
-      }
-    }
+    this.writer?.changed();
   }
 
   snapshot() {

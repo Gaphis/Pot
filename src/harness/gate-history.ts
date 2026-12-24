@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { z } from 'zod';
 import { BridgeError, maxFrameBytes, type TokenUsage } from '../bridge/protocol.js';
 import type { Message, Trigger } from './contracts.js';
 
@@ -43,6 +44,13 @@ function encode(message: Message, seq: number, text = message.text, minimal = fa
 
 type Row = ReturnType<typeof encode>;
 type Checkpoint = { first: number; last: number; tokens: number };
+export type Timeline = 'interest' | 'main' | 'mention';
+const savedTimeline = z.strictObject({
+  version: z.literal(1), mode: z.enum(['interest','main','mention']),
+  session: z.uuidv4(), compact: z.uuidv4(),
+  summary: z.object({ covered: z.int().nonnegative(), text: z.string().max(4096) }).optional(),
+  rows: z.array(z.string()),
+});
 
 // Only used when the current triggers alone exceed the remaining budget. Keep valid JSON
 // and all trigger IDs, clipping text at Unicode boundaries, never the serialized object.
@@ -64,13 +72,70 @@ function fit(message: Message, seq: number, budget: number): Row {
 
 /** One ordered timeline per conversation. Only the final selector changes between batches. */
 export class GateHistory {
-  // Session identity follows the lifetime of this conversation/role timeline.
-  // It never encodes a group id, user id or prompt, and survives compaction.
-  readonly cacheSessionId=randomUUID();
-  readonly compactSessionId=randomUUID();
+  readonly cacheSessionId: string;
+  readonly compactSessionId: string;
+  readonly restored: number;
   private latestArrival = 0;
   private readonly overtaken = new WeakSet<Message>();
-  constructor(private readonly mode:'interest'|'main'='interest') {}
+  constructor(private readonly mode: Timeline = 'interest', saved?: unknown,
+      private readonly changed?: (timeline: GateHistory) => void) {
+    const state = saved === undefined ? undefined : savedTimeline.parse(saved);
+    this.cacheSessionId = state?.session ?? randomUUID();
+    this.compactSessionId = state?.compact ?? randomUUID();
+    this.restored = state?.rows.length ?? 0;
+    if (!state) return;
+    if (state.mode !== mode) throw new Error('Unexpected timeline role');
+    this.summary = state.summary;
+    // Restore only the already serialized model prefix. No triggers, pending
+    // tasks, attachments with download URLs, or per-request evidence are replayed.
+    for (const json of state.rows) {
+      const row = { seq: ++this.seq, json, bytes: Buffer.byteLength(json) + 1, wire: escapedBytes(json) + 1 };
+      this.wire += row.wire;
+      if (this.wire > frameBytes || typeof JSON.parse(json)?.text !== 'string') throw new Error('Invalid timeline');
+      this.rows.push(row);
+    }
+  }
+
+  snapshot() {
+    return { version: 1, mode: this.mode, session: this.cacheSessionId, compact: this.compactSessionId,
+      summary: this.summary, rows: this.rows.map(row => row.json) };
+  }
+
+  // Bootstrap a new analysis session from the already permitted group prefix.
+  // The sessions share immutable rows only, never IDs or future mutations.
+  seed(prefix:GateHistory) {
+    if (this.mode!=='mention' || this.seq || prefix.mode!=='interest')return;
+    this.rows=prefix.rows.slice();
+    this.summary=prefix.summary && {...prefix.summary};
+    this.seq=prefix.seq;
+    this.wire=prefix.wire;
+  }
+
+  preceding(message:Message,limit:number) {
+    const row=this.records.get(message);
+    if(!row || !limit)return [];
+    const end=row.seq-(this.rows[0]?.seq??Infinity);
+    if(end<=0 || this.rows[end]!==row)return [];
+    return this.rows.slice(Math.max(0,end-limit),end).map(r=>JSON.parse(r.json) as Message);
+  }
+
+  // A delayed reply must see the original turn, even after a newer request
+  // has compacted the live history. Encoded rows are immutable.
+  private followUpSession?: string;
+  fork(triggers: Message[]) {
+    const view = new GateHistory(this.mode, {
+      version:1,mode:this.mode,session:this.followUpSession ??= randomUUID(),
+      compact:randomUUID(),summary:this.summary,rows:[],
+    });
+    view.rows = this.rows.slice();
+    view.wire = this.wire;
+    view.seq = this.seq;
+    for (const trigger of triggers) {
+      view.records.set(trigger,this.records.get(trigger)!);
+      if (this.overtaken.has(trigger)) view.overtaken.add(trigger);
+    }
+    return view;
+  }
 
   // A delayed batch must not read an already-processed, later @ turn.
   admit(batch:Message[], arrival:number) {
@@ -98,6 +163,7 @@ export class GateHistory {
     this.rows.push(row);
     this.wire += row.wire;
     this.boundPending();
+    this.changed?.(this);
   }
 
   // At most one contiguous raw suffix follows the digest. Even under admission
@@ -116,6 +182,7 @@ export class GateHistory {
     this.checkpoint = undefined;
     this.compactions++;
     this.wire = this.rows.reduce((sum,row) => sum + row.wire,0);
+    this.changed?.(this);
     return result;
   }
 
@@ -133,11 +200,12 @@ export class GateHistory {
     this.wire += row.wire - previous.wire;
     if (this.checkpoint && row.seq <= this.checkpoint.last) this.checkpoint = undefined;
     this.boundPending();
+    this.changed?.(this);
   }
 
   stats() {
     return {
-      messages:this.lastMessages, retained:this.rows.length, inputTokens:this.lastInput,
+      messages:this.lastMessages, retained:this.rows.length, restored:this.restored, inputTokens:this.lastInput,
       compactions:this.compactions, summarized:this.summary?.covered ?? 0,
       refined:this.refined, clippedBatches:this.clips,
     };
@@ -195,6 +263,7 @@ export class GateHistory {
             if (this.summary === summary && text.trim()) {
               summary.text = boundedText(text.trim(),summaryBytes);
               this.refined++;
+              this.changed?.(this);
             }
             return render();
           },

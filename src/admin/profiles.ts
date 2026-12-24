@@ -59,7 +59,7 @@ export class ProfileManager {
   sync() {
     const groups=this.hooks.groups();
     for(const [group,store] of this.stores)if(!groups.includes(group)){
-      if(this.scheduled?.group===group)this.scheduled.host.scheduler.cancel(this.scheduled.id);
+      if(this.scheduled?.group===group)this.scheduled.host.background.cancel(this.scheduled.id);
       store.close();
       this.stores.delete(group);
     }
@@ -75,7 +75,7 @@ export class ProfileManager {
 
   stop() {
     clearInterval(this.timer);this.timer=undefined;
-    if(this.scheduled)this.scheduled.host.scheduler.cancel(this.scheduled.id);
+    if(this.scheduled)this.scheduled.host.background.cancel(this.scheduled.id);
     this.scheduled=undefined;
     for(const store of this.stores.values())store.close();
     this.stores.clear();
@@ -153,7 +153,7 @@ export class ProfileManager {
     const store=this.store(group);
     if(!store)return false;
     const ok=ref ? store.revise(key,revision,ref,text) : store.remove(key,revision);
-    if(ok && this.scheduled?.group===group && this.scheduled.key===key)this.scheduled.host.scheduler.cancel(this.scheduled.id);
+    if(ok && this.scheduled?.group===group && this.scheduled.key===key)this.scheduled.host.background.cancel(this.scheduled.id);
     return ok;
   }
   withdraw(group:string,messageId:string) {try{this.store(group)?.withdraw(messageId);}catch{this.warn();}}
@@ -171,7 +171,7 @@ export class ProfileManager {
       const choice=candidates[0];
       if(!choice)return;
       const {store,group,key}=choice;
-      const id=host.scheduler.enqueue('memory',group,[],async signal=>{
+      const {id,done}=host.background.schedule('memory',group,[],async signal=>{
         let work:Work|undefined;
         const valid=()=>!signal.aborted && this.hooks.host()===host && this.active(group) && this.stores.get(group)===store;
         let more=false;
@@ -221,6 +221,13 @@ export class ProfileManager {
         }
       });
       this.scheduled={group,key,host,id};
+      void done.then(()=>{
+        // A queued job can be cancelled before its callback is entered.
+        if(this.scheduled?.id===id && this.scheduled.host===host){
+          this.scheduled=undefined;
+          this.hooks.changed();
+        }
+      });
       this.hooks.changed();
     }catch{this.warn();}
   }

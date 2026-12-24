@@ -338,7 +338,7 @@ window.addEventListener('message',async e=>{
 
 const agentNames={
   main:'主回复',interest:'门控与兴趣',draw:'普通绘图 · GPT Image',memory:'成员画像与记忆',rag:'知识库检索规划',
-  vision:'图像识别',detail:'原图补查',compact:'门控上下文压缩',mainCompact:'主回复上下文压缩',
+  vision:'图像识别',detail:'原图补查',compact:'门控上下文压缩',mainCompact:'主回复上下文压缩',web:'WebFetch · 联网检索',mention:'@ 关联信息抽取',personality:'人格更新',
 };
 let assignmentData,draft,dirty=false;
 function switchTab(agents){
@@ -471,6 +471,9 @@ function updateAssignments(){
     row.classList.toggle('invalid',missing);
     row.querySelector('small').textContent=missing?(role==='draw'?'需要 OpenAI Codex 登录':target?'模型不支持图片':'未登录或模型不可用'):
       bound?'独立选择':draft[role]?.thinkingLevel?'独立推理级别':'自动跟随';
+    if (role==='web' && !missing) {
+      row.querySelector('small').textContent+=' · '+(target.search?'搜索与网页总结':'仅指定网页总结');
+    }
     model.title=m.provider+' / '+m.model;
     row.lastElementChild.textContent=model.title;
   }

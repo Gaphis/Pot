@@ -25,9 +25,28 @@ async function instance(t, extra = [], fixture = false, terminal = false) {
   }
   symlinkSync(root + 'bin/node_modules', cwd + '/bin/node_modules', 'junction');
   writeFileSync(cwd + '/config/qq-network.json', '{"proxy":"direct"}');
+  if (fixture === 'supervisor') {
+    writeFileSync(cwd + '/local-bridge.mjs', [
+      "import {createInterface} from 'node:readline';",
+      "import {writeFileSync,appendFileSync} from 'node:fs';",
+      "writeFileSync('bridge.pid',String(process.pid));",
+      "for await(const line of createInterface({input:process.stdin})){",
+      " const {id,method,params}=JSON.parse(line);",
+      " let result=method==='selection'?{provider:'openai-codex',model:'fixture',ready:true,images:false,search:false,reasoning:'none'}:[];",
+      " if(method==='complete'){",
+      "   const data=JSON.parse(params.messages[0].content);",
+      "   appendFileSync('fixture-requests',JSON.stringify({role:params.role,id:params.sessionId,rows:data.messages?.length})+'\\n');",
+      "   result={stopReason:'stop',text:JSON.stringify(params.role==='interest'?{reply:true,needRag:false}:params.role==='mention'?{summary:'',sourceIds:[]}:{text:'fixture reply'})};",
+      "   if(params.role==='personality')result.text=JSON.stringify({mode:'replace',participation:{name:'新版',topics:[]}});",
+      " }",
+      " console.log(JSON.stringify({id,result}));",
+      "}",
+    ].join('\n'));
+  }
   const command=terminal==='sh'?['sh',cwd+'/start.sh']:terminal?[cwd+'/start.sh']:[process.execPath,'bin/admin/server.js'];
   const proc = spawn(command[0], [...command.slice(1), '--port', '0', ...extra], {
-    cwd, env: terminal ? {...fakeEnv,POT_PI_BRIDGE:root+'bin/bridge/bridge.js',PI_OFFLINE:'1',
+    cwd, env: fixture==='supervisor' ? {...fakeEnv,POT_PI_BRIDGE:cwd+'/local-bridge.mjs'}
+      : terminal ? {...fakeEnv,POT_PI_BRIDGE:root+'bin/bridge/bridge.js',PI_OFFLINE:'1',
       PI_CODING_AGENT_DIR:cwd+'/pi-agent',DEEPSEEK_API_KEY:fixture==='key'?'offline-fixture':''}
       : fixture ? { ...fakeEnv, POT_PI_BRIDGE: root + 'bin/bridge/bridge.js',
       NODE_OPTIONS: '--import=' + new URL('./offline-http.mjs', import.meta.url).href,
@@ -73,6 +92,66 @@ async function newInstance(api,previous) {
   }
   assert.fail('Restart did not bind the original port');
 }
+
+test('admin state and health follow Pi worker loss and recovery without restarting the server',async t=>{
+  const {cwd,api,raw,until}=await instance(t,['--pi','--onebot-send'],'supervisor');
+  const initial=await api();
+  const pid=()=>Number(readFileSync(cwd+'/bridge.pid','utf8'));
+  const old=pid();
+  assert.equal(initial.modelReady,true);
+  assert.ok(old > 1);
+  process.kill(old,'SIGKILL');
+  const paused=await until(s=>!s.modelReady);
+  assert.equal(paused.allowSend,false);
+  assert.notEqual(paused.version,initial.version);
+  assert.equal((await api('health')).modelReady,false);
+  assert.notEqual((await raw('state',undefined,{'X-Pot-Version':String(initial.version)})).status,204);
+  const restored=await until(s=>s.modelReady);
+  assert.notEqual(pid(),old);
+  assert.equal(restored.instanceId,initial.instanceId);
+  assert.equal(restored.allowSend,true);
+  assert.equal(restored.sending,false);
+  assert.equal((await api('health')).modelReady,true);
+});
+
+test('a full admin restart restores separate Codex IDs and prefixes before the next message',
+  {skip:!process.execve || process.platform==='win32'},async t=>{
+    const {cwd,api,raw,until}=await instance(t,['--pi','--onebot-send'],'supervisor');
+    const server=new WebSocketServer({host:'127.0.0.1',port:0});
+    await once(server,'listening');
+    t.after(()=>{for(const ws of server.clients)ws.terminate();server.close();});
+    const calls=[];
+    server.on('connection',ws=>login(ws,calls));
+    async function turn(id) {
+      const connection=once(server,'connection');
+      await api('connect',{...prefs,url:'ws://127.0.0.1:'+server.address().port+'/'});
+      const [socket]=await connection;
+      await until(s=>s.phase==='online');
+      await api('send-mode',{enabled:true});
+      socket.send(event(id));
+      return until(s=>s.counts.sent===1);
+    }
+    const first=await turn(31);
+    assert.equal(first.gateContexts[0].restored,0);
+    const response=await raw('restart',{});
+    assert.equal(response.status,202);
+    const {instanceId}=await response.json();
+    await newInstance(api,instanceId);
+    const second=await turn(32);
+    assert.equal(second.gateContexts[0].restored,1);
+    assert.equal(second.mainContexts[0].restored,2);
+    assert.equal(second.mentionContexts[0].restored,1);
+    assert.equal(second.mentionContextTokens,256000);
+    const requests=readFileSync(cwd+'/fixture-requests','utf8').trim().split('\n').map(line=>JSON.parse(line));
+    assert.deepEqual(requests.map(x=>x.role),['interest','main','interest','mention','main']);
+    assert.deepEqual(requests.map(x=>x.rows),[1,1,2,2,3]);
+    assert.ok(requests[0].id && requests[1].id && requests[0].id!==requests[1].id);
+    assert.equal(requests[0].id,requests[2].id);
+    assert.equal(requests[1].id,requests[4].id);
+    assert.equal(new Set(requests.map(x=>x.id)).size,3);
+    assert.equal(calls.filter(c=>c.action==='send_group_msg').length,2);
+    await api('disconnect',{});
+  });
 
 test('restart requires same-origin admin POST, reloads code and preserves terminal and port',
   {skip:!process.execve || process.platform==='win32'},async t=>{
@@ -146,11 +225,11 @@ test('Pi owns model selection and OAuth, and a restart picks up login, model sel
   assert.equal((await api()).allowSend,false);
 });
 
-function login(ws, out, online = true) {
+function login(ws, out, online = true, userId = 88) {
   ws.on('message', data => {
     const f = JSON.parse(data);
     out.push(f);
-    const result = f.action === 'get_login_info' ? { user_id: 88, nickname: '测试号' } : { online };
+    const result = f.action === 'get_login_info' ? { user_id: userId, nickname: '测试号' } : { online };
     ws.send(JSON.stringify({ echo: f.echo, status: 'ok', retcode: 0, data: result }));
   });
 }
@@ -210,7 +289,14 @@ test('forward OneBot probes identity and online status, filters and receives wit
   assert.equal((await raw('send-mode', { enabled: true })).status, 400);
   assert.deepEqual(calls.map(c => c.action).sort(), ['get_login_info', 'get_status']);
   ws.send(JSON.stringify({ post_type: 'meta_event', meta_event_type: 'heartbeat', status: { online: false } }));
-  assert.match((await until(s => s.phase === 'error')).detail, /已离线/);
+  assert.match((await until(s => s.phase === 'retrying')).detail, /已离线/);
+  const [again, request] = await once(server,'connection');
+  assert.equal(request.headers.authorization,'Bearer demo-access');
+  await until(s => s.phase === 'online');
+  again.send(event(3));
+  again.send(event(4));
+  assert.equal((await until(s=>s.counts.received>=2)).counts.received,2);
+  await api('disconnect',{});
 });
 
 test('admin usage includes interest and main through the SDK with simulated DeepSeek cache hits', async t => {
@@ -242,13 +328,15 @@ test('admin usage includes interest and main through the SDK with simulated Deep
   assert.deepEqual(usage.today.rows.map(r => r.role), ['interest', 'main']);
   assert.equal(usage.recent[0].model, 'deepseek-flash');
   assert.equal(usage.recent[0].role, 'main');
-  const log = readFileSync(cwd + '/config/token-usage.local.json', 'utf8');
-  assert.doesNotMatch(log, /测试|demo-access|offline-fixture|groupId|userId|recent|content/);
   assert.equal((await api('clear', { channel:'log' })).usage.all.totalTokens, 18);
   ws.send(event(22,{message:[{type:'text',data:{text:'stop batch'}}]}));
   await until(s => s.counts.received === 3);
   await api('send-mode', { enabled:false });
   assert.equal((await api('send-mode', { enabled:true })).usage.session.calls, 2);
+  await api('disconnect',{});
+  const log = readFileSync(cwd + '/config/token-usage.local.json', 'utf8');
+  assert.equal(JSON.parse(log).all.reduce((total,item)=>total+item.calls,0),2);
+  assert.doesNotMatch(log, /测试|demo-access|offline-fixture|groupId|userId|recent|content/);
   ws.close();
 });
 
@@ -272,10 +360,29 @@ test('reverse Universal requires a token, confirms identity, disarms on disconne
   await until(s => s.counts.sent === 1);
   assert.equal(calls.at(-1).action, 'send_group_msg');
   assert.equal(calls.at(-1).params.group_id, 22);
+  ws.close();
+  assert.equal((await until(s=>s.phase==='waiting')).sending,false);
+  const resumed = connect(prefs.token);
+  login(resumed, calls);
+  assert.equal((await until(s=>s.phase==='online')).sending,true);
+  resumed.send(event(4));
+  resumed.send(event(5));
+  assert.equal((await until(s=>s.counts.sent>=2)).counts.received,2);
+  resumed.close();
+  await until(s=>s.phase==='waiting');
+  const wrongUser = connect(prefs.token);
+  login(wrongUser, [], true, 99);
+  const stopped = await until(s=>s.phase==='error');
+  assert.match(stopped.detail,/账号已变更/);
+  assert.equal(stopped.sending,false);
   assert.equal((await api('disconnect', {})).sending, false);
   await api('connect', body);
   login(connect(prefs.token), [], false);
-  assert.match((await until(s => s.phase === 'error')).detail, /未上线/);
+  await until(s => s.phase === 'waiting' && s.detail.includes('未上线'));
+  const again = connect(prefs.token);
+  login(again, []);
+  assert.equal((await until(s=>s.phase==='online')).sending,false);
+  await api('disconnect',{});
 });
 
 test('QQ network policy overrides inherited proxies without changing the host environment', async t => {
@@ -302,4 +409,46 @@ test('QQ network policy overrides inherited proxies without changing the host en
   assert.equal(destination, 'api.bot.qq.com:443');
   assert.equal((await api('network', { proxy: 'direct' })).proxy, 'direct');
   assert.equal(fakeEnv.HTTP_PROXY, 'http://127.0.0.1:1');
+});
+
+test('a locally authorized personality command publishes Markdown, confirms delivery then actually reboots',
+  {skip:!process.execve || process.platform==='win32',timeout:15000},async t=>{
+  const {cwd,api,raw,until}=await instance(t,['--pi','--onebot-send'],'supervisor');
+  const server=new WebSocketServer({host:'127.0.0.1',port:0});
+  await once(server,'listening');
+  t.after(()=>{for(const ws of server.clients)ws.terminate();server.close();});
+  const calls=[];
+  server.on('connection',ws=>login(ws,calls));
+  const connection=once(server,'connection');
+  await api('connect',{...prefs,url:'ws://127.0.0.1:'+server.address().port+'/'});
+  const [socket]=await connection;
+  await until(s=>s.phase==='online');
+  await api('send-mode',{enabled:true});
+  const first=await api('health');
+  const brief='# Test persona\n\nprivate-fixture-body';
+  const command=message=>event(message,{message:[{type:'text',data:{text:'/update personality '+brief}}]});
+  socket.send(command(40));
+  const denied=await until(s=>s.counts.received===1);
+  assert.equal(denied.personality.accounts.length,0);
+  assert.equal(denied.counts.replies,0);
+  assert.equal(denied.usage.session.calls,0);
+  assert.doesNotMatch(JSON.stringify(denied),/private-fixture/);
+  const grant={bot:'ob11:88',userId:'11'};
+  assert.equal((await raw('personality-grant',grant,{Origin:'http://example.org'})).status,403);
+  assert.equal((await raw('personality-grant',{...grant,bot:'qq:88'})).status,400);
+  assert.equal((await api('personality-grant',grant)).personality.accounts.length,1);
+  socket.send(command(41));
+  await newInstance(api,first.instanceId);
+  const replies=calls.filter(c=>c.action==='send_group_msg');
+  assert.equal(replies.length,2);
+  assert.match(replies[0].params.message[1].data.text,/核对/);
+  assert.match(replies[1].params.message[1].data.text,/重启/);
+  assert.doesNotMatch(JSON.stringify(replies),/private-fixture/);
+  const card=JSON.parse(readFileSync(cwd+'/config/persona.local.json','utf8'));
+  assert.equal(card.persona,undefined);
+  assert.equal(card.participation.name,'新版');
+  assert.equal(readFileSync(cwd+'/config/'+card.ref,'utf8'),brief+'\n');
+  const {personality}=await api();
+  assert.equal(personality.accounts.length,1);
+  assert.equal((await api('personality-revoke',{grant:personality.accounts[0].grant})).personality.accounts.length,0);
 });

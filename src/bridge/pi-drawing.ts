@@ -53,12 +53,30 @@ export async function drawImage(pi:Awaited<ReturnType<typeof loadPiSettings>>,di
   }
   signal.throwIfAborted();
   let image:Buffer|undefined,cacheReported=false;
+  // Retain only a classification, never the provider's text, prompt or payload.
+  let missing:string|undefined;
+  let refused=false,started=false;
   function capture(item:unknown){
-    if(image)return;
+    const call=item as {type?:string;status?:string;result?:unknown;content?:{type?:string}[]}|null;
+    if(Array.isArray(call?.content) && call.content.some(part=>part?.type==='refusal'))refused=true;
+    if(image || call?.type!=='image_generation_call')return;
+    started=true;
+    if(call.status!=='completed'){
+      missing=call.status==='failed'?'DRAW_TOOL_FAILED':'DRAW_INCOMPLETE';
+      return;
+    }
     const parsed=completedImage.safeParse(item);
-    if(!parsed.success || (parsed.data.action && parsed.data.action!==action))return;
+    if(!parsed.success){
+      missing=call.result?'DRAW_FORMAT':'DRAW_EMPTY_RESULT';
+      return;
+    }
+    if(parsed.data.action && parsed.data.action!==action){
+      missing='DRAW_ACTION_MISMATCH';
+      return;
+    }
     const bytes=Buffer.from(parsed.data.result.replace(/^data:image\/(?:png|jpeg);base64,/,''),'base64');
     if(['image/png','image/jpeg'].includes(imageType(bytes)??''))image=bytes;
+    else missing='DRAW_FORMAT';
   }
   const result=await pi.runtime.completeSimple(model,{
     systemPrompt:[
@@ -74,9 +92,18 @@ export async function drawImage(pi:Awaited<ReturnType<typeof loadPiSettings>>,di
       tools:[{type:'image_generation',action,output_format:'png'}],
       tool_choice:'auto',parallel_tool_calls:false,
     }),
+    onResponse(response) {
+      if (response.status===401) missing='AUTH_FAILED';
+      if (response.status===429) missing='RATE_LIMITED';
+    },
     onProviderStreamEvent(raw){
       cacheReported ||= reportsCache(raw);
-      const event=raw as {type?:string;item?:unknown;response?:{output?:unknown[]}}|null;
+      const event=raw as {type?:string;item?:{type?:string};response?:{output?:unknown[]}}|null;
+      if(event?.type==='response.refusal.done'||event?.type==='response.refusal.delta')refused=true;
+      if(event?.type?.startsWith('response.image_generation_call.') ||
+          event?.item?.type==='image_generation_call')started=true;
+      if(event?.type==='response.image_generation_call.failed')missing='DRAW_TOOL_FAILED';
+      if(event?.type==='response.incomplete')missing='DRAW_INCOMPLETE';
       if(event?.type==='response.output_item.done')capture(event.item);
       if(event?.type==='response.completed'||event?.type==='response.done'){
         for(const item of event.response?.output??[])capture(item);
@@ -88,7 +115,13 @@ export async function drawImage(pi:Awaited<ReturnType<typeof loadPiSettings>>,di
   const usage=input+output+cacheRead+cacheWrite+totalTokens>0
     ? {input,output,cacheRead,cacheWrite,totalTokens,cacheReported:cacheReported || cacheRead>0 || cacheWrite>0}
     : undefined;
-  if(!image)throw new BridgeError('DRAW_NO_IMAGE','No completed image.',usage);
+  if(refused)throw new BridgeError('DRAW_REFUSED','Image request declined.',usage);
+  if(!image){
+    missing??=result.stopReason==='error'?'PROVIDER_ERROR':
+      started || result.stopReason==='length'?'DRAW_INCOMPLETE':
+      result.content.some(block=>block.type==='text' && block.text.trim())?'DRAW_TEXT_ONLY':'DRAW_NO_IMAGE';
+    throw new BridgeError(missing,'No completed image.',usage);
+  }
   image=await fitUpload(image,signal).catch(()=>{throw new BridgeError('DRAW_SIZE','Image exceeds QQ limit.',usage);});
   const imageSha256=fingerprint(image);
   if(imageSha256===request.imageSha256)throw new BridgeError('DRAW_UNCHANGED','Unchanged image.',usage);
