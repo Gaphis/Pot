@@ -1,5 +1,3 @@
-import {existsSync,mkdirSync,readFileSync} from 'node:fs';
-import {join} from 'node:path';
 import type { Config,Message } from '../harness/contracts.js';
 import type { Harness } from '../harness/harness.js';
 import type { ModelRouter } from '../harness/models.js';
@@ -7,9 +5,8 @@ import { applyProfile } from '../harness/profile.js';
 import type { QQSender } from '../plugin/qq/gateway.js';
 import { BridgeError } from '../bridge/protocol.js';
 import { memberKey } from './members.js';
-import { atomicText,GroupProfiles,sourceKey,type Work } from './profile-store.js';
+import { GroupProfiles,sourceKey,type Work } from './profile-store.js';
 
-const dayFormat=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai'});
 export function isProfileCommand(text:string) {
   return /(?:刷新|更新|重建|重新生成|修改|纠正|删除|清除|查看|生成).{0,20}(?:画像|个人档案)|画像.{0,10}(?:刷新|更新|重建|删除|纠正)|^(?:请|麻烦|帮我|请帮我)?(?:记住|记一下|忘掉|忘记我)|^\/?profile\b/iu.test(text.replace(/<@!?[a-zA-Z0-9_-]+>/g,' ').trim());
 }
@@ -35,16 +32,13 @@ interface Dependencies {
 export class ProfileManager {
   private readonly stores=new Map<string,GroupProfiles>();
   private readonly roleSeen=new Map<string,string>();
-  private readonly quotaFile:string;
   private scheduled?:{id:string;group:string;key:string;host:Harness};
   private timer?:NodeJS.Timeout;
   private error='';
   private readonly lastRun=new Map<string,number>();
 
   constructor(private readonly root:string,private readonly config:Config['profileRefresh'],
-    private readonly models:Pick<ModelRouter,'ready'|'roleReady'|'refreshProfile'>, private readonly hooks:Dependencies) {
-    this.quotaFile=join(root,'quota.json');
-  }
+    private readonly models:Pick<ModelRouter,'ready'|'roleReady'|'refreshProfile'>, private readonly hooks:Dependencies) {}
 
   private active(group:string) { return this.hooks.canRead?.(group) ?? this.hooks.groups().includes(group); }
   private store(group:string) {
@@ -88,27 +82,10 @@ export class ProfileManager {
     this.hooks.changed();
   }
 
-  private quota(now:number) {
-    const day=dayFormat.format(now);
-    if(existsSync(this.quotaFile)){
-      const data=JSON.parse(readFileSync(this.quotaFile,'utf8'));
-      if(!Number.isSafeInteger(data.calls)||data.calls<0||typeof data.day!=='string')throw Error('Invalid quota');
-      if(data.day===day)return {day,calls:data.calls as number};
-    }
-    return {day,calls:0};
-  }
-
   snapshot() {
-    let calls=0;
-    const {hours,recentDays,dailyCalls:limit}=this.config;
-    let warning=this.error;
-    try {
-      calls=this.quota(Date.now()).calls;
-      if(!limit)warning='画像模型调用已停用。';
-      else if(calls>=limit)warning='今日画像调用额度已用完，北京时间零点恢复。';
-      else if(!this.models.ready||!this.models.roleReady('memory'))warning='画像模型未就绪。';
-    } catch { warning='画像用量账本不可用，已暂停刷新。'; }
-    return {hours,recentDays,calls,limit,warning};
+    const {hours,recentDays,mentionDailyRequests}=this.config;
+    const ready=this.models.ready && this.models.roleReady('memory');
+    return {hours,recentDays,mentionDailyRequests,warning:this.error || (ready ? '' : '画像模型未就绪。')};
   }
   list(group:string) {
     try{return this.store(group)?.list().map(row=>({...row,running:this.running(group,row.key)}))??[];}
@@ -129,9 +106,19 @@ export class ProfileManager {
       if(command){
         const target=refreshTarget(m,sender);
         if(!target){this.hooks.report('未受理画像命令。需本群管理员或群主发送明确命令并指定唯一目标。');return true;}
-        const added=store.request(memberKey(m.groupId,target),'admin',now,actor,sourceKey(m.groupId,m.id));
-        this.hooks.report(added?'管理员已请求刷新本会话成员画像。':'目标暂无待处理的画像增量。');
-        if(added)this.kick();
+        const key=memberKey(m.groupId,target);
+        const source=sourceKey(m.groupId,m.id);
+        // Only a verified group command with a real mention is rate limited.
+        // A model hint from an ordinary @ conversation never enters this path.
+        const added=m.mentionedBot || sender?.targets?.length
+          ? store.requestMention(key,now,actor,source,this.config.mentionDailyRequests)
+          : store.request(key,'admin',now,actor,source);
+        if(added==='limited')this.hooks.report('群内 @ 刷新已达该发起人今日上限，其他画像更新照常执行。');
+        else if(added==='duplicate')this.hooks.report('本次画像刷新已受理，无需重复申请。');
+        else if(added){
+          this.hooks.report('管理员已请求刷新本会话成员画像。');
+          this.kick();
+        }else this.hooks.report('目标暂无待处理的画像增量。');
         return true;
       }
       store.append(m,sender?.role,now);
@@ -142,7 +129,7 @@ export class ProfileManager {
   suggest(m:Message,now=Date.now()) {
     // Gate/Main select potential feedback. Publication still requires cited speaker evidence.
     if(m.isSelf||m.clipped||isProfileCommand(m.text)||m.embedded?.length||!m.text.trim())return;
-    try {this.store(m.groupId)?.hint(m,now+this.config.mergeSeconds*1000,this.config.cooldownMinutes*60000);}
+    try {if(this.store(m.groupId)?.hint(m,now))this.kick();}
     catch {this.warn();}
   }
   topics(group:string,user:string) {
@@ -179,8 +166,7 @@ export class ProfileManager {
     // Foreground chat, including activity in other groups, need not be idle.
     if(!host||this.scheduled)return;
     try{
-      const allowModel=this.models.ready && this.models.roleReady('memory') &&
-        this.quota(Date.now()).calls<this.config.dailyCalls;
+      const allowModel=this.models.ready && this.models.roleReady('memory');
       const candidates=this.hooks.groups().flatMap(group=>{
         const store=this.store(group);
         const due=store?.due(now,allowModel);
@@ -209,17 +195,13 @@ export class ProfileManager {
               member:key,
               beforeAttempt:()=>{
                 if(!valid()||!trusted()) throw new BridgeError('PROFILE_STALE','Profile request no longer active.');
-                const q=this.quota(Date.now());
-                if(q.calls>=this.config.dailyCalls) throw new BridgeError('PROFILE_LIMIT','Profile quota exhausted.');
-                mkdirSync(this.root,{recursive:true,mode:0o700});
-                atomicText(this.quotaFile,JSON.stringify({day:q.day,calls:q.calls+1}));
               },
               // Pure check against the frozen batch. Only commit() writes the result.
               validate:text=>applyProfile(batch.draft.profile,batch.events,text),
             });
           }
           if(!valid()||!trusted())return 'skipped';
-          const outcome=store.commit(work,raw,Date.now(),this.config.cooldownMinutes*60000);
+          const outcome=store.commit(work,raw,Date.now());
           if(outcome==='stale')return 'skipped';
           this.lastRun.set(group,Date.now());
           this.error='';
@@ -227,7 +209,7 @@ export class ProfileManager {
           more=true;
           return 'proposed';
         }catch(err){
-          if(err instanceof BridgeError && (err.code==='PROFILE_STALE'||err.code==='PROFILE_LIMIT'))return 'skipped';
+          if(err instanceof BridgeError && err.code==='PROFILE_STALE')return 'skipped';
           if(valid())store.fail(key,Date.now(),err instanceof BridgeError ? err.code:'PROFILE_ERROR',work);
           throw err;
         }finally{

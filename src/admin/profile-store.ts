@@ -37,6 +37,11 @@ export interface Work {
   events:ProfileEvent[]; input?:string; actor?:string;
 }
 const dateLimit=86400000;
+const shanghaiDay=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai'});
+
+function independentRefresh(s:State,now:number) {
+  return s.nextDue<=now || (s.requests.manual?.time??Infinity)<=now || (s.requests.hint?.time??Infinity)<=now;
+}
 const info=(s:State,scope:string)=>({name:s.name,member:idFor(s.key),scope,revision:s.revision,at:s.success,
   from:s.from,to:s.to,stats:s.stats});
 function nextRefresh(s:State) {
@@ -70,6 +75,8 @@ export class GroupProfiles {
     configureDatabase(this.db,'NORMAL');
     this.db.exec(`CREATE TABLE IF NOT EXISTS members(key TEXT PRIMARY KEY, state TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS actors(key TEXT PRIMARY KEY, role TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS mention_refreshes(source TEXT PRIMARY KEY, actor TEXT NOT NULL, day TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS mention_refresh_day ON mention_refreshes(day,actor);
       CREATE TABLE IF NOT EXISTS events(source TEXT PRIMARY KEY, member TEXT NOT NULL, seq INTEGER NOT NULL,
         created INTEGER NOT NULL, at INTEGER NOT NULL, body TEXT NOT NULL, image INTEGER NOT NULL,
         forwarded INTEGER NOT NULL, mentioned INTEGER NOT NULL, UNIQUE(member,seq));
@@ -78,8 +85,13 @@ export class GroupProfiles {
     this.every=hours*3600000;
     this.schedule=new ProfileSchedule(this.db);
     this.transaction(()=>{
+      const now=Date.now();
       for(const s of this.all()) {
-        if(s.revision)this.writeMD(s,Date.now(),true);
+        // Old versions could park an autonomous hint behind a long cooldown.
+        const delayed=s.requests.hint && s.requests.hint.time>now;
+        if(delayed)s.requests.hint!.time=now;
+        if(s.revision)this.writeMD(s,now,!delayed);
+        else if(delayed)this.save(s);
         else this.index(s);
       }
     });
@@ -188,7 +200,27 @@ export class GroupProfiles {
     });
     return true;
   }
-  request(key:string,reason:Reason,when:number,actor?:string,source?:string,cooldown=0) {
+  // Store one receipt per admitted @ command in this room. Model calls,
+  // including retries and subsequent slices, never access the counter.
+  requestMention(key:string,now:number,actor:string,source:string,limit:number) {
+    return this.transaction(()=>{
+      if(!this.authorized(actor))return false;
+      const day=shanghaiDay.format(now);
+      this.db.prepare('DELETE FROM mention_refreshes WHERE day<?').run(day);
+      if(this.db.prepare('SELECT 1 FROM mention_refreshes WHERE source=?').get(source))return 'duplicate' as const;
+      const s=this.load(key);
+      if(!s || s.seq<=s.done)return false;
+      if(!s.error && ((s.requests.admin?.seq??0)>=s.seq || (s.requests.manual?.seq??0)>=s.seq))
+        return 'duplicate' as const;
+      const used=this.db.prepare('SELECT count(*) n FROM mention_refreshes WHERE day=? AND actor=?').get(day,actor);
+      if(Number(used?.n)>=limit)return 'limited' as const;
+      if(!this.request(key,'admin',now,actor,source))return false;
+      this.db.prepare('INSERT INTO mention_refreshes VALUES(?,?,?)').run(source,actor,day);
+      return true;
+    });
+  }
+
+  request(key:string,reason:Reason,when:number,actor?:string,source?:string) {
     const s=this.load(key);
     if(!s||s.seq<=s.done)return false;
     const old=s.requests[reason];
@@ -198,15 +230,16 @@ export class GroupProfiles {
       if(!event || Number(event.seq)<=s.done)return false;
       // A delayed model hint covers only the cited message, never later traffic.
       seq=Number(event.seq);
-      if(old && old.seq>seq)return true;
-      when=Math.max(when,s.success+cooldown);
-    } else {s.retry=0;s.error=undefined;}
+      if(old && old.seq>=seq)return false;
+    }
+    s.retry=0;s.error=undefined;
     s.requests[reason]={seq,time:Math.min(when,old?.time??Infinity),actor,source};
     this.save(s);
     return true;
   }
-  hint(m:Message,when:number,cooldown:number) {
-    if(m.groupId===this.group)this.request(memberKey(this.group,m.userId),'hint',when,undefined,sourceKey(this.group,m.id),cooldown);
+  hint(m:Message,now:number) {
+    return m.groupId===this.group &&
+      this.request(memberKey(this.group,m.userId),'hint',now,undefined,sourceKey(this.group,m.id));
   }
   private authorized(actor?:string) {
     if(!actor)return true;
@@ -222,8 +255,10 @@ export class GroupProfiles {
         if(!s)continue;
         if(s.requests.admin && !this.authorized(s.requests.admin.actor)){
           delete s.requests.admin;
-          s.generation=randomUUID();
-          s.draft=undefined;
+          if(!independentRefresh(s,now)){
+            s.generation=randomUUID();
+            s.draft=undefined;
+          }
         }
         if(s.seq===s.done && s.nextDue<=now)s.nextDue=now+this.every;
         if(s.dirty || s.profile.facts.some(f=>(f.kind==='activity'||f.kind==='replyPending') &&
@@ -250,7 +285,9 @@ export class GroupProfiles {
   // Freeze the upper bound only when the low-priority worker actually starts.
   prepare(key:string,now:number):Work|undefined {
     const s=this.load(key);
-    if(!s||s.done>=s.seq||s.retry>now||!this.authorized(s.requests.admin?.actor))return;
+    if(!s||s.done>=s.seq||s.retry>now)return;
+    const actor=independentRefresh(s,now) ? undefined : s.requests.admin?.actor;
+    if(!this.authorized(actor))return;
     let draft=s.draft;
     if(!draft) {
       const stats=this.db.prepare(`SELECT count(*) messages, sum(body<>'') original,
@@ -285,7 +322,7 @@ export class GroupProfiles {
     }
     if(!rows.length||events.length===rows.length && !draft.offset)draft.next=draft.hi+1;
     if(events.length)input=build();
-    return {key,epoch:s.generation,revision:s.revision,lo:s.done,draft,events,input,actor:s.requests.admin?.actor};
+    return {key,epoch:s.generation,revision:s.revision,lo:s.done,draft,events,input,actor};
   }
   private matches(s:State|undefined,w:Work):s is State{
     return !!s && s.revision===w.revision && s.done===w.lo && s.generation===w.epoch && this.authorized(w.actor);
@@ -297,7 +334,7 @@ export class GroupProfiles {
     this.db.prepare('DELETE FROM revisions WHERE member=? AND revision<?').run(s.key,s.revision-1);
     this.save(s);
   }
-  commit(work:Work,raw:string|undefined,now:number,hintCooldownMs=0) {
+  commit(work:Work,raw:string|undefined,now:number) {
     const s=this.load(work.key);
     if(!this.matches(s,work))return 'stale';
     const draft=work.draft;
@@ -312,8 +349,6 @@ export class GroupProfiles {
       s.stats=draft.stats;s.success=now;s.nextDue=now+this.every;
       s.draft=undefined;s.retry=0;s.error=undefined;s.generation=randomUUID();
       for(const reason of Object.keys(s.requests) as Reason[])if(s.requests[reason]!.seq<=s.done)delete s.requests[reason];
-      const hint=s.requests.hint;
-      if(hint)hint.time=Math.max(hint.time,now+hintCooldownMs);
       this.publish(s);
     });
     this.writeMD(s,now);

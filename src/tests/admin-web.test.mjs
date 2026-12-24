@@ -99,14 +99,15 @@ test('legacy QQ and OneBot can revoke auto-reply even without an identity during
   assert.equal($('auto').hidden,true);
 });
 
-test('member panel explains shared profile quota and preserves an unsaved limit across polls',async t=>{
+test('member panel separates model usage from the group mention limit and preserves an unsaved limit across polls',async t=>{
   page(t);
   const calls=[];
   const render=memberPanel({act:async(...args)=>{calls.push(args);return true;}},createLabels());
   const data={dialogues:[{profiles:[{pending:0},{pending:3}]}],
-    profileRefresh:{hours:6,calls:8,limit:8,warning:'北京时间零点恢复',editable:true}};
+    usage:{today:{memory:{calls:39}}},profileRefresh:{hours:6,mentionDailyRequests:8,warning:'',editable:true}};
   render(data);
-  assert.match($('profileQueue').textContent,/8 \/ 8.*1 人待处理.*零点恢复/);
+  assert.match($('profileQueue').textContent,/按需更新.*39 次.*1 人待处理/);
+  assert.match($('profileLimitForm').textContent,/群内 @ 刷新上限/);
   assert.equal($('profileLimit').value,'8');
   assert.equal($('profileLimitSave').disabled,true);
   $('profileLimit').value='64';
@@ -115,7 +116,7 @@ test('member panel explains shared profile quota and preserves an unsaved limit 
   assert.equal($('profileLimit').value,'64');
   await $('profileLimitForm').onsubmit({preventDefault(){}});
   assert.deepEqual(calls[0].slice(0,2),['profile-limit',{previous:8,next:64}]);
-  render({...data,profileRefresh:{...data.profileRefresh,limit:64,warning:''}});
+  render({...data,profileRefresh:{...data.profileRefresh,mentionDailyRequests:64,warning:''}});
   assert.equal($('profileLimitSave').disabled,true);
   assert.doesNotMatch($('profileQueue').textContent,/零点恢复/);
   render({dialogues:[]});

@@ -161,11 +161,11 @@
             <h3 class="profileHeading">成员画像</h3>
             <p class="hint" id="profileQueue"></p>
             <form id="profileLimitForm" class="actions" hidden>
-              <label for="profileLimit">每日模型调用上限</label>
+              <label for="profileLimit">群内 @ 刷新上限（次 / 人 / 天）</label>
               <div class="input"><input id="profileLimit" type="number" min="0" max="10000" step="1" required></div>
               <button type="submit" class="outline" id="profileLimitSave">保存上限</button>
             </form>
-            <p class="hint">所有会话共享额度，分批处理和重试分别计次。北京时间零点重置，设为 0 暂停画像模型调用。</p>
+            <p class="hint">仅群主或管理员在群内通过 @ 发起的画像刷新计次。每群按发起人单独计算，北京时间零点重置。设为 0 仅关闭这类申请。自动更新和管理台刷新不限次数。</p>
             <div id="peers"></div>
           </div>
       </div>

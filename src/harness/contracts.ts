@@ -52,6 +52,20 @@ export const personaSchema = z.strictObject({
   persona: z.string().min(1).max(8192),
   participation: participation.optional(),
 });
+export const mentionDailyRequests = z.int().min(0).max(10000);
+const profileRefresh = z.strictObject({
+  hours: z.int().min(1).max(168).default(6),
+  retentionDays: z.int().min(1).max(90).default(7),
+  recentDays: z.int().min(1).max(90).default(7),
+  mentionDailyRequests: mentionDailyRequests.optional(),
+  // Accept existing installations without applying any legacy delay or model budget.
+  dailyCalls: mentionDailyRequests.optional(),
+  mergeSeconds: z.int().min(1).max(3600).optional(),
+  cooldownMinutes: z.int().min(1).max(1440).optional(),
+}).transform(({ hours, retentionDays, recentDays, mentionDailyRequests, dailyCalls }) => ({
+  hours, retentionDays, recentDays, mentionDailyRequests: mentionDailyRequests ?? dailyCalls ?? 8,
+}));
+
 export const configSchema = personaSchema.extend({
   botId: id,
   windowMs: z.int().min(1).max(60000), maxBatch: z.int().min(1).max(64),
@@ -60,11 +74,7 @@ export const configSchema = personaSchema.extend({
     parallelGroups: z.int().min(1).max(maxParallelRequests).default(maxParallelRequests),
     maxBatchAgeMs: z.int().min(1000).max(600000).default(60000),
   }).prefault({}),
-  profileRefresh:z.strictObject({
-    hours:z.int().min(1).max(168), mergeSeconds:z.int().min(1).max(3600),
-    cooldownMinutes:z.int().min(1).max(1440), dailyCalls:z.int().min(0).max(10000),
-    retentionDays:z.int().min(1).max(90),recentDays:z.int().min(1).max(90).default(7),
-  }).default({hours:6,mergeSeconds:60,cooldownMinutes:30,dailyCalls:8,retentionDays:7,recentDays:7}),
+  profileRefresh: profileRefresh.prefault({}),
   drawing:z.strictObject({
     maxWaiting:z.int().min(0).max(100),cooldownSeconds:z.int().min(0).max(3600),
   }).default({maxWaiting:5,cooldownSeconds:60}),

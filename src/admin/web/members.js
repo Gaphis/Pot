@@ -64,8 +64,7 @@ export function memberPanel({ act }, { scopeTitle }) {
     e.preventDefault();
     const next = Number(limit.value);
     if (!state.profileRefresh?.editable || !limit.value || next === currentLimit) return;
-    if (next > currentLimit && !confirm('提高上限后将自动处理积压的画像，模型调用可能产生费用。确认保存？')) return;
-    await act('profile-limit', { previous: currentLimit, next }, '画像调用上限已保存');
+    await act('profile-limit', { previous: currentLimit, next }, '群内 @ 刷新上限已保存');
   };
   function showQueue() {
     const q = state.profileRefresh;
@@ -73,14 +72,14 @@ export function memberPanel({ act }, { scopeTitle }) {
     if (!q) return;
     const waiting = state.dialogues.flatMap(d => d.profiles ?? []).filter(p => p.pending);
     $('profileQueue').textContent = [
-      '每 ' + q.hours + ' 小时增量刷新',
-      '今日调用 ' + q.calls + ' / ' + q.limit,
+      '按需更新，每 ' + q.hours + ' 小时检查其余增量',
+      '今日记忆模型调用 ' + (state.usage?.today?.memory?.calls ?? 0) + ' 次',
       waiting.length + ' 人待处理',
       q.warning,
     ].filter(Boolean).join(' · ');
-    if (q.limit !== currentLimit) {
-      currentLimit = q.limit;
-      limit.value = String(q.limit);
+    if (q.mentionDailyRequests !== currentLimit) {
+      currentLimit = q.mentionDailyRequests;
+      limit.value = String(q.mentionDailyRequests);
       limit.oninput();
     }
   }

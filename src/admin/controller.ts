@@ -220,8 +220,7 @@ export class Controller {
         ...profile.actions,
         'profile-limit': (body: unknown) => {
           saveProfileLimit(config, configFile, body);
-          events.record('log', 'system', '已更新每日画像调用上限，今日已用次数保留。');
-          this.profiles.tick();
+          events.record('log', 'system', '已更新群内 @ 刷新上限，今日已用次数保留。');
         },
         'interest-settings': (body: unknown) => {
           this.interest.save(body);

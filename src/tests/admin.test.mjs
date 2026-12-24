@@ -513,21 +513,21 @@ test('interest settings are validated and persisted without publishing the priva
   assert.deepEqual(JSON.parse(readFileSync(config,'utf8')),external);
 });
 
-test('profile limit saves only the validated daily allowance and guards stale or external edits',async t=>{
+test('group mention profile limit saves only the validated request allowance and guards stale or external edits',async t=>{
   const {cwd,api,raw}=await instance(t);
   const file=cwd+'/config/harness.json';
   const read=()=>JSON.parse(readFileSync(file,'utf8'));
   const before=read();
-  const previous=before.profileRefresh.dailyCalls;
+  const previous=before.profileRefresh.mentionDailyRequests;
   for(const next of [-1,1.5,10001,'64',null])
     assert.equal((await raw('profile-limit',{previous,next})).status,400);
   assert.equal((await raw('profile-limit',{previous,next:64,hours:1})).status,400);
   assert.deepEqual(read(),before);
   await api('profile-limit',{previous,next:64});
   const saved=read();
-  assert.deepEqual(saved,{...before,profileRefresh:{...before.profileRefresh,dailyCalls:64}});
+  assert.deepEqual(saved,{...before,profileRefresh:{...before.profileRefresh,mentionDailyRequests:64}});
   assert.equal((await raw('profile-limit',{previous,next:0})).status,400);
-  saved.profileRefresh.dailyCalls=3;
+  saved.profileRefresh.mentionDailyRequests=3;
   writeFileSync(file,JSON.stringify(saved));
   assert.equal((await raw('profile-limit',{previous:64,next:0})).status,400);
   assert.deepEqual(read(),saved);
