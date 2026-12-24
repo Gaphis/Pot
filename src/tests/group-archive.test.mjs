@@ -178,3 +178,29 @@ test('QQ archive follows read permissions, includes voice and confirmed response
   assert.throws(()=>panel.groupMessages({group:'../other'}));
   assert.throws(()=>panel.groupMessages({...query,limit:101}));
 });
+
+test('group retention is opt-in, prunes attached rows and bounds stored text and sparse search pages',t=>{
+  const dir=folder(t);
+  const archive=open(t,dir);
+  archive.receive(message('expired','old',{timestamp:Date.now()-8*86400000,attachments:[{id:'test',kind:'image'}]}));
+  archive.receive(message('long','字'.repeat(10000)+'tail marker'));
+  assert.equal(archive.page(group).items.length,2);
+  archive.close();
+  const kept=new GroupArchive(dir,()=>true,()=>assert.fail('storage'),7);
+  t.after(()=>kept.close());
+  const {items}=kept.page(group);
+  assert.equal(items.length,1);
+  assert.equal(items[0].clipped,true);
+  assert.equal(kept.page(group,{query:'tail marker'}).items.length,0);
+  const db=kept.rooms.get(group).db;
+  assert.equal(db.prepare('SELECT count(*) AS n FROM media').get().n,0);
+  assert.ok(db.prepare('SELECT length(CAST(body AS BLOB)) AS n FROM messages').get().n<=16384);
+  kept.receive(message('needle','find this'));
+  for(let i=0;i<512;i++)kept.receive(message(i,'other'));
+  const first=kept.page(group,{query:'find this'});
+  assert.deepEqual(first.items,[]);
+  assert.ok(first.before);
+  const second=kept.page(group,{before:first.before,query:'find this'});
+  assert.deepEqual(second.items.map(r=>r.text),['find this']);
+  assert.equal(second.before,undefined);
+});

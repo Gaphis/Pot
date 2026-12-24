@@ -2,6 +2,7 @@ import { decorate, createLabels } from './dom.js';
 import { createClient } from './client.js';
 import { connectionPanel } from './connection.js';
 import { drawingPanel } from './drawings.js';
+import { toolPanel } from './tools.js';
 import { memberPanel } from './members.js';
 import { archivePanel } from './archive.js';
 import { messagePanel } from './messages.js';
@@ -20,9 +21,13 @@ const client = createClient(update);
 const connection = connectionPanel(client, labels);
 const globalPanels = [archivePanel(labels), piLogin(client), systemPanels(client, labels), interestPanel(client), restartPanel(client)];
 const overview = dashboard(labels);
+const members = memberPanel(client, labels);
+const tools = toolPanel(client,labels);
 const pages = {
   tasks: data => showScheduledTasks(data, labels),
-  sessions: memberPanel(client, labels),
+  // A compact response may still arrive after navigation. Keep the last
+  // complete member view until the pending full poll finishes.
+  sessions: data => { if (data.members) { members(data); tools(data); } },
   draw: drawingPanel(client),
   usage: usagePanel(labels),
   messages: messagePanel(client, labels),

@@ -4,6 +4,10 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtempSync,rmSync,writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
+import { mainTools } from '../../bin/harness/main-tools.js';
+import { toolPolicy } from '../../bin/harness/tools.js';
+const timers=phase=>mainTools.resolve({triggers:[{groupId:'G'}],scheduleEnabled:true,
+  scheduleFeedback:phase==='initial'?undefined:{purpose:phase}},toolPolicy.parse({}),'fixture');
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { PiProvider } from '../../bin/harness/pi-provider.js';
@@ -327,12 +331,13 @@ test('JSONL carries a group gate with an input larger than 1 MiB', async t=>{
 
 test('real Pi SDK maps a native timer tool call over JSONL without using network or executing it in the child',async t=>{
   const pi=start(t,['--enable-deepseek'],true);
-  const params={role:'main',scheduleTools:'initial'};
+  const params={role:'main',tools:timers('initial').specs};
   const frame=await pi.call(complete('timer','schedule-tool-fixture',params));
   assert.equal(frame.error,undefined);
-  assert.equal(frame.result.stopReason,'stop');
-  assert.deepEqual(JSON.parse(frame.result.text),{schedule:{
-    source:0,kind:'reminder',action:'create',when:{at:'2030-04-19 07:00'},text:'该浇花啦',
+  assert.equal(frame.result.stopReason,'toolUse');
+  assert.equal(frame.result.text,undefined);
+  assert.deepEqual(frame.result.toolCall,{name:'schedule_create',arguments:{
+    source:0,kind:'reminder',when:{at:'2030-04-19 07:00'},text:'该浇花啦',
   }});
   const wrong=await pi.call(complete('timer-wrong','schedule-tool-fixture',{...params,role:'interest'}));
   assert.equal(wrong.error.code,'DISABLED');
@@ -352,12 +357,16 @@ test('Codex sees only its scheduling phase, and invalid or multiple calls cannot
     },
   };
   const pi=createPi({deepseek:false,openai:false},undefined,{runtime,selection:{...target,ready:true,images:true,search:false}});
-  const run=scheduleTools=>pi.complete({...target,role:'main',scheduleTools,
-    messages:[{role:'user',content:'test'}]},new AbortController().signal);
+  const run=async phase=>{
+    const turn=timers(phase);
+    const result=await pi.complete({...target,role:'main',tools:turn.specs,
+      messages:[{role:'user',content:'test'}]},new AbortController().signal);
+    return turn.bind(result.toolCall);
+  };
   await assert.rejects(run('initial'),{code:'INVALID_MAIN_SCHEMA'});
   assert.deepEqual(seen[0],['schedule_create','schedule_list']);
   const result=await run('cancel');
-  assert.equal(JSON.parse(result.text).schedule.action,'cancel');
+  assert.equal(result.name,'schedule_cancel');
   assert.deepEqual(seen.at(-1),['schedule_cancel']);
   for(const bad of [[call,call],[{...call,argumentsError:'bad'}],
     [{...call,arguments:{...call.arguments,action:'update'}}],[{...call,arguments:{...call.arguments,userId:'other'}}]]){

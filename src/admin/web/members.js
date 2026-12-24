@@ -152,7 +152,7 @@ export function memberPanel({ act }, { scopeTitle }) {
               ' · ' + f.topic),
             element('p', f.text),
             control('纠正', () => {
-              const v = prompt('修正本条内容（最多 80 字）', f.text)?.trim();
+              const v = prompt('修正本条内容（单行，最多 ' + (f.basisLabel ? 48 : 80) + ' 字）', f.text)?.trim();
               if (v && v !== f.text) submit(v);
             }),
             control('撤销条目', () => {

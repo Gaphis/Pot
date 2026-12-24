@@ -1,5 +1,7 @@
+import { mainTools } from '../main-tools.js';
+import { permitted, type ToolPolicy } from '../tools.js';
 import { BridgeError, webQuery } from '../../bridge/protocol.js';
-import type { answerSchema } from '../agents.js';
+import type { MainAnswer } from '../models/output.js';
 import type { Segment } from '../contracts.js';
 import type { Delegations, Progress } from '../delegations.js';
 import type { GateHistory } from '../gate-history.js';
@@ -17,7 +19,7 @@ interface Continuation {
     history: GateHistory,
     abort: AbortSignal,
     followUp: boolean,
-  ) => Promise<ReturnType<typeof answerSchema.parse>>;
+  ) => Promise<MainAnswer>;
 }
 
 // Plan once against the focused turn. Only the isolated continuation sees
@@ -27,6 +29,7 @@ export class Retrieval {
     private readonly ports: RetrievalPorts,
     private readonly images: Pick<ImagePreparation, 'prepareOnce'>,
     private readonly delegations: Delegations,
+    private readonly policy: ToolPolicy,
   ) {}
 
   plan(turn: SelectedTurn, continuation: Continuation, signal: AbortSignal) {
@@ -35,50 +38,55 @@ export class Retrieval {
     const { models, profiles, search } = this.ports;
     const { history, ask: askMain, send } = continuation;
     const assignment = { message: last, sourceIds: context.triggers.map((m) => m.id), send, allowed };
-    const plan = context.detailEnabled
+    const internal=(context.tools ?? mainTools).resolve(context,this.policy,'',true);
+    const plan = context.detailEnabled && internal.has('inspect_image')
       ? planImages(sources, decision.imageQuery, context.triggers)
       : undefined;
-    const lookup = decision.needRag && !!search && models.roleReady('rag');
-    const memory = lookup || (!!profiles && (decision.needRag || !!recentRefs?.length));
+    const lookup = internal.has('recall_memory') && decision.needRag && !!search && models.roleReady('rag');
+    const memory = internal.has('recall_memory') && (lookup || (!!profiles && (decision.needRag || !!recentRefs?.length)));
     const legacy = context.webEnabled && decision.webQuery != null && this.ports.web;
     const image = plan?.action === 'inspect';
     const gather = async (abort: AbortSignal, progress?: Progress) => {
-      if (
-        plan &&
-        this.ports.inspect &&
-        (plan.action !== 'skip' || sources.some((s) => s.trigger && context.triggers.includes(s.trigger)))
-      ) {
-        if (plan.action === 'inspect') {
-          progress?.('image');
-          await this.images.prepareOnce(plan.message, abort);
-        }
-        abort.throwIfAborted();
-        context.detail = await this.ports.inspect!(last, plan, abort);
+      const run = (name:'inspect_image'|'recall_memory', work:()=>Promise<void>) =>
+        internal.bind({name,arguments:{}}).invoke({
+          groupId,triggers:context.triggers,signal:abort,allowed,
+          actions:{[name]:async()=>{await work();return 'observed' as const;}},
+        });
+      if (plan && this.ports.inspect &&
+          (plan.action !== 'skip' || sources.some(s=>s.trigger && context.triggers.includes(s.trigger)))) {
+        await run('inspect_image',async()=>{
+          if (plan.action === 'inspect') {
+            progress?.('image');
+            await this.images.prepareOnce(plan.message, abort);
+          }
+          abort.throwIfAborted();
+          if (allowed()) context.detail = await this.ports.inspect!(last, plan, abort);
+        });
       }
       abort.throwIfAborted();
-      if (legacy) {
+      if (legacy && permitted(this.policy,groupId,'web_research')) {
         progress?.('search');
         context.web = await legacy(groupId, decision.webQuery!, abort);
       }
       abort.throwIfAborted();
-      if (memory) progress?.('memory');
-      if (lookup) {
-        const retrieval = await models.ask('rag', context, abort);
-        const query = retrieval.text.trim().slice(0, 256);
+      if (internal.has('recall_memory') && (memory || profiles)) await run('recall_memory',async()=>{
+        if (memory) progress?.('memory');
+        if (lookup) {
+          const retrieval = await models.ask('rag', context, abort);
+          const query = retrieval.text.trim().slice(0, 256);
+          abort.throwIfAborted();
+          if (query && allowed()) context.evidence = await search!.search(groupId, query, abort);
+        }
         abort.throwIfAborted();
-        if (query) context.evidence = await search!.search(groupId, query, abort);
-      }
-      abort.throwIfAborted();
-      context.profile = await profiles?.get(
-        groupId,
-        userId,
-        context.profileEnabled ? (decision.needRag ? 2 : 1) : decision.needRag ? 1 : 0,
-        last.text,
-        recentRefs,
-      );
+        if (allowed()) context.profile = await profiles?.get(
+          groupId,userId,context.profileEnabled ? (decision.needRag ? 2 : 1) : decision.needRag ? 1 : 0,
+          last.text,recentRefs,
+        );
+      });
     };
     const eligible = (task: ResearchTask) => {
       if (
+        !permitted(this.policy,groupId,'web_research') ||
         !this.ports.research ||
         !context.researchEnabled ||
         context.web ||
@@ -111,12 +119,17 @@ export class Retrieval {
             let final = await askMain(view, abort, true);
             // Main can refine an image or memory question with one public lookup.
             // Neither page data nor a previous lookup can start another action.
-            if (!web && !context.web && final.webFetch) {
-              context.web = await research(final.webFetch);
+            if (!web && !context.web && final.tool) {
+              await final.tool.invoke({signal:abort,allowed,groupId,triggers:context.triggers,
+                actions:{research:async task=>{
+                  context.web=await research(task);
+                  return 'observed';
+                }}});
+
               progress('writing');
               final = await askMain(view, abort, true);
             }
-            if (final.webFetch || final.draw || final.request || final.schedule || !final.text)
+            if (final.tool || !final.text)
               throw new BridgeError('INVALID_MAIN_SCHEMA', 'Expected a final reply.');
             return [{ type: 'text', text: final.text }];
           },

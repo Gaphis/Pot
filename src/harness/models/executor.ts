@@ -47,7 +47,7 @@ function corrected(request: ModelRequest, code: string): ModelRequest {
       : code === 'PROFILE_INVALID'
         ? '按约定输出完整 JSON。topic 和 text 只写归纳，evidence 中逐字核对摘录与编号。'
         : request.role === 'main'
-          ? '仅输出合法 JSON，text 必须是非空字符串。'
+          ? '只能调用本轮提供的一项工具并严格遵守参数格式，或输出合法回复 JSON，text 必须是非空字符串。'
           : request.role === 'interest'
             ? '只给有效 JSON，检查布尔字段和本批下标。'
             : request.role === 'detail'
@@ -225,9 +225,11 @@ export class ModelExecutor {
         const result = await provider.complete(request, target);
         usage = result.usage;
         historyPrefix = result.historyPrefix;
-        voiceDeclared = result.voiceDeclared;
+        if (request.tools?.some(t=>t.name==='reply_voice')) voiceDeclared=result.declaredTools?.includes('reply_voice');
         signal.throwIfAborted();
-        if (!result.text?.trim()) throw new BridgeError('EMPTY_RESPONSE', 'Model returned empty output.');
+        if (result.toolCall && (result.text || !request.tools?.some(tool => tool.name === result.toolCall?.name)))
+          throw new BridgeError('INVALID_MAIN_SCHEMA','Unexpected tool call.');
+        if (!result.toolCall && !result.text?.trim()) throw new BridgeError('EMPTY_RESPONSE', 'Model returned empty output.');
         const value = validate(result, attempt);
         failed = false;
         return value;

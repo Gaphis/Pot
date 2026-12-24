@@ -29,7 +29,7 @@ export function createDrawingModel(engine: DrawingExecutor) {
     if (!engine.selected('draw')?.imageGeneration) return;
     const target = engine.assigned('draw', engine.routes.main);
     const provider = engine.provider(target.provider);
-    if (!provider?.generate || target.provider !== 'openai-codex') return;
+    if (!provider?.generate) return;
     return {
       supportsReference: true,
       available: () => engine.roleReady('draw'),

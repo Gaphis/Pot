@@ -45,9 +45,9 @@ const digest = (s: string) => createHash('sha256').update(s).digest('hex');
 export class HistoryPrefixes {
   private readonly previous = new Map<string, { settings: string; blocks: string[] }>();
 
-  compare(session: string, target: ModelTarget, system: string, tools: ModelRequest['scheduleTools'],
-      parts: {content: string}[], voiceTool?:true): ModelResult['historyPrefix'] {
-    const settings = digest(JSON.stringify([target.provider, target.model, target.reasoning, system, tools, voiceTool]));
+  compare(session: string, target: ModelTarget, system: string, tools: ModelRequest['tools'],
+      parts: {content: string}[]): ModelResult['historyPrefix'] {
+    const settings = digest(JSON.stringify([target.provider, target.model, target.reasoning, system, tools]));
     const blocks = parts.slice(0, -1).map(p => digest(p.content));
     const before = this.previous.get(session);
     this.previous.delete(session);

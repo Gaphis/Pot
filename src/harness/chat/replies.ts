@@ -1,5 +1,7 @@
 import { BridgeError } from '../../bridge/protocol.js';
 import { answerSchema, structured } from '../agents.js';
+import type { MainAnswer } from '../models/output.js';
+import type { MainActions } from '../main-tools.js';
 import type { Segment } from '../contracts.js';
 import type { Conversations } from './conversations.js';
 import type { Delegations } from '../delegations.js';
@@ -11,20 +13,21 @@ import type { Retrieval } from './retrieval.js';
 import type { ScheduledReplies } from './scheduled-replies.js';
 import type { Outcome } from '../scheduler.js';
 
-type ReplyPorts = Pick<HarnessPorts, 'models' | 'output' | 'schedules' | 'capabilities' | 'voice' | 'onVoiceFallback'>;
+type ReplyPorts = Pick<HarnessPorts, 'models' | 'output' | 'schedules' | 'tools' | 'voice' | 'onVoiceFallback'>;
 export class ChatReplies {
   constructor(
     private readonly ports: ReplyPorts,
     private readonly conversations: Pick<Conversations, 'admit' | 'delivered'>,
     private readonly delegations: Delegations,
     private readonly retrieval: Retrieval,
-    private readonly drawing: Pick<DrawingHandler, 'submit'>,
+    private readonly drawing: Pick<DrawingHandler, 'submit' | 'queues'>,
     private readonly timers: Pick<ScheduledReplies, 'handle'>,
   ) {}
 
   private prepare(turn: SelectedTurn) {
     const { context, last } = turn;
     const { userId } = last;
+    context.tools = this.ports.tools;
     context.voiceEnabled = !!this.ports.voice && /^qq:[^:]+:(group|friend):/.test(last.groupId);
     context.scheduleEnabled =
       context.scheduleEnabled &&
@@ -48,6 +51,7 @@ export class ChatReplies {
         )
           return [];
         const access = turn.access.get(m);
+        if (this.drawing.queues.defaultModel && !access?.registered()) return [];
         const reference =
           access?.referenceKind ??
           (access?.loadReference
@@ -63,7 +67,7 @@ export class ChatReplies {
   async respond(turn: SelectedTurn, signal: AbortSignal): Promise<Outcome> {
     const { last, context, allowed, suggest, repeated } = turn;
     const { groupId, userId } = last;
-    const { models, capabilities, output } = this.ports;
+    const { models, output } = this.ports;
     signal.throwIfAborted();
     if (!allowed()) return 'skipped';
     const live = turn.deferred?.live ?? this.conversations.admit(last, context.triggers);
@@ -94,7 +98,7 @@ export class ChatReplies {
       if (delivered) turn.trackReply(delivered);
     };
     const assignment = { message: last, sourceIds, send, allowed };
-    const askMain = async (timeline: GateHistory, abort: AbortSignal, followUp = false) => {
+    const askMain = async (timeline: GateHistory, abort: AbortSignal, followUp = false):Promise<MainAnswer> => {
       abort.throwIfAborted();
       if (!allowed()) throw new BridgeError('QQ_DENIED', 'Reply no longer permitted.');
       const result = await models.ask(
@@ -135,83 +139,53 @@ export class ChatReplies {
     }
     const answer = await askMain(history, signal);
     if (!allowed() || context.triggers.every((m) => repeated(m))) return 'skipped';
-    if (answer.acceptLookup && context.lookupOffer) return delegate(name + '查询', answer.text);
-    if (answer.schedule) {
-      const tool = answer.schedule;
-      const sender = context.triggers[tool.source];
-      if (
-        !context.scheduleEnabled ||
-        !this.ports.schedules ||
-        !sender ||
-        sender.userId !== userId ||
-        sender.id !== sourceIds[tool.source]
-      )
-        throw new BridgeError('CAPABILITY_DENIED', 'Invalid schedule source.');
-      const text = await this.timers.handle(sender, tool, context, history, signal, allowed);
-      signal.throwIfAborted();
-      if (!allowed()) return 'skipped';
-      // The host reports the persisted result, never a model's predicted success.
-      await send([{ type: 'text', text }], signal, undefined, sender.id);
+    const invocation=answer.tool;
+    if (!invocation) {
+      await send([{type:'text',text:answer.text}], signal);
       return 'replied';
     }
-    if (answer.webFetch) {
-      if (!eligible(answer.webFetch)) {
-        await send(
-          [{ type: 'text', text: '这次没法安全地查到公开资料，可以换个公开链接或简短的问题吗？' }],
-          signal,
-        );
+    const active=()=>allowed() && invocation.active();
+    const actions: Partial<MainActions> = {
+      lookup:ack=>delegate(name+'查询',ack),
+      schedule:async tool=>{
+        const sender=context.triggers[tool.source];
+        if (!context.scheduleEnabled || !this.ports.schedules || !sender ||
+            sender.userId!==userId || sender.id!==sourceIds[tool.source])
+          throw new BridgeError('CAPABILITY_DENIED','Invalid schedule source.');
+        const text=await this.timers.handle(sender,tool,context,history,signal,allowed);
+        await send([{type:'text',text}],signal,undefined,sender.id);
         return 'replied';
-      }
-      return delegate(
-        '联网查询',
-        answer.text ||
-          (answer.webFetch.url ? '我去读一下你发的网页，核对完回你。' : '我去查一下公开资料，核对完回你。'),
-        answer.webFetch,
-      );
-    }
-    if (answer.draw) {
-      const { source, mode, prompt } = answer.draw;
-      const trigger = context.triggers[source];
-      if (
-        !context.drawEnabled ||
-        !trigger ||
-        trigger.id !== sourceIds[source] ||
-        !context.drawOptions?.some((o) => o.source === source)
-      )
-        throw new BridgeError('CAPABILITY_DENIED', 'Invalid drawing source.');
-      return this.drawing.submit(
-        { groupId, messageId: trigger.id, userId: trigger.userId, prompt },
-        turn.access.get(trigger),
-        signal,
-        trigger.timestamp,
-        { ack: answer.text, history: live, mode, trackReply: turn.trackReply },
-      );
-    }
-    const request = answer.request;
-    if (request) {
-      if (!capabilities || capabilities.supports?.(request.capability) === false)
-        throw new BridgeError('CAPABILITY_DENIED', 'No capability runner.');
-      return this.delegations.submit(
-        {
-          ...assignment,
-          name: '附件处理',
-          acknowledgement: answer.text,
-          run: async (abort, progress) => {
-            progress('asset');
-            const asset = await capabilities.run(groupId, request, abort);
-            return [
-              { type: 'text', text: '处理好了。' },
-              { type: 'asset', asset },
-            ];
-          },
-        },
-        signal,
-      );
-    }
-    if (answer.voice && context.voiceEnabled && this.ports.voice) {
-      return this.delegations.speak(assignment, this.ports.voice, answer.text, signal, this.ports.onVoiceFallback);
-    }
-    await send([{ type: 'text', text: answer.text }], signal);
+      },
+      research:async (task,ack)=>{
+        if (!eligible(task)) {
+          await send([{type:'text',text:'这次没法安全地查到公开资料，可以换个公开链接或简短的问题吗？'}],signal);
+          return 'replied';
+        }
+        return delegate('联网查询',ack ?? (task.url ? '我去读一下你发的网页，核对完回你。' : '我去查一下公开资料，核对完回你。'),task);
+      },
+      draw:async ({source,mode,prompt,acknowledgement})=>{
+        const trigger=context.triggers[source];
+        if (!trigger || trigger.id!==sourceIds[source]) throw new BridgeError('CAPABILITY_DENIED','Invalid drawing source.');
+        return this.drawing.submit(
+          {groupId,messageId:trigger.id,userId:trigger.userId,prompt},turn.access.get(trigger),
+          signal,trigger.timestamp,{ack:acknowledgement,history:live,mode,trackReply:turn.trackReply},
+        );
+      },
+      voice:text=>this.delegations.speak({...assignment,allowed:active},this.ports.voice!,text,signal,this.ports.onVoiceFallback),
+    };
+    const result=await invocation.invoke({groupId,triggers:context.triggers,allowed,signal,actions});
+    if (result.kind==='handled') return result.outcome;
+    if (result.kind==='defer') return this.delegations.submit({
+      ...assignment,...result,allowed:active,
+    },signal);
+    if (result.kind==='feedback') {
+      const data=JSON.stringify(result.data);
+      if (!data || Buffer.byteLength(data)>8192) throw new BridgeError('TOOL_RESULT','Invalid tool result.');
+      context.toolFeedback={name:invocation.name,data:JSON.parse(data)};
+      const final=await askMain(history,signal,true);
+      if (final.tool || !final.text) throw new BridgeError('INVALID_MAIN_SCHEMA','Expected a final reply.');
+      await send([{type:'text',text:final.text}],signal);
+    } else await send(result.segments,signal);
     return 'replied';
   }
 }

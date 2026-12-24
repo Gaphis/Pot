@@ -1,16 +1,28 @@
 import { BridgeError } from '../../bridge/protocol.js';
 import { answerSchema, buildContext, decisionSchema, structured, type ContextInput } from '../agents.js';
 import type { Role } from '../contracts.js';
-import { falseVoiceDependency, voiceTurn } from '../voice-tool.js';
+import { mainTools } from '../main-tools.js';
+import type { MainAnswer } from './output.js';
+import { falseVoiceDependency } from '../voice-tool.js';
 import { considersReply } from '../chat/topic-interest.js';
 import type { ModelExecutor } from './executor.js';
 
 export function createChatModel(
-  engine: Pick<ModelExecutor, 'config' | 'routes' | 'run' | 'ready' | 'session'>,
+  engine: Pick<ModelExecutor, 'config' | 'routes' | 'run' | 'ready' | 'session' | 'assigned'>,
 ) {
   return async function ask(role: Role, input: ContextInput, signal: AbortSignal, gateGroup?: string) {
     signal.throwIfAborted();
-    const target = engine.routes[role];
+    const target = engine.assigned(role,engine.routes[role]);
+    const tools = role === 'main'
+      ? (input.tools ?? mainTools).resolve(input,engine.config.tools,target.provider+'/'+target.model)
+      : undefined;
+    if (tools) input = {
+      ...input,toolHints:tools.hints,
+      voiceEnabled:tools.has('reply_voice'),
+      drawEnabled:tools.has('draw'),drawOptions:tools.has('draw') ? input.drawOptions : undefined,
+      researchEnabled:tools.has('web_research') || (!!input.web && input.researchEnabled),
+      scheduleEnabled:tools.specs?.some(t=>t.name.startsWith('schedule_')),
+    };
     const minimum =
       role === 'main' &&
       (input.drawEnabled ||
@@ -60,16 +72,6 @@ export function createChatModel(
         if (!engine.ready) throw err;
       }
     }
-    const voiceTool = role === 'main' && voiceTurn(input) ? true : undefined;
-    const purpose = input.scheduleFeedback?.purpose;
-    const scheduleTools =
-      role === 'main' && input.scheduleEnabled && !input.followUp && !input.scheduled && !input.web
-        ? !input.scheduleFeedback
-          ? 'initial'
-          : purpose && purpose !== 'list'
-            ? purpose
-            : undefined
-        : undefined;
     return engine.run(
       budget,
       {
@@ -77,13 +79,12 @@ export function createChatModel(
         content,
         system,
         signal,
-        scheduleTools,
-        voiceTool,
+        tools:tools?.specs,
         historyLayout: prepared.historyLayout,
         timeoutMs: engine.config.timeoutMs,
         cacheSessionId: timeline?.cacheSessionId ?? engine.session(role, input.triggers[0]?.groupId),
       },
-      ({ text }, attempt) => {
+      ({ text, toolCall }, attempt) => {
         const decision = role === 'interest' ? structured(text, decisionSchema) : undefined;
         if (
           decision && considersReply(input.kind, decision) &&
@@ -92,39 +93,17 @@ export function createChatModel(
         ) {
           throw new BridgeError('INVALID_MODEL_OUTPUT', 'Invalid gate selection.');
         }
-        const answer = role === 'main' ? structured(text, answerSchema, true) : undefined;
-        if (
-          (answer?.voice && !voiceTool) ||
-          (answer?.acceptLookup && (!input.lookupOffer || input.followUp)) ||
-          (answer?.webFetch && (!input.researchEnabled || input.web)) ||
-          (input.scheduleFeedback &&
-            (answer?.draw ||
-              answer?.webFetch ||
-              answer?.request ||
-              answer?.profileHints ||
-              (answer?.schedule && answer.schedule.action !== purpose))) ||
-          ((input.web || input.followUp || input.scheduled) &&
-            (answer?.draw || answer?.request || answer?.schedule)) ||
-          (answer?.schedule && (!input.scheduleEnabled || !sourceIds[answer.schedule.source]))
-        ) {
-          throw new BridgeError('INVALID_MAIN_SCHEMA', 'A final response cannot initiate another action.');
+        let answer:MainAnswer|undefined;
+        if (role === 'main') {
+          answer = toolCall ? {text:'',tool:tools!.bind(toolCall)} : structured(text, answerSchema, true);
+          if (input.scheduleFeedback && answer.profileHints)
+            throw new BridgeError('INVALID_MAIN_SCHEMA','Unexpected action during follow-up.');
         }
-        if (voiceTool && answer && !answer.voice && !answer.request && !answer.schedule &&
-            !answer.webFetch && !answer.draw && !answer.acceptLookup && falseVoiceDependency(answer.text)) {
+        if (input.voiceEnabled && answer && !answer.tool && falseVoiceDependency(answer.text)) {
           if (attempt === 1 && engine.config.outputRetries > 0)
             throw new BridgeError('VOICE_CAPABILITY', 'Incorrect dependency for local voice.');
           const plain = answerSchema.parse({text:'这里配置了本地语音，这条先用文字回你。'});
           return {text:JSON.stringify(plain),sourceIds,answer:plain,decision};
-        }
-        if (answer?.draw) {
-          const draw = answer.draw,
-            option = input.drawOptions?.find((o) => o.source === draw.source);
-          if (
-            !input.drawEnabled ||
-            !option ||
-            (draw.mode === 'generate' && ['current', 'quote'].includes(option.reference ?? ''))
-          )
-            throw new BridgeError('INVALID_MAIN_SCHEMA', 'Drawing source is not eligible.');
         }
         return { text, sourceIds, answer, decision };
       },

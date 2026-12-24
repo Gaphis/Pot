@@ -1,3 +1,4 @@
+import { permitted } from '../tools.js';
 import type { Config, Delivery, Segment, Message } from '../contracts.js';
 import type { GateHistory } from '../gate-history.js';
 import type { Conversations } from './conversations.js';
@@ -14,7 +15,7 @@ type DrawingPorts = Pick<HarnessPorts, 'models' | 'output' | 'gateOnly' | 'canDr
 // Both slash commands and Main use the same admission and delivery rules.
 export class DrawingHandler {
   constructor(
-    private readonly config: Pick<Config, 'drawing'>,
+    private readonly config: Pick<Config, 'drawing' | 'tools'>,
     private readonly ports: DrawingPorts,
     readonly queues: DrawingQueues,
     private readonly history: Pick<Conversations, 'mainFor' | 'delivered'>,
@@ -62,6 +63,21 @@ export class DrawingHandler {
     timestamp: number,
     delegation?: { ack: string; history: GateHistory; mode: 'generate' | 'edit'; trackReply: SelectedTurn['trackReply'] },
   ): Promise<Outcome> {
+    signal.throwIfAborted();
+    if (!permitted(this.config.tools,request.groupId,'draw') || !(this.ports.canDraw?.(request.groupId) ?? true))
+      return 'skipped';
+    const originalProvider=this.config.tools.providers.draw;
+    const selected = !request.model && this.queues.defaultModel;
+    if (selected) {
+      if (!access?.registered()) {
+        if (this.ports.canDraw?.(request.groupId) ?? true)
+          await this.ports.output.send({groupId:request.groupId,replyToId:request.messageId,
+            sourceIds:[request.messageId],segments:[{type:'text',text:'当前绘图模型需要先注册。'}]},signal);
+        return 'replied';
+      }
+      const prompt = /^\d+\s*[xX×]\s*\d+\s+/.test(request.prompt) ? request.prompt : '1024x1024 '+request.prompt;
+      request = {...request,model:selected,prompt};
+    }
     const { groupId, messageId: id, model } = request;
     const deadline = passiveUntil(groupId, timestamp);
     const checkWindow = () => {
@@ -73,6 +89,7 @@ export class DrawingHandler {
     const prepared = await this.queues.prepare(request, signal, !!loadReference);
     signal.throwIfAborted();
     const allowed = () =>
+      permitted(this.config.tools,groupId,'draw') &&
       this.ports.gateOnly?.(groupId) === undefined &&
       (!model || !!access?.registered()) &&
       (this.ports.canDraw?.(groupId) ?? true);
@@ -105,7 +122,7 @@ export class DrawingHandler {
     };
     const text = (content: string): Segment => ({ type: 'text', text: content });
     if (
-      !model &&
+      (!model || selected) &&
       (request.prompt.length > 12000 ||
         access?.referenceKind === 'multiple' ||
         (delegation?.mode === 'edit' && !loadReference) ||
@@ -141,6 +158,7 @@ export class DrawingHandler {
         return { text: fallback[stage], description: cached };
       }
     };
+    if (!allowed() || originalProvider!==this.config.tools.providers.draw) return 'skipped';
     const ticket = this.queues.offer(
       prepared,
       allowed,
@@ -192,9 +210,9 @@ export class DrawingHandler {
           }
           prepared.referenceImage = original;
         }
-        const ack = model
+        const ack = delegation?.ack ?? (model
           ? '已开始绘图'
-          : (delegation?.ack ?? (await say('accepted', ticket.waiting, signal)).text);
+          : (await say('accepted', ticket.waiting, signal)).text);
         await send([text(ack)], 1, signal, !model);
         signal.throwIfAborted();
         if (!allowed()) {

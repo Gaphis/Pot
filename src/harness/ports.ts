@@ -5,7 +5,6 @@ import type {
   OutputAdapter,
   ProfileStore,
   SearchBackend,
-  TaskRunner,
   VoiceProvider,
 } from './contracts.js';
 import type { imageSources, Detail, ImagePlan } from './image-query.js';
@@ -46,7 +45,7 @@ export interface HarnessPorts {
   researchInChat?: boolean;
   profiles?: ProfileStore;
   memory?: MemoryWriter;
-  capabilities?: TaskRunner;
+  tools?: import('./main-tools.js').MainToolRegistry;
   draw?: DrawingProviders;
   drawings?: DrawingQueues;
   drawingImages?: {

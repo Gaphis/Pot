@@ -1,3 +1,4 @@
+import {modelReply} from './tool-fixtures.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {Readable} from 'node:stream';
@@ -174,7 +175,7 @@ function scenario({direct,observe,skip,inject=false}={}) {
       if(request.role==='main'){
         if(data.web)return inject?answerWithAction():answer('核对后的最终回复');
         if(data.triggerIds.includes('next'))return answer('下一轮');
-        return {text:JSON.stringify({webFetch:{prompt:'核实发布日期和支持版本',url:direct}})};
+        return modelReply({webFetch:{prompt:'核实发布日期和支持版本',url:direct}});
       }
       if(request.webSearch)return {text:'search',sources:[{title:'Release',url,summary:'not a page'}]};
       return {text:'已核实的日期 [1]'};

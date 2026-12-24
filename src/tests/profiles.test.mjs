@@ -1,3 +1,4 @@
+import {modelReply} from './tool-fixtures.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {existsSync,mkdtempSync,readFileSync,rmSync,statSync,writeFileSync} from 'node:fs';
@@ -5,6 +6,7 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {setImmediate as tick} from 'node:timers/promises';
 import {GroupProfiles,sourceKey,hash} from '../../bin/admin/profile-store.js';
+import {BridgeError} from '../../bin/bridge/protocol.js';
 import {refreshTarget} from '../../bin/admin/profiles.js';
 import {memberKey} from '../../bin/admin/members.js';
 import {loadConfig} from '../../bin/harness/config.js';
@@ -235,7 +237,7 @@ async function instance(t,opts={}) {
     throw Error('unexpected call');
   }};
   const conf={...config,profileRefresh:{...config.profileRefresh,...opts.settings}};
-  const models=new ModelRouter(conf,'deepseek',{deepseek:provider});
+  const models=new ModelRouter(conf,'deepseek',{deepseek:provider},undefined,opts.selection);
   let hooks;
   t.mock.method(QQGateway.prototype,'start',async function(){hooks=this.hooks;hooks.online('Test');});
   t.mock.method(QQGateway.prototype,'send',async reply=>{
@@ -258,7 +260,7 @@ async function instance(t,opts={}) {
   }
   async function mode(read,reply,id='G',kind='group'){await panel.action('qq-mode',{kind,id,appId:'123',read,reply});}
   push('discover','pre-consent');
-  return {panel,base,requests,sent,push,mode,cache,models};
+  return {panel,base,requests,sent,push,mode,cache,models,provider};
 }
 
 test('revoking QQ read access removes both saved model histories and rotates their IDs',async t=>{
@@ -640,6 +642,8 @@ test('local profile edits enforce the revision and deleting a profile leaves no 
   const first = panel.profileDetail(target);
   assert.equal(first.revision, 1);
   const change = {...target, revision:first.revision, ref:first.facts[0].ref};
+  for (const text of ['换\n行','混入\u0001字符','尾部\r'])
+    await assert.rejects(panel.action('profile-edit',{...change,text}),{name:'ZodError'});
   await panel.action('profile-edit', {...change, text:'偏好中烘'});
   await assert.rejects(panel.action('profile-edit', change));
   const second = panel.profileDetail(target);
@@ -1092,7 +1096,7 @@ test('QQ console tracks real page progress while foreground messages in the same
   }));
   const {panel,push,mode,sent}=await instance(t,{webAgent,respond:(req,data)=>{
     if(req.role==='main' && data.triggerIds.includes('query') && !data.web)
-      return {text:JSON.stringify({text:'我去查一下版本。',webFetch:{prompt:'version goal'}})};
+      return modelReply({text:'我去查一下版本。',webFetch:{prompt:'version goal'}});
   }});
   await mode(true,true);
   push('query','查询版本');
@@ -1142,5 +1146,82 @@ test('reply feedback triggers a refresh without a self-description keyword and M
   await panel.live.flush();
   const call=requests.find(r=>r.role==='main');
   assert.deepEqual(JSON.parse(call.data.profile).replyPreferences.explicit,['结构 · 先给结论']);
+  const target={group:hash(group),key};
+  const {revision,facts}=panel.profileDetail(target);
+  const edit={...target,revision,ref:facts[0].ref};
+  await assert.rejects(panel.action('profile-edit',{...edit,text:'多'.repeat(49)}),{name:'ZodError'});
+  await panel.action('profile-edit',{...edit,text:'好'.repeat(48)});
   assert.ok(requests.filter(r=>r.role==='interest').every(r=>!r.data.profile));
+});
+
+test('a live QQ session follows detail eligibility across Pi recovery and text-only reassignment',async t=>{
+  const base={provider:'deepseek',model:'deepseek-flash',images:true,ready:true,search:false,reasoning:'none'};
+  const selection=detail=>({...base,agents:{detail:{...base,...detail}}});
+  const {panel,models,provider,push,mode,requests}=await instance(t,{
+    images,selection:selection({ready:false}),choices:{after:inspectSet,disabled:inspectSet},
+  });
+  await mode(true,true);
+  const host=panel.live;
+  const ask=async id=>{
+    push(id,'这是谁？',{attachments:[picture]});
+    await host.flush();
+    return requests.find(r=>r.role==='interest' && r.data.triggerIds.includes(id)).data.imageOptions;
+  };
+  assert.equal(await ask('before'),undefined);
+  models.refreshPi(selection({}),{deepseek:provider});
+  panel.bridgeStatus(true);
+  assert.ok((await ask('after')).length);
+  assert.equal(requests.filter(r=>r.role==='detail').length,1);
+  models.refreshPi(selection({images:false}),{deepseek:provider});
+  panel.bridgeStatus(true);
+  assert.equal(await ask('disabled'),undefined);
+  assert.equal(requests.filter(r=>r.role==='detail').length,1);
+  assert.equal(panel.live,host);
+});
+
+test('queued profile work rechecks readiness and survives a lost Pi without a member cooldown',async t=>{
+  const {panel,mode,push,provider,models}=await instance(t);
+  await mode(true,false);
+  push(1,'我喜欢手冲咖啡');
+  await panel.live.flush();
+  const block=Promise.withResolvers();
+  const queue=panel.live.background;
+  queue.schedule('direct',group,[],async()=>{await block.promise;return 'observed';});
+  const target={group:hash(group),key};
+  const refresh=t.mock.method(models,'refreshProfile',async()=>{throw new BridgeError('BRIDGE_EXIT','offline');});
+  await panel.action('profile-refresh',target);
+  await tick();
+  assert.equal(queue.pendingCount,1);
+  provider.ready=false;
+  block.resolve();
+  await queue.idle();
+  assert.equal(refresh.mock.callCount(),0);
+  provider.ready=true;
+  panel.profiles.tick();
+  await queue.idle();
+  assert.equal(refresh.mock.callCount(),1);
+  assert.equal(panel.profileDetail(target).error,undefined);
+  assert.deepEqual(panel.profileDetail(target).requested,['manual']);
+  refresh.mock.restore();
+  panel.profiles.tick();
+  await queue.idle();
+  assert.equal(panel.profileDetail(target).revision,1);
+});
+
+test('ordinary requests to remember something stay in managed group history',async t=>{
+  const {panel,push,mode}=await instance(t);
+  await mode(true,false);
+  const texts=['帮我记一下明天九点开会','记住这个链接','忘掉这事吧'];
+  texts.forEach((text,i)=>push(i,text));
+  push(4,'更新我的画像');
+  await panel.live.flush();
+  assert.deepEqual(panel.groupMessages({group:hash(group)}).items.map(r=>r.text),texts.reverse());
+});
+
+test('removed local settings return an actionable input error for both edit panels',async t=>{
+  const {panel,base}=await instance(t,{editable:true});
+  rmSync(join(base,'harness.json'));
+  const previous=panel.snapshot().interest.values;
+  await assert.rejects(panel.action('interest-settings',{previous,next:previous}),/本机配置文件/);
+  await assert.rejects(panel.action('profile-limit',{previous:8,next:9}),/本机配置文件/);
 });

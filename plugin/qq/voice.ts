@@ -1,5 +1,5 @@
 import { Worker } from 'node:worker_threads';
-import { BridgeError } from '../../bridge/protocol.js';
+import { BridgeError, maxVoiceBytes } from '../../bridge/protocol.js';
 
 const header = Buffer.from('#!SILK_V3');
 const seconds = 60;
@@ -26,15 +26,19 @@ function silk(data: Buffer) {
 
 function unpack(data: Buffer) {
   if (data.length < 44 || data.toString('latin1',0,4) !== 'RIFF' ||
-      data.toString('latin1',8,12) !== 'WAVE' || data.readUInt32LE(4) !== data.length-8) throw invalid();
+      data.toString('latin1',8,12) !== 'WAVE') throw invalid();
+  const streaming = data.readUInt32LE(4) === 0xffffffff;
+  if (!streaming && data.readUInt32LE(4) !== data.length-8) throw invalid();
   let rate = 0;
   let pcm: Buffer | undefined;
   for (let offset = 12; offset < data.length;) {
     if (offset + 8 > data.length) throw invalid();
     const id = data.toString('latin1',offset,offset+4);
-    const size = data.readUInt32LE(offset+4);
+    const declared = data.readUInt32LE(offset+4);
     offset += 8;
-    if (offset + size > data.length) throw invalid();
+    // A non-seekable writer cannot patch the terminal PCM length.
+    const size = streaming && id === 'data' && declared === 0xffffffff ? data.length - offset : declared;
+    if (offset + size + size % 2 > data.length) throw invalid();
     if (id === 'fmt ') {
       if (rate || size < 16 || data.readUInt16LE(offset) !== 1 || data.readUInt16LE(offset+2) !== 1 ||
           data.readUInt16LE(offset+14) !== 16) throw invalid();
@@ -52,7 +56,7 @@ function unpack(data: Buffer) {
 
 export async function qqVoice(data: Buffer, signal: AbortSignal) {
   signal.throwIfAborted();
-  if (!Buffer.isBuffer(data) || data.length > 6 * 1024 * 1024) throw invalid();
+  if (!Buffer.isBuffer(data) || data.length > maxVoiceBytes) throw invalid();
   if (data[0] === 2 || data[0] === 35) return silk(data);
   const input = unpack(data);
   const worker = new Worker(new URL('./voice-encoder.js',import.meta.url),{

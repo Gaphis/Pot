@@ -1,3 +1,4 @@
+import { permitted } from '../tools.js';
 import type { Config, Message } from '../contracts.js';
 import type { DrawAccess } from '../commands.js';
 import type { Conversations } from './conversations.js';
@@ -6,7 +7,7 @@ import { maxWaiting, type HarnessPorts, type Prepare, type Turn } from '../ports
 import { GroupRepeater, type Pending } from '../repeat.js';
 import { Scheduler, type Outcome } from '../scheduler.js';
 
-type BatchPorts = Pick<HarnessPorts, 'onSkip' | 'onTask' | 'gateOnly' | 'output' | 'inspect' | 'repeatImage'>;
+type BatchPorts = Pick<HarnessPorts, 'onSkip' | 'onTask' | 'gateOnly' | 'output' | 'inspect' | 'repeatImage' | 'models'>;
 type Route = (turn: Turn, signal: AbortSignal) => Promise<Outcome>;
 
 interface Window {
@@ -35,7 +36,7 @@ export class MessageBatches {
   constructor(
     private readonly config: Pick<
       Config,
-      'participation' | 'windowMs' | 'maxWaitMs' | 'maxBatch' | 'recentMessages' | 'scheduling'
+      'participation' | 'windowMs' | 'maxWaitMs' | 'maxBatch' | 'recentMessages' | 'scheduling' | 'tools'
     >,
     private readonly ports: BatchPorts,
     private readonly history: Pick<Conversations, 'recent' | 'position'>,
@@ -246,6 +247,7 @@ export class MessageBatches {
         // allowing later chat and commands through while the image is processed.
         const earlyGate =
           this.ports.inspect &&
+          permitted(this.config.tools,groupId,'inspect_image') && this.ports.models.roleReady('detail') &&
           this.ports.gateOnly?.(groupId) === undefined &&
           messages.some((m) => m.text.trim() && m.text.trim() !== '@');
         if (!earlyGate) {

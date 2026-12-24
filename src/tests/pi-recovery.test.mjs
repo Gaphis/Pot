@@ -7,6 +7,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { PiProvider } from '../../bin/harness/pi-provider.js';
 import { ModelRouter } from '../../bin/harness/models.js';
 import { loadConfig } from '../../bin/harness/config.js';
+import { offlineCodex } from './codex-fixture.mjs';
 
 const config = loadConfig(new URL('../../config/harness.json',import.meta.url));
 const target = config.profiles.deepseek.main;
@@ -139,4 +140,30 @@ test('aborting a hung call frees the group promptly without interrupting its con
   assert.equal((await peer).text,'completed');
   assert.equal(events().filter(x=>x==='cancel').length,1);
   assert.equal(events().filter(x=>x==='complete').length,3);
+});
+
+
+test('a stalled Codex transport in the actual Pi bridge rotates while an accepted peer drains',
+  {timeout:20000},async t=>{
+  const {provider,selection,requests}=await offlineCodex(t);
+  const model={provider:selection.provider,model:selection.model,maxTokens:512};
+  const worker=provider.worker;
+  const stop=new AbortController();
+  const hanging=assert.rejects(provider.complete({...request('stall',10000),signal:stop.signal},model),{code:'CANCELLED'});
+  const peer=provider.complete(request('peer',10000),model);
+  for(let i=0;i<300 && requests().length<2;i++)await sleep(10);
+  assert.equal(requests().length,2);
+  stop.abort();
+  await hanging;
+  assert.notEqual(provider.worker,worker);
+  assert.ok(worker.draining);
+  const next=provider.complete(request('next',10000),model);
+  const replies=await Promise.all([peer,next]);
+  assert.deepEqual(replies.map(r=>JSON.parse(r.text).text),['ok','ok']);
+  assert.deepEqual(requests().flatMap(r=>r.messages).sort(),['next','peer','stall']);
+  await worker.closed;
+  assert.equal(provider.workers.size,1);
+  const current=provider.worker;
+  await provider.close();
+  assert.equal(current.child.exitCode,0);
 });

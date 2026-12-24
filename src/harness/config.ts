@@ -25,7 +25,8 @@ export function initLocalConfig(folder: string) {
   createMissing(resolve(folder, 'onebot.json'), {
     url: 'ws://127.0.0.1:6700/', selfId: '', groups: [], friends: [],
   });
-  createMissing(resolve(folder, 'voice.local.json'), {enabled:false, port:8091, voice:'', timeoutSeconds:60});
+  createMissing(resolve(folder, 'voice.local.json'), {enabled:false, provider:'qwen3-tts', profiles:{}, port:8091, voice:'', timeoutSeconds:60});
+  createMissing(resolve(folder, 'search.local.json'), {searxng:{port:8080}});
   createMissing(resolve(folder, 'qq-network.json'), { proxy: 'direct' });
   createMissing(resolve(folder, 'comfyui.json'), {
     port: 8188, timeoutSeconds: 600, baseScale: 1, refineScale: 1.25,

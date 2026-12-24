@@ -1,3 +1,4 @@
+import {modelReply} from './tool-fixtures.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createServer } from 'node:http';
@@ -6,8 +7,11 @@ import { mkdtempSync,rmSync,writeFileSync,readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
+import { QQGateway,translate } from '../../bin/plugin/qq/gateway.js';
+import { qqVoice } from '../../bin/plugin/qq/voice.js';
+import { encode as onebot } from '../../bin/plugin/onebot11/codec.js';
 import { createPi } from '../../bin/bridge/pi.js';
-import { requestSchema } from '../../bin/bridge/protocol.js';
+import { BridgeError, requestSchema } from '../../bin/bridge/protocol.js';
 import { PiProvider } from '../../bin/harness/pi-provider.js';
 import { localVoice } from '../../bin/admin/local-voice.js';
 import { UsageMeter } from '../../bin/harness/usage.js';
@@ -17,11 +21,10 @@ import { Controller } from '../../bin/admin/controller.js';
 import { loadConfig, initLocalConfig } from '../../bin/harness/config.js';
 import { ModelRouter } from '../../bin/harness/models.js';
 import { Harness } from '../../bin/harness/harness.js';
+import { mainTools } from '../../bin/harness/main-tools.js';
 import { answerSchema } from '../../bin/harness/agents.js';
-import { BridgeError } from '../../bin/bridge/protocol.js';
-import { QQGateway,translate } from '../../bin/plugin/qq/gateway.js';
-import { qqVoice } from '../../bin/plugin/qq/voice.js';
-import { encode as onebot } from '../../bin/plugin/onebot11/codec.js';
+import { offlineCodex } from './codex-fixture.mjs';
+import { fixture } from './voice-fixture.mjs';
 
 const {decode,getDuration}=createRequire(new URL('../../bin/package.json',import.meta.url))('silk-wasm');
 const config=loadConfig(new URL('../../config/harness.json',import.meta.url));
@@ -32,25 +35,13 @@ function folder(t){
   t.after(()=>rmSync(root,{recursive:true,force:true}));
   return root;
 }
-// PCM fixture with a long silent lead, to exercise real framing and trimming.
-function fixture(){
-  const b=Buffer.alloc(44+48000);
-  b.write('RIFF'); b.writeUInt32LE(b.length-8,4); b.write('WAVEfmt ',8);
-  b.writeUInt32LE(16,16); b.writeUInt16LE(1,20); b.writeUInt16LE(1,22);
-  b.writeUInt32LE(24000,24); b.writeUInt32LE(48000,28);
-  b.writeUInt16LE(2,32); b.writeUInt16LE(16,34);
-  b.write('data',36); b.writeUInt32LE(b.length-44,40);
-  b.fill(1,44+24000);
-  return b;
-}
-
 function router(respond){
   return new ModelRouter(config,'deepseek',{deepseek:{async complete(req){
     const data=JSON.parse(req.content);
     if(req.role==='interest')return {text:'{"reply":true,"reason":"直接请求","interestScore":9,"needRag":false}'};
     if(req.role==='mention')return {text:'{"summary":"","sourceIndexes":[]}'};
     assert.equal(req.role,'main');
-    return {text:JSON.stringify(respond(req,data))};
+    return modelReply(respond(req,data));
   }}});
 }
 
@@ -104,15 +95,24 @@ test('local TTS is opt-in, fixed to loopback and sends only the selected transcr
   let mode='ok';
   const bodies=[];
   const local=createServer(async(req,res)=>{
-    if(req.url==='/v1/models')return res.end('{"data":[{"id":"qwen3-tts","root":"fixture-Base"}]}');
+    if(req.url==='/v1/models')return res.end('{"data":[{"id":"other"},{"id":"qwen3-tts","root":"fixture-Base"}]}');
     if(req.url==='/v1/audio/voices')return res.end(mode==='missing'?'{"voices":[]}':'{"voices":["demo"]}');
     if(req.url!=='/v1/audio/speech')return res.writeHead(404).end();
     const chunks=[];
     for await(const chunk of req)chunks.push(chunk);
     bodies.push(JSON.parse(Buffer.concat(chunks)));
     if(mode==='redirect')return res.writeHead(302,{location:'https://example.invalid'}).end();
-    if(mode==='large')return res.writeHead(200,{'content-length':6000000}).end();
+    if(mode==='large')return res.writeHead(200,{'content-length':6291457}).end();
     if(mode==='timeout')return;
+    if(mode==='long'){
+      const data=Buffer.alloc(44+48000*2*55);
+      fixture().copy(data);
+      data.writeUInt32LE(48000,24);
+      data.writeUInt32LE(96000,28);
+      data.writeUInt32LE(0xffffffff,4);
+      data.writeUInt32LE(0xffffffff,40);
+      return res.end(data);
+    }
     res.end(fixture());
   });
   local.listen(0,'127.0.0.1');
@@ -131,6 +131,15 @@ test('local TTS is opt-in, fixed to loopback and sends only the selected transcr
   for(mode of ['missing','redirect','large','timeout'])
     await assert.rejects(provider.synthesize('test',signal()),{code:'VOICE_SERVICE'});
   assert.equal(bodies.length,4);
+  mode='long';
+  const pending=provider.synthesize('较长的语音',signal());
+  await assert.rejects(provider.synthesize('第二次',signal()),{code:'VOICE_BUSY'});
+  const wav=await pending;
+  assert.ok(wav.length>4*1024*1024);
+  assert.ok(getDuration(await qqVoice(wav,signal()))>0);
+  await assert.rejects(qqVoice(wav.subarray(0,-1),signal()),{code:'QQ_VOICE_FORMAT'});
+  wav.writeUInt32LE(24000,24);
+  await assert.rejects(qqVoice(wav,signal()),{code:'QQ_VOICE_FORMAT'});
 });
 
 test('Main chooses speech without a keyword, same-room chat continues, and only the spoken transcript reaches history',async()=>{
@@ -138,7 +147,7 @@ test('Main chooses speech without a keyword, same-room chat continues, and only 
   const sent=[];
   const models=router((r,d)=>{
     assert.match(r.system,/reply_voice/);
-    assert.equal(r.voiceTool,true);
+    assert.ok(r.tools.some(t=>t.name==='reply_voice'));
     assert.deepEqual(d.voiceReply,{tool:'reply_voice',available:true});
     return d.triggerIds.at(-1)==='one'?{voice:true,text:'晚上好呀'}:{text:'文字回答'};
   });
@@ -280,17 +289,21 @@ test('reply_voice only accepts text for this Main turn, alongside initial schedu
     },
   };
   const pi=createPi({deepseek:false,openai:false},undefined,{runtime,selection:selected});
-  const run=(extra={})=>pi.complete({
-    provider:selected.provider,model:selected.model,role:'main',voiceTool:true,scheduleTools:'initial',
+  const turn=mainTools.resolve({triggers:[{groupId:room}],voiceEnabled:true,scheduleEnabled:true},config.tools,'fixture');
+  const run=async(extra={})=>{
+    const response=await pi.complete({
+    provider:selected.provider,model:selected.model,role:'main',tools:turn.specs,
     messages:[{role:'user',content:'sample'}],...extra,
   },signal());
-  assert.deepEqual(JSON.parse((await run()).text),{voice:true,text:'晚安'});
+    return turn.bind(response.toolCall);
+  };
+  assert.equal((await run()).name,'reply_voice');
   assert.deepEqual(tools.map(t=>t.name),['schedule_create','schedule_list','reply_voice']);
   assert.deepEqual(Object.keys(tools.at(-1).parameters.properties),['text']);
-  for(const bad of [{role:'interest'},{scheduleTools:'cancel'},{jsonObject:true},{imageSha256:'a'.repeat(64)}]){
+  for(const bad of [{role:'interest'},{jsonObject:true},{imageSha256:'a'.repeat(64)}]){
     await assert.rejects(run(bad),e=>['DISABLED','INVALID_REQUEST'].includes(e.code));
   }
-  await assert.rejects(run({voiceTool:undefined}),{code:'INVALID_MAIN_SCHEMA'});
+  await assert.rejects(run({tools:turn.specs.filter(t=>t.name!=='reply_voice')}),{code:'INVALID_MAIN_SCHEMA'});
   for(const invalid of [[call,call],[call,{...call,name:'schedule_list'}],[{...call,argumentsError:'invalid'}],
     ...[{text:''},{text:'a'.repeat(121)},{text:'hello',voice:'other'},{text:'hello',groupId:'other'},
       {text:'hello',ref_audio:'https://invalid.example'}].map(args=>[{...call,arguments:args}])]){
@@ -300,45 +313,8 @@ test('reply_voice only accepts text for this Main turn, alongside initial schedu
 });
 
 test('restored Codex session keeps prior chat but takes the current voice tool on every request',async t=>{
-  const {OPENAI_CODEX_MODELS}=await import('../../bin/node_modules/@earendil-works/pi-ai/dist/providers/openai-codex.models.js');
-  const {normalizeContext}=await import('../../bin/node_modules/@earendil-works/pi-ai/dist/utils/transcript.js');
-  const {prepareResponsesPrompt}=await import('../../bin/node_modules/@earendil-works/pi-ai/dist/api/openai-responses-shared.js');
-  const model=OPENAI_CODEX_MODELS['gpt-6.3-astra'];
-  const target={provider:model.provider,model:model.id,ready:true,reasoning:'low',images:true,search:true};
-  const dir=folder(t), calls=[];
-  const runtime={
-    getModel:()=>model,
-    async completeSimple(selected,context,options){
-      // Render the actual SDK transcript and API-level tool definitions
-      // without creating an HTTP client or sending historical messages.
-      const compat=selected.compat;
-      const wire=prepareResponsesPrompt(selected,normalizeContext(context),new Set(['openai','openai-codex','opencode']),{
-        supportsMidConvoSystemMessages:compat?.supportsMidConvoSystemMessages,
-        supportsAdditionalTools:compat?.supportsAdditionalTools,
-        supportsToolSearch:compat?.supportsToolSearch,
-        toolOptions:{strict:null,supportsStrictMode:true},
-        effortBaseline:'initial',
-      });
-      // Newer Codex models place declarations inside developer input
-      // items. Other models can still use the top-level tools array.
-      const declarations=wire.input.filter(item=>item.type==='additional_tools');
-      const tools=[...wire.requestTools,...declarations.flatMap(item=>item.tools)];
-      const payload={input:wire.input, tools:wire.requestTools};
-      if(options.onPayload)assert.equal(options.onPayload(payload),payload);
-      calls.push({id:options.sessionId,tools:tools.map(tool=>tool.name),
-        input:JSON.stringify(wire.input),turn:JSON.parse(context.messages.at(-1).content)});
-      return {stopReason:'stop',content:[{type:'text',text:'{"text":"ok"}'}],
-        usage:{input:300,output:2,cacheRead:0,cacheWrite:0,totalTokens:302}};
-    },
-  };
-  const bridge=createPi({deepseek:false,openai:false},undefined,{runtime,selection:target});
-  const provider=Object.assign(Object.create(PiProvider.prototype),{native:true,
-    async exchange(method,params,abort,timeout,decode){
-      const frame=requestSchema.parse({id:'restore',method,params});
-      const result=await bridge.complete(frame.params,abort);
-      return decode(result,result.usage);
-    },
-  });
+  const dir=folder(t);
+  const {provider,selection:target,requests}=await offlineCodex(t,'gpt-6.3-astra');
   const meter=new UsageMeter();
   const models=new ModelRouter({...config,persona:'模拟群成员',outputRetries:0},'deepseek',
     {'openai-codex':provider},event=>meter.record(event),target);
@@ -365,6 +341,7 @@ test('restored Codex session keeps prior chat but takes the current voice tool o
   await ask(restored,'enabled',true);
   await ask(restored,'disabled',false);
   await newStore.flush();
+  const calls=requests().map(r=>({...r,input:r.messages.join(' '),turn:JSON.parse(r.messages.at(-1))}));
   assert.ok(calls.every(r=>r.id===old.cacheSessionId));
   assert.deepEqual(calls.map(r=>r.tools),[
     ['schedule_create','schedule_list'],
@@ -410,4 +387,40 @@ test('a false local voice dependency is corrected before delivery without forcin
   assert.match(sent[2].text,/你的音频软件/);
   assert.doesNotMatch(sent[3].text,/Sound|缺少/);
   assert.doesNotMatch(JSON.stringify(host.mainHistories.get(room).snapshot()),/上次就没接上/);
+});
+
+test('speech requests queue across groups, obey revocation and fall back only at capacity',async()=>{
+  for(const text of ['a\u0000b','x\u007fy','a'.repeat(121)])
+    assert.equal(answerSchema.safeParse({voice:true,text}).success,false);
+  const start=Promise.withResolvers(),finish=Promise.withResolvers();
+  const calls=[],sent=[];
+  const host=new Harness(config,{
+    models:router((_,data)=>({voice:true,text:data.triggerIds[0]})),
+    voice:{async synthesize(text){calls.push(text);start.resolve();await finish.promise;return fixture();}},
+    output:{async send(r){sent.push([r.replyToId,r.segments[0].type]);return {id:'bot-'+r.replyToId};}},
+  });
+  for (const id of ['A','B','C','D']) {
+    host.receive({id,groupId:'qq:123:group:'+id,userId:'user',mentionedBot:true,text:'hello'});
+    await host.scheduler.idle();
+    if (id==='A') await start.promise;
+  }
+  assert.deepEqual(calls,['A']);
+  assert.deepEqual(sent,[['D','text']]);
+  host.cancelGroups(id=>id==='qq:123:group:B');
+  finish.resolve();
+  await host.flush();
+  assert.deepEqual(calls,['A','C']);
+  assert.deepEqual(sent,[['D','text'],['A','voice'],['C','voice']]);
+});
+
+
+test('the real Pi JSONL and Codex SSE adapter declare and decode reply_voice', {timeout:20000},async t=>{
+  const {provider,selection,requests}=await offlineCodex(t);
+  const result=await provider.complete({role:'main',system:'test',content:'voice',timeoutMs:5000,
+    tools:mainTools.resolve({triggers:[{groupId:room}],voiceEnabled:true},config.tools,'fixture').specs,signal:signal()},{provider:selection.provider,model:selection.model,maxTokens:512});
+  assert.equal(requests().length,1);
+  assert.equal(requests()[0].voice,true);
+  assert.deepEqual(result.declaredTools,['reply_voice']);
+  assert.equal(result.text,'');
+  assert.deepEqual(result.toolCall,{name:'reply_voice',arguments:{text:'晚上好'}});
 });

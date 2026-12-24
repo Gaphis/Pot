@@ -8,6 +8,7 @@ export const modelSchema = z.strictObject({
   maxTokens: z.int().min(1).max(8192).default(1024),
 });
 export const maxFrameBytes = 4 * 1024 * 1024;
+export const maxVoiceBytes = 6 * 1024 * 1024;
 export const mediaMaxHours = 7 * 24;
 export const mediaMaxAge = mediaMaxHours * 3600000;
 export const maxParallelRequests = 4;
@@ -88,11 +89,24 @@ const draw = z.strictObject({
   imageSha256:digest.optional(),timeoutMs:z.int().min(1).max(300000).default(300000),
 });
 export type DrawParams=z.infer<typeof draw>;
+export const toolName = z.string().regex(/^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$/);
+export const toolSpecSchema = z.strictObject({
+  name: toolName,
+  description: z.string().min(1).max(1024),
+  parameters: z.looseObject({type:z.literal('object')}),
+});
+export const toolSpecs = z.array(toolSpecSchema).min(1).max(16)
+  .refine(list => new Set(list.map(t => t.name)).size === list.length);
+export const toolCallSchema = z.strictObject({
+  name: toolName, arguments: z.record(z.string(),z.unknown()),
+});
+export type ToolSpec = z.infer<typeof toolSpecSchema>;
+export type ToolCall = z.infer<typeof toolCallSchema>;
+
 const completion = modelSchema.extend({
   role:agentRole.optional(),
   webSearch:z.literal(true).optional(),
-  scheduleTools:z.enum(['initial','update','cancel','result']).optional(),
-  voiceTool:z.literal(true).optional(),
+  tools: toolSpecs.optional(),
   sessionId:z.uuidv4().optional(),
   jsonObject: z.boolean().optional(),
   captionId: z.uuidv4().optional(),

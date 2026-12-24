@@ -1,3 +1,4 @@
+import {modelReply} from './tool-fixtures.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {setImmediate as turn} from 'node:timers/promises';
@@ -17,7 +18,7 @@ const fixture=(ports={},respond=()=>{})=>{
     calls.push({role:r.role,id,data,session:r.cacheSessionId});
     const out=respond(r.role,id,data)??(r.role==='interest'?{reply:true,needRag:false}:
       data.web?{text:'核对完了'}:id?.startsWith('web')?{text:ack,webFetch:{prompt:'公开版本'}}:{text:'普通回答'});
-    return {text:typeof out==='string'?out:JSON.stringify(out)};
+    return modelReply(out);
   }}});
   const host=new Harness(config,{models,onTask:t=>tasks.push(t),output:{async send(r){sent.push(r);}},...ports});
   return {host,sent,calls,tasks};

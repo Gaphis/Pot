@@ -29,7 +29,7 @@ export class InterestSettings {
 
   save(input: unknown) {
     const { previous, next } = change.parse(input);
-    if (!this.file || !lstatSync(this.file).isFile()) throw new InputError('当前没有可写的本机配置文件。');
+    if (!this.file || !lstatSync(this.file, {throwIfNoEntry:false})?.isFile()) throw new InputError('当前没有可写的本机配置文件。');
     if (!isDeepStrictEqual(settings.parse(this.config), previous))
       throw new InputError('阈值已在其他页面更新，请重新载入当前值。');
     const disk = JSON.parse(readFileSync(this.file, 'utf8'));

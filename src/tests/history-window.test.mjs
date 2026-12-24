@@ -127,3 +127,41 @@ test('optional Main context stays at the request tail and history windows can be
   assert.equal(JSON.parse(full.content).messages.length,221);
   assert.ok(JSON.parse(plain.content).messages.length<100);
 });
+
+test('quoted albums and pinned forwards keep speakers, every image and bounded forwarded evidence',()=>{
+  const h=new GateHistory('mention');
+  const album=make('album','原图',{senderName:'小白',attachments:Array.from({length:4},(_,i)=>({
+    kind:'image',id:'a'+i,path:String(i),quoted:true,description:'图'+i+' 的描述'.repeat(32),
+  })),embedded:[{path:'1',kind:'forward',sender:'甲',text:'转发证据'.repeat(100)}]});
+  h.append(album);
+  populate(h);
+  h.append(make('big','转发',{embedded:[{kind:'forward',path:'1',sender:'乙',text:'超长正文'.repeat(4000)}]}));
+  const q=make('question','第2张是谁',{replyToId:'album'});
+  h.append(q);
+  const saved=h.snapshot();
+  const {messages}=JSON.parse(prepare(h,q,{kib:12,keep:10,pins:['big']}).content);
+  assert.equal(messages[0].senderName,'小白');
+  assert.deepEqual(messages[0].attachments,album.attachments);
+  assert.deepEqual(messages[0].embedded,album.embedded);
+  assert.equal(messages.at(-2).embedded[0].sender,'乙');
+  assert.match(messages.at(-2).embedded[0].text,/超长正文/);
+  assert.ok(Buffer.byteLength(JSON.stringify(messages.at(-2)))<=12288);
+  assert.equal(messages.at(-2).clipped,true);
+  assert.deepEqual(h.snapshot(),saved);
+});
+
+test('Main preserves an older album selected by the mention agent even without a direct quote',()=>{
+  const h=new GateHistory('main');
+  const album=make('old','图集',{attachments:Array.from({length:4},(_,i)=>({
+    kind:'image',id:'image'+i,description:'第'+i+'张'+'海边'.repeat(60),
+  }))});
+  h.append(album);
+  populate(h);
+  const last=make('ask','第二张呢');
+  h.append(last);
+  const ctx=buildContext({...config,historyWindowKiB:{...config.historyWindowKiB,main:8}},'main',{
+    kind:'direct',mainHistory:h,triggers:[last],
+    mention:{mode:'analyzed',sourceIds:['old'],summary:'追问图集'},
+  });
+  assert.deepEqual(JSON.parse(ctx.content).messages[0].attachments,album.attachments);
+});

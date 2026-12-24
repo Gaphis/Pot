@@ -1,11 +1,13 @@
 {
   "botId": "pot",
+  "tools": { "disabled": [], "byGroup": {}, "byModel": {}, "providers": {} },
   "personaFile": "persona.local.json",
   "windowMs": 3000,
   "maxBatch": 25,
   "maxWaitMs": 15000,
   "scheduling": { "parallelGroups": 4, "maxBatchAgeMs": 60000 },
   "profileRefresh": { "hours": 6, "mentionDailyRequests": 8, "retentionDays": 7, "recentDays": 7 },
+  "groupArchive": { "retentionDays": 0 },
   "drawing": { "maxWaiting": 5, "cooldownSeconds": 60 },
   "imageCache": { "maxMiB": 256, "hours": 168, "maxFiles": 2048 },
   "gateContextTokens": 256000,

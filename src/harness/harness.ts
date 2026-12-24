@@ -38,7 +38,7 @@ export class Harness {
     this.timers = new ScheduledReplies(ports, this.background, this.conversations);
     const drawing = new DrawingHandler(config, ports, this.drawings, this.conversations, this.images);
     this.commands = new CommandHandler(ports, drawing, this.delegations);
-    const retrieval = new Retrieval(ports, this.images, this.delegations);
+    const retrieval = new Retrieval(ports, this.images, this.delegations, config.tools);
     const chat = new ChatReplies(
       ports,
       this.conversations,

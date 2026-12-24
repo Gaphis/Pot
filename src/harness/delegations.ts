@@ -4,6 +4,8 @@ import { Scheduler, type Outcome, type Task } from './scheduler.js';
 import { passiveUntil } from './qq-reply.js';
 import type { WebProgress } from './web.js';
 
+const speech = Symbol('speech');
+const maxSpeechJobs = 3;
 const stages = {
   voice:'合成语音',acknowledging:'正在发回执',queued:'排队中',image:'核对原图',memory:'查找聊天记忆',
   search:'搜索来源',fetch:'读取网页',summary:'总结网页',asset:'处理附件',
@@ -57,7 +59,7 @@ export class Delegations {
     if (!task.allowed()) return 'skipped';
     const {groupId,userId,timestamp}=task.message;
     const tooLong = [...transcript].length > 120;
-    if (tooLong || this.jobs.size>=8 || [...this.jobs].some(j=>j.name==='语音回复')) {
+    if (tooLong || this.jobs.size>=8 || [...this.jobs].filter(j=>j.name==='语音回复').length>=maxSpeechJobs) {
       fallback?.(groupId, tooLong ? '语音过长' : '后台繁忙');
       await task.send(text(transcript),signal);
       return 'replied';
@@ -83,7 +85,7 @@ export class Delegations {
       job.stage='sending'; job.updated=Date.now(); this.changed();
       await task.send(segments,abort);
       return 'replied';
-    });
+    }, {resource:speech});
     void work.done.then(()=>{this.jobs.delete(job);this.changed();});
     return 'deferred';
   }

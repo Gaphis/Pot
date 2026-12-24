@@ -143,7 +143,7 @@
       <div id="liveFooter"><span id="liveHint"></span></div>
       <details class="moreInfo" id="archivePanel">
         <summary>群消息记录</summary>
-        <p class="hint">只显示已授权群聊。正文保存在本机，附件仅记类型和标识。清空实时消息不会删除群记录。</p>
+        <p class="hint">只显示已授权群聊。<span id="archiveRetention">正文保存在本机。</span>附件仅记类型和标识。清空实时消息不会删除群记录。</p>
         <form id="archiveForm" class="actions" autocomplete="off">
           <select id="archiveGroup" aria-label="选择群聊"></select>
           <div class="input"><i data-i="search"></i><input type="search" id="archiveQuery" aria-label="查找群消息" placeholder="搜索本群消息正文" maxlength="128"></div>
@@ -151,6 +151,7 @@
         </form>
         <p id="archiveStatus" class="hint" role="status"></p>
         <div id="archiveRows"></div>
+        <button class="outline" type="button" id="archiveLatest" hidden>返回最新</button>
         <button class="outline" type="button" id="archiveOlder" hidden>更早的消息</button>
       </details>
       <details class="moreInfo"><summary>处理状态与统计</summary>
@@ -170,7 +171,7 @@
         <div id="qqAccess" hidden>
             <h3 class="dialoguesTitle">会话权限</h3>
             <div id="dialogues"></div>
-            <p class="hint">允许读取后，群消息正文会长期保存在本机，附件只在记录中保留标识。可识别原图并更新画像。只有两项均开启才会回复。设置自动保存。</p>
+            <p class="hint">允许读取后，群消息正文会按存档设置保存在本机，附件只在记录中保留标识。可识别原图并更新画像。只有两项均开启才会回复。设置自动保存。</p>
             <h3 class="profileHeading">成员画像</h3>
             <p class="hint" id="profileQueue"></p>
             <form id="profileLimitForm" class="actions" hidden>
@@ -182,6 +183,18 @@
             <div id="peers"></div>
           </div>
       </div>
+      <details class="card moreInfo" id="toolPanel" hidden>
+        <summary>模型工具与供应方</summary>
+        <form id="toolForm">
+          <label>适用范围 <select id="toolScope" aria-label="工具设置范围"></select></label>
+          <p class="hint">勾选后仍须满足会话权限、模型能力及本机配置。会话只能缩小全局授权。已创建的定时任务及自动画像更新独立运行。</p>
+          <div class="actions" id="toolChoices"></div>
+          <div id="toolProviders" class="actions"></div>
+          <p id="toolNote" class="hint"></p>
+          <button type="submit" class="primary" id="toolSave">保存工具设置</button>
+          <button type="button" class="outline" id="toolReset">重新载入</button>
+        </form>
+      </details>
       <div class="card membersCard"><details id="members" open hidden>
         <summary id="memberStatus">发言者</summary>
         <p class="hint" id="memberHint"></p>

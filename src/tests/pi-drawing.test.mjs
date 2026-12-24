@@ -1,3 +1,4 @@
+import {modelReply} from './tool-fixtures.mjs';
 import {test} from 'node:test';
 import {execFileSync} from 'node:child_process';
 import {join} from 'node:path';
@@ -112,7 +113,7 @@ function chat({decide,observe=false,failAck=false}={}){
       assert.match(r.system,/description/);
       return {text:'{"text":"画好了！","description":"灰猫戴着蓝色帽子"}'};
     }
-    return {text:JSON.stringify(decide(input,++main))};
+    return modelReply(decide(input,++main));
   }}});
   const bot=new Harness(config,{models,gateOnly:()=>observe?'readonly':undefined,onTask:t=>tasks.push(t),
     output:{async send(r){if(failAck)throw Error('not sent');sent.push(r);return {id:'sent-'+sent.length};}},

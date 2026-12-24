@@ -1,7 +1,6 @@
-import { BridgeError } from '../bridge/protocol.js';
 import { mediaDeadline } from './media-retention.js';
 import type {
-  AssetRef, AssetStore, CapabilityRequest, Evidence, MemoryWriter, Message, SearchBackend, TaskRunner,
+  AssetRef, Evidence, MemoryWriter, Message, SearchBackend,
 } from './contracts.js';
 
 // Sequence within a group is defined by arrival order, even for delayed platform events.
@@ -79,31 +78,13 @@ export class InMemoryKnowledge implements SearchBackend, MemoryWriter {
   }
 }
 
-type Worker = (args: CapabilityRequest['args'], signal: AbortSignal) => Promise<AssetRef>;
-
-export class CapabilityRegistry implements TaskRunner, AssetStore {
-  private workers = new Map<string, Worker>();
-  private assets = new Map<string, Map<string, AssetRef>>();
-
-  register(name: string, worker: Worker) {
-    this.workers.set(name, worker);
-  }
-
-  supports(name:string) { return this.workers.has(name); }
-
-  get(groupId: string, id: string) {
-    return this.assets.get(groupId)?.get(id);
-  }
-
-  async run(groupId: string, request: CapabilityRequest, signal: AbortSignal) {
-    const worker = this.workers.get(request.capability);
-    if (!worker) throw new BridgeError('CAPABILITY_DENIED', 'Capability is not registered.');
-    signal.throwIfAborted();
-    const asset = await worker(request.args, signal);
-    signal.throwIfAborted();
+// Store only handles returned by trusted providers, never model arguments.
+export class GroupAssets {
+  private readonly assets = new Map<string, Map<string, AssetRef>>();
+  get(groupId:string,id:string) { return this.assets.get(groupId)?.get(id); }
+  put(groupId:string,asset:AssetRef) {
     const assets = this.assets.get(groupId) ?? new Map();
     assets.set(asset.id, asset);
     this.assets.set(groupId, assets);
-    return asset;
   }
 }

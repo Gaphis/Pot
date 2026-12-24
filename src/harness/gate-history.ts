@@ -46,7 +46,7 @@ function encode(message: Message, seq: number, text = message.text, minimal = fa
     embedded: minimal ? undefined : message.embedded,
     clipped: message.clipped || (minimal && message.embedded ? true : undefined),
     attachments: !minimal && message.attachments.length
-      ? message.attachments.filter((a, i) => i < 3 || a.description || a.path).map(a => ({
+      ? message.attachments.map(a => ({
         kind: a.kind, id: ref(a.id), description: a.description, quoted: a.quoted, path:a.path,
       })) : undefined,
     text,

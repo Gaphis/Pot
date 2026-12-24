@@ -2,10 +2,12 @@ import { z } from 'zod';
 import { BridgeError } from '../bridge/protocol.js';
 import { isReplyPreference, mergePreference, preferenceLabel, replyBasis, replyGuidance, replyTopic } from './reply-preferences.js';
 
-const short = (n:number) => z.string().trim().min(1).max(n).regex(/^[^\r\n]+$/);
+const short = (n:number) => z.string().regex(/^[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$/).trim().min(1).max(n);
+export const factText = short(80);
+export const preferenceText = short(48);
 const support = z.strictObject({source:z.string().regex(/^s[1-9]\d*$/),excerpt:short(120)});
 const ref=z.string().regex(/^C\d{2,}$/);
-const topicFields={topic:short(24),text:short(80),evidence:z.array(support).min(1).max(3)};
+const topicFields={topic:short(24),text:factText,evidence:z.array(support).min(1).max(3)};
 const proposal = z.strictObject({
   schemaVersion:z.literal(1),
   facts:z.array(z.union([
@@ -17,7 +19,7 @@ const proposal = z.strictObject({
   ])).max(12),
   summary:z.array(z.int().min(0).max(11)).max(3),
   replyPreferences:z.array(z.strictObject({
-    ...topicFields,topic:replyTopic,text:short(48),basis:replyBasis,supportingRef:ref.optional(),
+    ...topicFields,topic:replyTopic,text:preferenceText,basis:replyBasis,supportingRef:ref.optional(),
   })).max(replyTopic.options.length).default([]),
   recent:z.array(z.strictObject(topicFields)).max(4).default([]),
   retired:z.array(z.strictObject({

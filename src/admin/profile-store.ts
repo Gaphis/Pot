@@ -1,12 +1,11 @@
 import { ProfileSchedule } from './profile-schedule.js';
-import { configureDatabase } from '../harness/sqlite.js';
+import { openDatabase } from '../harness/sqlite.js';
 import {createHash,randomUUID} from 'node:crypto';
-import {chmodSync,existsSync,mkdirSync,readFileSync,renameSync,rmSync,writeFileSync} from 'node:fs';
-import {createRequire} from 'node:module';
+import {existsSync,mkdirSync,readFileSync,renameSync,rmSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import type {DatabaseSync} from 'node:sqlite';
 import type {Message} from '../harness/contracts.js';
-import {applyProfile,currentProfile,emptyProfile,emptyStats,profileInput,readProfile,renderProfile,separateProfile,
+import {factText,preferenceText,applyProfile,currentProfile,emptyProfile,emptyStats,profileInput,readProfile,renderProfile,separateProfile,
   type Profile,type ProfileEvent,type Stats} from '../harness/profile.js';
 import {idFor,memberKey} from './members.js';
 import {isReplyPreference, preferenceLabel} from '../harness/reply-preferences.js';
@@ -68,11 +67,7 @@ export class GroupProfiles {
     this.folder=join(dir,'members');
     mkdirSync(this.folder,{recursive:true,mode:0o700});
     const file=join(dir,'state.sqlite');
-    // Load SQLite only on first use of an opted-in conversation.
-    const sqlite:typeof import('node:sqlite')=createRequire(import.meta.url)('node:sqlite');
-    this.db=new sqlite.DatabaseSync(file);
-    chmodSync(file,0o600);
-    configureDatabase(this.db,'NORMAL');
+    this.db=openDatabase(file,'NORMAL');
     this.db.exec(`CREATE TABLE IF NOT EXISTS members(key TEXT PRIMARY KEY, state TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS actors(key TEXT PRIMARY KEY, role TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS mention_refreshes(source TEXT PRIMARY KEY, actor TEXT NOT NULL, day TEXT NOT NULL);
@@ -367,8 +362,8 @@ export class GroupProfiles {
     if(!s||s.revision!==revision)return false;
     const fact=s.profile.facts.find(f=>f.ref===ref);
     if(!fact)return false;
-    if(text){
-      fact.text=text;
+    if(text!==undefined){
+      fact.text=(isReplyPreference(fact) ? preferenceText : factText).parse(text);
       if (isReplyPreference(fact)) fact.kind='replyManual';
       fact.evidence=[{source:'manual-'+randomUUID(),at:Date.now()}];
     }else{

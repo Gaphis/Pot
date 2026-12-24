@@ -9,6 +9,7 @@ import { codexHistory, HistoryPrefixes } from '../../bin/harness/codex-history.j
 import { PiProvider } from '../../bin/harness/pi-provider.js';
 import { ModelRouter } from '../../bin/harness/models.js';
 import { UsageMeter } from '../../bin/harness/usage.js';
+import { offlineCodex } from './codex-fixture.mjs';
 
 const cfg = loadConfig(new URL('../../config/harness.json',import.meta.url));
 const target = {provider:'openai-codex',model:'gpt-6-luna',ready:true,reasoning:'none',images:true,search:false};
@@ -115,4 +116,26 @@ test('history comparison separates sessions and settings and stops matching at t
   for(const request of [{role:'web'},{role:'main',imageSha256:'a'.repeat(64)},{role:'main',drawing:Buffer.from('abc')}]){
     assert.equal(codexHistory({...request,cacheSessionId:'test',content:'x'.repeat(50000),historyLayout:{past:1,linked:0}}),undefined);
   }
+});
+
+
+test('the real Pi JSONL and Codex transport preserve history blocks and isolate one-off references',
+  {timeout:20000},async t=>{
+  const {provider,selection,requests}=await offlineCodex(t);
+  const meter=new UsageMeter();
+  const router=new ModelRouter(cfg,'deepseek',{'openai-codex':provider},e=>meter.record(e),selection);
+  const h=history('main');
+  for(const m of [row('a','first'),row('b','second',{replyToId:'0'})]){
+    h.append(m);
+    const result=await router.ask('main',{kind:'direct',triggers:[m],mainHistory:h},AbortSignal.timeout(5000));
+    assert.equal(JSON.parse(result.text).text,'ok');
+  }
+  const calls=requests().map(r=>r.messages.map(text=>JSON.parse(text)));
+  assert.equal(calls.length,2);
+  const [first,second]=calls;
+  assert.ok(first.length>1);
+  assert.deepEqual(first.slice(0,-1),second.slice(0,-1));
+  assert.deepEqual(second.at(-1).triggerIds,['b']);
+  assert.equal(second.at(-1).linkedHistory[0].id,'0');
+  assert.equal(meter.snapshot().recent[0].historyPrefix.matched,first.length-1);
 });

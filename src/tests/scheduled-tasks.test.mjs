@@ -1,3 +1,4 @@
+import {modelReply} from './tool-fixtures.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync,statSync} from 'node:fs';
@@ -21,7 +22,7 @@ const room='qq:123:group:G';
 const sender=(id,fields={})=>({id:String(id),groupId:room,userId:'alice',timestamp:Date.now(),...fields});
 const create=(when,kind='reminder',text='喝水')=>({action:'create',source:0,kind,when,text});
 const op=(action,id)=>({action,source:0,...(id && {id})});
-const json=obj=>({text:JSON.stringify(obj)});
+const json=modelReply;
 const pick=s=>s.match(/#([a-f0-9]{10})/)[1];
 function workspace(t){
   const path=mkdtempSync(join(tmpdir(),'pot-schedules-'));
@@ -155,7 +156,7 @@ function bot(t,respond,ports={}){
   const sent=[],calls=[];
   const models=new ModelRouter(cfg,'deepseek',{deepseek:{async complete(req){
     const data=JSON.parse(req.content);
-    calls.push({role:req.role,data,system:req.system,tools:req.scheduleTools});
+    calls.push({role:req.role,data,system:req.system,tools:req.tools?.map(t=>t.name)});
     return req.role==='interest'?json({reply:true,needRag:false,reason:'直接请求'}):respond(data,req);
   }}});
   const host=new Harness(cfg,{models,schedules:tasks,output:{async send(r){sent.push(r);}},...ports});
@@ -382,7 +383,7 @@ test('a pre-dawn reminder normalizes the date before commit and fires once at 07
   const due=Date.parse('2030-04-18T07:00:00+08:00');
   assert.equal(tasks.snapshot().rows[0].due,due);
   assert.equal(sent[0].segments[0].text,'好，今天（04月18日）07:00我提醒你浇花～');
-  assert.deepEqual(calls.map(r=>r.tools),[undefined,'initial',undefined]);
+  assert.deepEqual(calls.map(r=>r.tools),[undefined,['schedule_create','schedule_list'],undefined]);
   assert.equal(calls.at(-1).data.scheduleFeedback.due,due);
   assert.equal(calls.at(-1).data.scheduleFeedback.id,undefined);
   t.mock.timers.setTime(due-1);
@@ -420,7 +421,8 @@ test('Main looks up only current-user tasks before changing, listing and cancell
   await ask('update','把喝水时间改成每周一三五下午一点半');
   await ask('cancel','取消刚才那个喝水提醒');
   assert.deepEqual(calls.filter(c=>c.role==='main').map(c=>c.tools),
-    ['initial',undefined,'initial',undefined,'initial','update',undefined,'initial','cancel',undefined]);
+    [['schedule_create','schedule_list'],undefined,['schedule_create','schedule_list'],undefined,
+      ['schedule_create','schedule_list'],['schedule_update'],undefined,['schedule_create','schedule_list'],['schedule_cancel'],undefined]);
   assert.doesNotMatch(JSON.stringify(calls),/别人的任务/);
   assert.doesNotMatch(JSON.stringify(sent),/编号|#[a-f0-9]{10}|\/tasks/);
   assert.match(sent[2].segments[0].text,/每周一、三、五.*13:30/);

@@ -21,7 +21,9 @@ function setup({ settings, respond, ports, fail } = {}) {
       if (r.role === 'interest') return {text: JSON.stringify(plans.get(data.triggerIds.at(-1)))};
       assert.equal(r.role, 'main');
       main.push({data,system:r.system});
-      return {text: JSON.stringify(respond?.(data) ?? {text:'自然回复'})};
+      const answer=respond?.(data) ?? {text:'自然回复'};
+      return answer.acceptLookup ? {text:'',toolCall:{name:'confirm_lookup',arguments:{acknowledgement:answer.text}}}
+        : {text:JSON.stringify(answer)};
     },
   }});
   const bot = new Harness(config, {

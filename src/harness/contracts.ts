@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { toolPolicy } from './tools.js';
 import { maxParallelRequests, mediaMaxHours, modelSchema, type TokenUsage, type WebFetchTask, type WebFetchResult, type WebLink, type WebResult } from '../bridge/protocol.js';
 
 const id = z.string().min(1).max(128);
@@ -68,6 +69,7 @@ const profileRefresh = z.strictObject({
 
 export const configSchema = personaSchema.extend({
   botId: id,
+  tools: toolPolicy,
   windowMs: z.int().min(1).max(60000), maxBatch: z.int().min(1).max(64),
   maxWaitMs: z.int().min(1).max(300000).default(15000),
   scheduling: z.strictObject({
@@ -75,6 +77,10 @@ export const configSchema = personaSchema.extend({
     maxBatchAgeMs: z.int().min(1000).max(600000).default(60000),
   }).prefault({}),
   profileRefresh: profileRefresh.prefault({}),
+  // Existing archives are retained until an operator opts into expiration.
+  groupArchive: z.strictObject({
+    retentionDays: z.int().min(0).max(3650).default(0),
+  }).prefault({}),
   drawing:z.strictObject({
     maxWaiting:z.int().min(0).max(100),cooldownSeconds:z.int().min(0).max(3600),
   }).default({maxWaiting:5,cooldownSeconds:60}),
@@ -103,8 +109,7 @@ export type Config = z.infer<typeof configSchema>;
 export interface ModelRequest {
   role: Role | 'vision' | 'detail' | 'compact' | 'mainCompact' | 'web' | 'mention' | 'personality';
   webSearch?: true;
-  scheduleTools?:import('./timing.js').SchedulePhase;
-  voiceTool?:true;
+  tools?:import('../bridge/protocol.js').ToolSpec[];
   onProgress?: () => void;
   cacheSessionId?:string;
   // Host-generated boundaries within the serialized, time-scoped messages.
@@ -119,7 +124,8 @@ export interface ModelRequest {
 }
 export interface ModelResult {
   text: string;
-  voiceDeclared?: boolean;
+  toolCall?: import('../bridge/protocol.js').ToolCall;
+  declaredTools?: string[];
   // Local comparison only. The provider's reported cache reads remain authoritative.
   historyPrefix?: { blocks: number; matched?: number; settingsChanged?: boolean };
   sources?: WebLink[];
@@ -154,15 +160,6 @@ export interface IdentityResolver {
 }
 export interface SocialState { lastReplyAt?: number; topic?: string }
 
-export const capabilitySchema = z.strictObject({
-  capability: z.string().min(1).max(64), args: z.record(z.string(), z.unknown()),
-});
-export type CapabilityRequest = z.infer<typeof capabilitySchema>;
-export interface AssetStore { get(groupId: string, id: string): AssetRef | undefined }
-export interface TaskRunner {
-  supports?(name:string):boolean;
-  run(groupId: string, request: CapabilityRequest, signal: AbortSignal): Promise<AssetRef>;
-}
 export type Segment =
   | { type: 'text'; text: string }
   | { type: 'asset'; asset: AssetRef }

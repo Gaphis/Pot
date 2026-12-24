@@ -1,3 +1,4 @@
+import {Providers} from './providers.js';
 import {createHash} from 'node:crypto';
 import {imageType} from '../bridge/image-file.js';
 import {BridgeError} from '../bridge/protocol.js';
@@ -28,6 +29,10 @@ export interface DrawingMemory {
   release(mode:MemoryReport['mode']):Promise<void>;
 }
 export interface DrawingProviders {
+  providers?:Providers<DrawingProvider>;
+  defaultId?:string;
+  named?:ReadonlyMap<string,string>;
+  // Compatibility for embedded hosts using the initial in-memory API.
   codex?:DrawingProvider;
   endpoints?:ReadonlyMap<string,DrawingProvider>;
   memory?:DrawingMemory;
@@ -40,6 +45,7 @@ type Job={
   finish:(image:Buffer|undefined,signal:AbortSignal)=>Promise<void>;
   loadReference?:(signal:AbortSignal)=>Promise<Buffer|undefined>;
   acknowledged:boolean;
+  provider:DrawingProvider;
 };
 type Lane={queue:Job[]; worker?:Promise<void>; blocked:Map<string,number>};
 type Admission = {status:'unavailable'|'full'|'cooldown'} |
@@ -49,6 +55,9 @@ function lane():Lane {return {queue:[],blocked:new Map()};}
 
 export class DrawingQueues {
   readonly results: DrawingResults;
+  private readonly catalog:Providers<DrawingProvider>;
+  private readonly named:ReadonlyMap<string,string>;
+  private get defaultId() {return this.providers.defaultId ?? 'pi';}
   private readonly lanes:Record<LaneName,Lane>={regular:lane(),named:lane()};
   private maintenance?:Promise<void>;
   private paused = false;
@@ -56,6 +65,11 @@ export class DrawingQueues {
   constructor(private readonly limits:Config['drawing'],private readonly providers:DrawingProviders={},
       private readonly changed:()=>void=()=>{}, report?:(event:DrawingIssue)=>void) {
     this.results = new DrawingResults(report);
+    this.catalog = providers.providers ?? new Providers<DrawingProvider>().register('pi',()=>providers.codex);
+    this.named = providers.named ?? new Map(Array.from(providers.endpoints ?? [], ([id,service])=>{
+      this.catalog.register('named.'+id,()=>service);
+      return [id,'named.'+id];
+    }));
   }
 
   pause() { this.paused = true; }
@@ -84,7 +98,8 @@ export class DrawingQueues {
   }
 
   private provider(request:DrawingRequest) {
-    const service=request.model ? this.providers.endpoints?.get(request.model) : this.providers.codex;
+    const key=request.model ? this.named.get(request.model) : this.defaultId;
+    const service=key ? this.catalog.resolve(key) : undefined;
     try {return service?.available?.()===false ? undefined : service;}
     catch {return undefined;}
   }
@@ -93,8 +108,11 @@ export class DrawingQueues {
     return !!this.provider(request)?.supportsReference;
   }
 
+  get defaultModel() {
+    for (const [model,id] of this.named) if (id===this.defaultId) return model;
+  }
   get regularAvailable(){
-    const provider=this.providers.codex;
+    const provider=this.catalog.resolve(this.defaultId);
     try{return !!provider && provider.available?.()!==false;}catch{return false;}
   }
 
@@ -115,14 +133,14 @@ export class DrawingQueues {
     return {...request,prompt};
   }
 
-  get endpoints(){return Array.from(this.providers.endpoints?.keys()??[]);}
-  get configured(){return !!(this.providers.codex || this.providers.endpoints?.size);}
+  get endpoints(){return [...this.named.keys()];}
+  get configured(){return !!(this.catalog.resolve(this.defaultId) || this.named.size);}
 
   snapshot() {
     const stats=(l:Lane)=>({running:!!l.worker,waiting:Math.max(0,l.queue.length-1)});
     return {regular:stats(this.lanes.regular),named:stats(this.lanes.named),
       memory:this.providers.memory && {releasing:!!this.maintenance,last:this.providers.memory.snapshot()},
-      ...this.limits,configured:this.configured,endpoints:this.endpoints,codex:this.regularAvailable};
+      ...this.limits,configured:this.configured,endpoints:this.endpoints,codex:this.defaultId==='pi' && this.regularAvailable,regularProvider:this.regularAvailable ? this.defaultId : undefined};
   }
 
   releaseMemory(mode:MemoryReport['mode']) {
@@ -140,7 +158,8 @@ export class DrawingQueues {
   }
 
   offer(request:DrawingRequest,active:Job['active'],finish:Job['finish'],loadReference?:Job['loadReference']):Admission {
-    if (!this.provider(request)) return {status:'unavailable'};
+    const provider=this.provider(request);
+    if (!provider) return {status:'unavailable'};
     const lane=this.lanes[request.model?'named':'regular'];
     const now=Date.now(),owner=drawOwner(request);
     for (const [key,until] of lane.blocked) if(until<=now)lane.blocked.delete(key);
@@ -151,7 +170,7 @@ export class DrawingQueues {
       return {status:'full'};
     }
     lane.blocked.clear();
-    const job:Job={request,active,finish,loadReference,controller:new AbortController(),acknowledged:false};
+    const job:Job={request,provider,active,finish,loadReference,controller:new AbortController(),acknowledged:false};
     const waiting=lane.queue.length;
     lane.queue.push(job);
     this.changed();
@@ -190,8 +209,8 @@ export class DrawingQueues {
     let stage: DrawingIssue['stage'] = 'render';
     try {
       if (signal.aborted || !job.active())return;
-      const provider=this.provider(job.request);
-      if (!provider) throw new BridgeError('DRAW_UNAVAILABLE', 'Drawing provider unavailable.');
+      const provider=job.provider;
+      if (provider.available?.()===false) throw new BridgeError('DRAW_UNAVAILABLE', 'Drawing provider unavailable.');
       if(job.loadReference){
         stage = 'reference';
         job.request.referenceImage=await job.loadReference(signal);

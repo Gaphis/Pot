@@ -1,7 +1,6 @@
-import { configureDatabase } from './sqlite.js';
+import { openDatabase } from './sqlite.js';
 import {createHash,randomBytes} from 'node:crypto';
-import {chmodSync,existsSync,mkdirSync} from 'node:fs';
-import {createRequire} from 'node:module';
+import {existsSync,mkdirSync} from 'node:fs';
 import {dirname} from 'node:path';
 import type {DatabaseSync} from 'node:sqlite';
 import {BridgeError,maxBackgroundRequests} from '../bridge/protocol.js';
@@ -46,11 +45,8 @@ export class ScheduledTasks {
   private open(){
     if(this.db)return this.db;
     mkdirSync(dirname(this.file),{recursive:true,mode:0o700});
-    const sqlite:typeof import('node:sqlite')=createRequire(import.meta.url)('node:sqlite');
-    const db=new sqlite.DatabaseSync(this.file);
-    try{
-      chmodSync(this.file,0o600);
-      configureDatabase(db);
+    const db=openDatabase(this.file);
+    try {
       db.exec(`CREATE TABLE IF NOT EXISTS jobs(
           id TEXT PRIMARY KEY, scope TEXT NOT NULL, owner TEXT NOT NULL, kind TEXT NOT NULL,
           body TEXT NOT NULL, rule TEXT NOT NULL, due INTEGER, reply TEXT, expires INTEGER,

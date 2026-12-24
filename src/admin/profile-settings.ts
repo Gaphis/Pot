@@ -9,7 +9,7 @@ const change = z.strictObject({ previous: mentionDailyRequests, next: mentionDai
 
 export function saveProfileLimit(config: Config, file: string | undefined, input: unknown) {
   const { previous, next } = change.parse(input);
-  if (!file || !lstatSync(file).isFile()) throw new InputError('当前没有可写的本机配置文件。');
+  if (!file || !lstatSync(file, {throwIfNoEntry:false})?.isFile()) throw new InputError('当前没有可写的本机配置文件。');
   if (config.profileRefresh.mentionDailyRequests !== previous)
     throw new InputError('群内 @ 刷新上限已更新，请重新载入当前值。');
   const disk = JSON.parse(readFileSync(file, 'utf8'));

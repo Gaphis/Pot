@@ -14,6 +14,9 @@ export { answerSchema, decisionSchema, structured } from './models/output.js';
 
 export interface ContextInput {
   kind: Trigger;
+  tools?: import('./main-tools.js').MainToolRegistry;
+  toolHints?: string[];
+  toolFeedback?: {name:string; data:unknown};
   interest?: InterestHint;
   lookupOffer?: string;
   gateHistory?: GateHistory;
@@ -87,6 +90,7 @@ export function buildContext(config: Config, role: Role, input: ContextInput, ou
               ? beijing(Date.now())
               : undefined,
           scheduleFeedback: input.scheduleFeedback,
+          toolFeedback: input.toolFeedback,
           web: input.web,
           drawOptions: input.drawOptions,
           pendingTasks: input.pendingTasks,
@@ -129,7 +133,9 @@ export function buildContext(config: Config, role: Role, input: ContextInput, ou
       {
         kib: main ? config.historyWindowKiB.main : config.historyWindowKiB.interest,
         keep: config.recentMessages,
-        pins: main ? undefined : input.imageOptions?.map(option => option.messageId),
+        pins: main
+          ? input.mention?.mode === 'analyzed' ? input.mention.sourceIds : undefined
+          : input.imageOptions?.map(option => option.messageId),
       },
     );
   }

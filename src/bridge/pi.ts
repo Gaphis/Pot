@@ -5,10 +5,8 @@ import type { Context, Model, ModelThinkingLevel } from '@earendil-works/pi-ai';
 import { gifInfo, imageLimit, readImage } from './image-file.js';
 import { motionFrames } from './gif.js';
 import { SearchSources } from './search.js';
-import {voiceArgs,voiceDefinition} from '../harness/voice-tool.js';
-import {scheduleDefinitions,scheduleTool} from '../harness/timing.js';
 import type { loadPiSettings } from './pi-settings.js';
-import { agentRole,BridgeError,piTargetFor,type Completion,type Provider,type TokenUsage } from './protocol.js';
+import { agentRole,toolCallSchema,BridgeError,piTargetFor,type Completion,type Provider,type TokenUsage } from './protocol.js';
 
 // Pi normalizes omitted counters to zero. Look only for field presence, never retain stream data.
 export function reportsCache(event: unknown) {
@@ -28,14 +26,21 @@ function levelName(level: ModelThinkingLevel) {
   return level === 'off' ? 'none' : level;
 }
 
-// Codex can place tool declarations either at the top level or in an
-// additional_tools developer item. Retain only a boolean, never the payload.
-function hasVoiceTool(payload: unknown) {
+// Codex can declare tools in the request or a developer message.
+// Report only declared names from this turn, never provider payloads.
+function declarations(payload: unknown, tools: NonNullable<Completion['tools']>) {
   const request = payload as {tools?: unknown; input?:unknown};
-  const includesVoice = (tools: unknown) => Array.isArray(tools) &&
-    tools.some(t => t?.type === 'function' && t.name === voiceDefinition.name);
-  return includesVoice(request?.tools) || (Array.isArray(request?.input) && request.input.some(item =>
-    item?.type === 'additional_tools' && item.role === 'developer' && includesVoice(item.tools)));
+  const names = new Set<string>();
+  const collect = (items: unknown) => {
+    if (Array.isArray(items)) for (const item of items) {
+      if (item?.type === 'function') names.add(item.name);
+    }
+  };
+  collect(request?.tools);
+  if (Array.isArray(request?.input)) for (const item of request.input) {
+    if (item?.type === 'additional_tools' && item.role === 'developer') collect(item.tools);
+  }
+  return tools.map(t => t.name).filter(name => names.has(name));
 }
 
 function contextFor(request: Completion, model: Model<string>): Context {
@@ -122,16 +127,10 @@ export function createPi(enabled: { deepseek: boolean; openai: boolean }, imageC
     // prompt, nor install a multimodal request in a chat socket's history.
     const vision = request.imageSha256 && request.role === 'vision';
     let context = contextFor(request,model);
-    if(request.scheduleTools || request.voiceTool){
-      const restrictedPhase=request.scheduleTools && request.scheduleTools!=='initial';
-      if(request.role!=='main'||request.imageSha256||request.jsonObject||request.webSearch||
-          (request.voiceTool && restrictedPhase)){
+    if (request.tools) {
+      if (request.role !== 'main' || request.imageSha256 || request.jsonObject || request.webSearch)
         throw new BridgeError('DISABLED','Tools require an eligible Main chat turn.');
-      }
-      context.tools=[
-        ...(request.scheduleTools ? scheduleDefinitions(request.scheduleTools) : []),
-        ...(request.voiceTool ? [voiceDefinition] : []),
-      ];
+      context.tools = request.tools.map(tool => ({...tool, constrainedSampling:false}));
     }
     let samples: number | undefined;
     if (request.imageSha256) {
@@ -168,7 +167,7 @@ export function createPi(enabled: { deepseek: boolean; openai: boolean }, imageC
     const started = performance.now();
     let status: number | undefined;
     let cacheReported = false;
-    let voiceDeclared: boolean | undefined;
+    let declaredTools: string[] | undefined;
     let response;
     try {
       response = await models.completeSimple(model, context, {
@@ -177,8 +176,8 @@ export function createPi(enabled: { deepseek: boolean; openai: boolean }, imageC
         sessionId:provider==='openai-codex'?request.sessionId:undefined,
         transport:provider==='openai-codex' && (request.imageSha256 ||
           (request.role!=='interest' && request.role!=='main'))?'sse':undefined,
-        onPayload: request.voiceTool && provider==='openai-codex' ? payload => {
-          voiceDeclared = hasVoiceTool(payload);
+        onPayload: request.tools && provider==='openai-codex' ? payload => {
+          declaredTools = declarations(payload, request.tools!);
           return payload;
         } : search ? payload=>Object.assign(payload as object,{
           tools:[{type:'web_search',external_web_access:true}],
@@ -213,25 +212,16 @@ export function createPi(enabled: { deepseek: boolean; openai: boolean }, imageC
       const reason = signal.reason;
       throw new BridgeError(reason instanceof BridgeError ? reason.code : 'CANCELLED', 'Request aborted.', usage);
     }
-    if((request.scheduleTools || request.voiceTool) && (response.stopReason==='toolUse'||response.stopReason==='stop')){
-      const calls=response.content.filter(block=>block.type==='toolCall');
-      if(calls.length || response.stopReason==='toolUse'){
-        const call=calls[0];
-        if(calls.length!==1 || !call || call.argumentsError || !context.tools?.some(t=>t.name===call.name)
-            || !call.arguments || Object.hasOwn(call.arguments,'action')){
+    if (response.stopReason === 'toolUse' || response.stopReason === 'stop') {
+      const calls = response.content.filter(block => block.type === 'toolCall');
+      if (calls.length || response.stopReason === 'toolUse') {
+        const [call] = calls;
+        const parsed = toolCallSchema.safeParse({name:call?.name, arguments:call?.arguments});
+        if (calls.length !== 1 || call?.argumentsError || !parsed.success ||
+            !request.tools?.some(t => t.name === parsed.data.name))
           throw new BridgeError('INVALID_MAIN_SCHEMA','Unexpected tool call.',usage);
-        }
-        if(call.name===voiceDefinition.name){
-          const args=voiceArgs.safeParse(call.arguments);
-          if(!args.success)throw new BridgeError('INVALID_MAIN_SCHEMA','Invalid voice arguments.',usage);
-          // Only the host can synthesize and deliver, after checking permissions.
-          return {provider,model:model.id,reasoning:levelName(level),stopReason:'stop',usage,voiceDeclared,
-            text:JSON.stringify({voice:true,text:args.data.text}),durationMs:Math.round(performance.now()-started)};
-        }
-        const parsed=scheduleTool.safeParse({...call.arguments,action:call.name.slice('schedule_'.length)});
-        if(!parsed.success)throw new BridgeError('INVALID_MAIN_SCHEMA','Invalid scheduling arguments.',usage);
-        return {provider,model:model.id,reasoning:levelName(level),stopReason:'stop',usage,voiceDeclared,
-          text:JSON.stringify({schedule:parsed.data}),durationMs:Math.round(performance.now()-started)};
+        return {provider,model:model.id,reasoning:levelName(level),stopReason:'toolUse',
+          toolCall:parsed.data,usage,declaredTools,durationMs:Math.round(performance.now()-started)};
       }
     }
     if (response.stopReason !== 'stop' && response.stopReason !== 'length') {
@@ -249,7 +239,7 @@ export function createPi(enabled: { deepseek: boolean; openai: boolean }, imageC
     return {
       provider, model: model.id, reasoning: levelName(level), text,
       stopReason: response.stopReason,
-      usage, samples, ...(voiceDeclared !== undefined && {voiceDeclared}), ...(search ? {sources:search.results(usage)} : {}),
+      usage, samples, declaredTools, ...(search ? {sources:search.results(usage)} : {}),
       durationMs: Math.round(performance.now() - started),
     };
   }

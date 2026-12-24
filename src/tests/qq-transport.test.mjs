@@ -1,20 +1,28 @@
+import {modelReply} from './tool-fixtures.mjs';
+import { connect as tcpConnect } from 'node:net';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { Controller } from '../../bin/admin/controller.js';
-import { loadConfig } from '../../bin/harness/config.js';
-import { directRouter } from './role-fixtures.mjs';
-import { localTls } from './local-tls.mjs';
 import { createRequire } from 'node:module';
 import https from 'node:https';
 import tls from 'node:tls';
 import { test } from 'node:test';
+import { QQGateway } from '../../bin/plugin/qq/gateway.js';
+import { localVoice } from '../../bin/admin/local-voice.js';
+import { ModelRouter } from '../../bin/harness/models.js';
+import { Controller } from '../../bin/admin/controller.js';
+import { loadConfig } from '../../bin/harness/config.js';
 import { imageLimit } from '../../bin/bridge/image-file.js';
 import { qqAgent, probeQQ, protocolEnv } from '../../bin/network/qq.js';
 import { downloadImage } from '../../bin/plugin/qq/images.js';
-import { QQGateway } from '../../bin/plugin/qq/gateway.js';
+import { fixture } from './voice-fixture.mjs';
+import { directRouter } from './role-fixtures.mjs';
+import { localTls } from './local-tls.mjs';
 
 const { WebSocketServer } = createRequire(new URL('../../bin/package.json',import.meta.url))('ws');
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=','base64');
@@ -254,4 +262,122 @@ test('QQ group and direct voices use the private media receipt and never send tr
       msg_type:7,msg_id:'m',msg_seq:1,media:{file_info:'scoped-ticket'},
     }});
   }
+});
+
+test('a real QQ websocket turn sends local WAV through the SILK worker and TLS file and message endpoints',
+  {timeout:12000},async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'pot-qq-speech-'));
+  const calls=[],posts=[];
+  const local=createServer(async(req,res)=>{
+    if(req.url==='/v1/models')return res.end('{"data":[{"id":"qwen3-tts","root":"fixture-Base"}]}');
+    if(req.url==='/v1/audio/voices')return res.end('{"voices":["demo"]}');
+    let body='';
+    for await(const data of req)body+=data;
+    calls.push([req.url,JSON.parse(body).input]);
+    res.end(fixture());
+  });
+  local.listen(0,'127.0.0.1');
+  await once(local,'listening');
+  t.after(()=>{local.closeAllConnections();local.close();rmSync(dir,{recursive:true,force:true});});
+  const file=join(dir,'voice.json');
+  writeFileSync(file,JSON.stringify({enabled:true,port:local.address().port,voice:'demo'}));
+  const server=await localQQ(t,async(req,res)=>{
+    if(req.url==='/app/getAppAccessToken')return res.end('{"access_token":"offline","expires_in":300}');
+    if(req.url==='/gateway')return res.end('{"url":"wss://api.bot.qq.com/"}');
+    if(req.method!=='POST')return res.end('{}');
+    let body='';
+    for await(const chunk of req)body+=chunk;
+    posts.push([req.url,JSON.parse(body)]);
+    res.end(req.url.endsWith('/files')?'{"file_info":"audio-token"}':'{"id":"delivered"}');
+  });
+  if(!server)return;
+  const ws=new WebSocketServer({server});
+  let peer;
+  const push=event=>peer.send(JSON.stringify(event));
+  ws.on('connection',socket=>{
+    peer=socket;
+    socket.on('message',frame=>{
+      if(JSON.parse(frame).op===2)push({op:0,t:'READY',s:1,d:{session_id:'local',user:{username:'bot'}}});
+      else push({op:11});
+    });
+    push({op:10,d:{heartbeat_interval:30000}});
+  });
+  const config=loadConfig(new URL('../../config/harness.json',import.meta.url));
+  const models=new ModelRouter(config,'deepseek',{deepseek:{async complete({role,tools}){
+    if(role==='interest')return {text:'{"reply":true,"reason":"直接请求","needRag":false}'};
+    if(role==='mention')return {text:'{"summary":"","sourceIndexes":[]}'};
+    if(role==='main' && tools.some(t=>t.name==='reply_voice'))return modelReply({voice:true,text:'晚上好'});
+    throw Error('Unexpected request');
+  }}});
+  const panel=new Controller({config,models,voice:localVoice(file),allowSend:true,
+    initialUrl:'ws://127.0.0.1:6700/',file:join(dir,'admin.local.json')});
+  t.after(async()=>{await panel.shutdown();for(const p of ws.clients)p.terminate();ws.close();});
+  const wait=async predicate=>{
+    for(let i=0;i<200 && !predicate();i++)await delay(15);
+    assert.ok(predicate());
+  };
+  await panel.action('qq-connect',{appId:'123',appSecret:'offline'});
+  await wait(()=>panel.snapshot().phase==='online');
+  await panel.action('qq-access',{groups:['G'],friends:[]});
+  await panel.action('send-mode',{enabled:true});
+  push({op:0,t:'GROUP_AT_MESSAGE_CREATE',s:2,d:{id:'ask',group_openid:'G',author:{member_openid:'U'},
+    timestamp:new Date().toISOString(),content:'你好'}});
+  await wait(()=>panel.snapshot().counts.sent===1);
+  assert.deepEqual(calls,[['/v1/audio/speech','晚上好']]);
+  assert.deepEqual(posts.map(p=>p[0]),['/v2/groups/G/files','/v2/groups/G/messages']);
+  const upload=posts[0][1],message=posts[1][1];
+  assert.equal(upload.file_type,3);
+  assert.equal(upload.srv_send_msg,false);
+  assert.equal(Buffer.from(upload.file_data,'base64').subarray(1,10).toString(),'#!SILK_V3');
+  assert.equal(message.media.file_info,'audio-token');
+  assert.equal(message.msg_type,7);
+  assert.equal(message.msg_id,'ask');
+  assert.equal(message.content,undefined);
+});
+
+
+test('switching QQ proxy transports a real TLS request through CONNECT then retires that tunnel',
+  {timeout:10000},async t=>{
+  const destination=await localTls(t,(req,res)=>res.end(req.url));
+  if(!destination)return;
+  const dir=mkdtempSync(join(tmpdir(),'pot-qq-proxy-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  mkdirSync(join(dir,'config'));
+  const source=fileURLToPath(new URL('../../bin/',import.meta.url));
+  for(const path of ['package.json','network'])cpSync(join(source,path),join(dir,'bin',path),{recursive:true});
+  symlinkSync(join(source,'node_modules'),join(dir,'bin/node_modules'),'junction');
+  const network=await import(pathToFileURL(join(dir,'bin/network/qq.js')).href);
+  const proxy=createServer();
+  const tunnels=[];
+  proxy.on('connect',(req,client,head)=>{
+    tunnels.push(req.url);
+    const upstream=tcpConnect(destination.server.address().port,'127.0.0.1',()=>{
+      client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      if(head.length)upstream.write(head);
+      client.pipe(upstream).pipe(client);
+    });
+    client.on('error',()=>upstream.destroy());
+    upstream.on('error',()=>client.destroy());
+  });
+  proxy.listen(0,'127.0.0.1');
+  await once(proxy,'listening');
+  t.after(()=>proxy.close());
+  const url='https://api.bot.qq.com/check';
+  const direct=network.qqAgent(url);
+  network.saveProxy('http://127.0.0.1:'+proxy.address().port);
+  const agent=network.qqAgent(url);
+  assert.notEqual(agent,direct);
+  const destroy=t.mock.method(agent,'destroy');
+  const data=await new Promise((resolve,reject)=>{
+    https.get(url,{agent,ca:destination.ca,signal:AbortSignal.timeout(4000)},res=>{
+      let body='';
+      res.on('data',chunk=>body+=chunk);
+      res.on('end',()=>resolve(body));
+    }).on('error',reject);
+  });
+  assert.equal(data,'/check');
+  assert.deepEqual(tunnels,['api.bot.qq.com:443']);
+  network.saveProxy('direct');
+  assert.equal(destroy.mock.callCount(),1);
+  assert.equal(network.qqAgent(url),direct);
 });

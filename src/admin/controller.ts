@@ -26,6 +26,7 @@ import { QQLoginStore } from './qq-login.js';
 import { Research } from './session/research.js';
 import { hash } from './profile-store.js';
 import { saveProfileLimit } from './profile-settings.js';
+import { ToolSettings, providerChoices } from './tool-settings.js';
 import { InterestSettings } from './interest-settings.js';
 
 export { InputError };
@@ -39,6 +40,7 @@ export interface ControllerOptions {
   privateOnly?: boolean;
   images?: ImageCache;
   voice?: VoiceProvider;
+  tools?: import('../harness/main-tools.js').MainToolRegistry;
   perPeer?: boolean;
   web?: WebLookup;
   draw?: DrawingProviders;
@@ -113,6 +115,7 @@ export class Controller {
   private readonly handlers: Map<string, Action>;
   private readonly config: Config;
   private readonly interest: InterestSettings;
+  private readonly tools: ToolSettings;
   private readonly profileLimitEditable: boolean;
   private readonly models: ModelRouter;
   private readonly images?: ImageCache;
@@ -138,6 +141,7 @@ export class Controller {
       images,
       perPeer = false,
       voice,
+      tools,
       web,
       draw,
       contexts,
@@ -192,6 +196,7 @@ export class Controller {
       config,
       memoryRoot,
       voice,
+      tools,
       models,
       events,
       connection,
@@ -216,6 +221,7 @@ export class Controller {
     this.onebot = new OneBotConnection(link, file, initialUrl);
     const profile = profileActions(this.profiles, this.access, models, events);
     this.profileDetail = profile.profileDetail;
+    this.tools=new ToolSettings(config.tools,configFile,()=>this.access.dialogues(true),()=>providerChoices(this.drawings.endpoints),tools);
     this.handlers = new Map<string, Action>(
       Object.entries({
         ...connectionActions(link, this.qq, this.onebot),
@@ -225,6 +231,10 @@ export class Controller {
         'profile-limit': (body: unknown) => {
           saveProfileLimit(config, configFile, body);
           events.record('log', 'system', '已更新群内 @ 刷新上限，今日已用次数保留。');
+        },
+        'tool-settings': (body:unknown)=>{
+          this.tools.save(body);
+          events.record('log','system','工具策略和供应方已更新。');
         },
         'interest-settings': (body: unknown) => {
           this.interest.save(body);
@@ -282,7 +292,8 @@ export class Controller {
     // POSTs from separate tabs share the same order. Never poison the
     // next action if an earlier validation or write failed.
     const result = this.mutations.then(async () => {
-      if (this.connection.phase === 'disconnecting') await Promise.all(this.cleanups);
+      while (this.connection.phase === 'disconnecting' && this.cleanups.size) await Promise.all(this.cleanups);
+      if (this.closing) throw new InputError('服务正在关闭。');
       await handler(body);
     });
     this.mutations = result.catch(() => {});
@@ -327,6 +338,7 @@ export class Controller {
       entries: events.entries,
       contextWarning: this.contexts?.warning || undefined,
       interest: this.interest.snapshot(),
+      toolSettings: includeMembers ? this.tools.snapshot() : undefined,
       aggregation: { windowMs, maxBatch, maxWaitMs },
       usage: this.meter.snapshot(),
       scheduling: this.config.scheduling,
@@ -338,6 +350,7 @@ export class Controller {
       background: live?.delegations.snapshot(gateLabel) ?? [],
       managed: access.managed,
       archiveGroups: this.chat.archiveKeys(),
+      archiveRetentionDays: this.config.groupArchive.retentionDays,
       voiceEnabled: this.chat.voiceEnabled,
       revocationOnly: access.revocationOnly,
       dialogues: access
@@ -410,7 +423,12 @@ export class Controller {
     this.cleanups.delete(cleanup);
     // A manual disconnect may overtake a transport failure. Neither path
     // may admit a new session until both have finished releasing the old one.
-    if (this.cleanups.size) return;
+    if (this.cleanups.size) {
+      // Only the last cleanup finalizes the phase. Other callers must still
+      // wait for that phase transition before returning their snapshot.
+      while (this.cleanups.size) await Promise.all(this.cleanups);
+      return;
+    }
     const next = this.resume;
     this.resume = undefined;
     if (next && this.connection.phase === 'retrying' && !this.closing) next();

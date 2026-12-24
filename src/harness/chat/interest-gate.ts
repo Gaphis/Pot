@@ -1,3 +1,4 @@
+import { permitted, type ToolPolicy } from '../tools.js';
 import { decisionSchema, structured } from '../agents.js';
 import type { Conversations } from './conversations.js';
 import type { DrawingQueues } from '../drawings.js';
@@ -30,7 +31,7 @@ type Resume = (groupId: string, id: string, run: (signal: AbortSignal) => Promis
 
 export class InterestGate {
   constructor(
-    private readonly policy: InterestPolicy,
+    private readonly policy: InterestPolicy & {tools: ToolPolicy},
     private readonly ports: GatePorts,
     private readonly history: Pick<Conversations, 'gates' | 'admit'>,
     private readonly images: Pick<ImagePreparation, 'imageParent'>,
@@ -46,14 +47,17 @@ export class InterestGate {
     // including direct mentions and requests for retrieval.
     const gateGroup = this.ports.gateOnly?.(last.groupId);
     const gateHistory = this.history.gates.get(last.groupId);
-    context.profileEnabled = this.ports.profileEnabled?.(last.groupId);
-    context.scheduleEnabled = gateGroup === undefined && !!this.ports.schedules;
-    context.detailEnabled = gateGroup === undefined && !!this.ports.inspect;
+    const enabled = (name:string) => permitted(this.policy.tools,last.groupId,name);
+    context.profileEnabled = enabled('recall_memory') && this.ports.profileEnabled?.(last.groupId);
+    context.scheduleEnabled = gateGroup === undefined && !!this.ports.schedules &&
+      (enabled('schedule_create') || enabled('schedule_list'));
+    context.detailEnabled = gateGroup === undefined && enabled('inspect_image') &&
+      !!this.ports.inspect && models.roleReady('detail');
     context.researchEnabled =
-      gateGroup === undefined && this.ports.researchInChat !== false && !!this.ports.research;
-    context.webEnabled = gateGroup === undefined && !context.researchEnabled && !!this.ports.web;
+      gateGroup === undefined && enabled('web_research') && this.ports.researchInChat !== false && !!this.ports.research;
+    context.webEnabled = gateGroup === undefined && enabled('web_research') && !context.researchEnabled && !!this.ports.web;
     context.drawEnabled =
-      gateGroup === undefined &&
+      gateGroup === undefined && enabled('draw') &&
       (this.ports.canDraw?.(last.groupId) ?? true) &&
       this.drawings.regularAvailable;
     const sources = context.detailEnabled

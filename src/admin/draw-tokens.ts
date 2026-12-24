@@ -1,7 +1,6 @@
-import { configureDatabase } from '../harness/sqlite.js';
+import { openDatabase } from '../harness/sqlite.js';
 import {createHash} from 'node:crypto';
-import {chmodSync,existsSync,mkdirSync} from 'node:fs';
-import {createRequire} from 'node:module';
+import {existsSync,mkdirSync} from 'node:fs';
 import {join} from 'node:path';
 import type {DatabaseSync} from 'node:sqlite';
 import {z} from 'zod';
@@ -28,11 +27,8 @@ export class DrawTokens {
   private open(){
     if(this.db)return this.db;
     mkdirSync(this.root,{recursive:true,mode:0o700});
-    const sqlite:typeof import('node:sqlite')=createRequire(import.meta.url)('node:sqlite');
-    const db=new sqlite.DatabaseSync(this.file);
+    const db=openDatabase(this.file);
     try {
-      chmodSync(this.file,0o600);
-      configureDatabase(db);
       db.exec(`CREATE TABLE IF NOT EXISTS tokens(
           id INTEGER PRIMARY KEY, digest TEXT UNIQUE NOT NULL,
           scheme TEXT NOT NULL, sealed TEXT NOT NULL, created INTEGER NOT NULL,

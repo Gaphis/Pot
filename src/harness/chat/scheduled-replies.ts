@@ -1,3 +1,4 @@
+import type { MainAnswer } from '../models/output.js';
 import { BridgeError, webQuery } from '../../bridge/protocol.js';
 import { answerSchema, structured, type ContextInput } from '../agents.js';
 import { messageSchema, type Message, type Segment } from '../contracts.js';
@@ -11,7 +12,7 @@ import { spokenTime, type ScheduleFeedback, type ScheduleTool } from '../timing.
 
 type SchedulePorts = Pick<
   HarnessPorts,
-  'models' | 'schedules' | 'research' | 'output' | 'gateOnly' | 'canReply'
+  'models' | 'schedules' | 'research' | 'output' | 'gateOnly' | 'canReply' | 'tools'
 >;
 
 export class ScheduledReplies {
@@ -35,7 +36,7 @@ export class ScheduledReplies {
       signal.throwIfAborted();
       if (!allowed()) throw new BridgeError('QQ_DENIED', 'Schedule access revoked.');
     };
-    const follow = async (feedback: ScheduleFeedback, manage = false) => {
+    const follow = async (feedback: ScheduleFeedback, manage = false):Promise<MainAnswer> => {
       check();
       const result = await this.ports.models.ask(
         'main',
@@ -44,6 +45,7 @@ export class ScheduledReplies {
           triggers: context.triggers,
           interest: context.interest,
           mainHistory: history,
+          tools:this.ports.tools,
           scheduleEnabled: manage,
           scheduleFeedback: feedback,
         },
@@ -72,17 +74,18 @@ export class ScheduledReplies {
       const clarification = '你指的是哪一项？可以告诉我时间或要做的事。';
       try {
         const answer = await follow(feedback, manage);
-        const tool = answer.schedule;
-        if (!tool) return clean(answer.text) ? answer.text : manage ? clarification : feedback.message;
-        if (
-          !manage ||
-          !('id' in tool) ||
-          tool.action !== feedback.purpose ||
-          tool.source !== action.source ||
-          !feedback.entries.some((row) => row.id === tool.id)
-        )
-          return clarification;
-        feedback = call(tool);
+        if (!answer.tool) return clean(answer.text) ? answer.text : manage ? clarification : feedback.message;
+        if (!manage) return clarification;
+        await answer.tool.invoke({
+          groupId:sender.groupId,triggers:context.triggers,signal,allowed,
+          actions:{schedule:async tool=>{
+            if (!('id' in tool) || tool.action !== feedback.purpose || tool.source !== action.source ||
+                !feedback.entries?.some(row=>row.id===tool.id))
+              throw new BridgeError('INVALID_MAIN_SCHEMA','Schedule target not supplied by host.');
+            feedback=call(tool);
+            return 'observed';
+          }},
+        });
       } catch {
         check();
         return manage ? clarification : feedback.message;
@@ -93,7 +96,7 @@ export class ScheduledReplies {
     if (!feedback.committed || (feedback.due && feedback.due - Date.now() < 20000)) return feedback.message;
     try {
       const answer = await follow(feedback);
-      if (answer.schedule || !clean(answer.text)) return feedback.message;
+      if (answer.tool || !clean(answer.text)) return feedback.message;
       if (!feedback.due) return answer.text;
       const time = spokenTime(feedback.due, Date.now());
       const phrase = feedback.repeat === '一次' ? time : feedback.repeat + '，下次是' + time;
@@ -124,27 +127,30 @@ export class ScheduledReplies {
       kind: 'direct',
       mainHistory,
       triggers: [message],
+      tools:this.ports.tools,
       scheduled: true,
       researchEnabled: !!this.ports.research,
     };
-    const ask = async () => {
+    const ask = async ():Promise<MainAnswer> => {
       signal.throwIfAborted();
       const result = await this.ports.models.ask('main', context, signal);
       return result.answer ?? structured(result.text, answerSchema, true);
     };
     let answer = await ask();
-    if (answer.webFetch) {
-      const task = answer.webFetch;
-      signal.throwIfAborted();
-      context.web =
-        this.ports.research &&
-        webQuery.safeParse(task.prompt).success &&
-        (!task.url || includesPage(job.text, task.url))
-          ? await this.ports.research(job.groupId, task, signal, () => {})
-          : { status: 'blocked', sources: [] };
+    if (answer.tool) {
+      const allowed=()=>this.ports.gateOnly?.(job.groupId)===undefined && (this.ports.canReply?.(job.groupId) ?? true);
+      await answer.tool.invoke({
+        groupId:job.groupId,triggers:context.triggers,allowed,signal,
+        actions:{research:async task=>{
+          context.web=this.ports.research && webQuery.safeParse(task.prompt).success &&
+            (!task.url || includesPage(job.text,task.url))
+            ? await this.ports.research(job.groupId,task,signal,()=>{}) : {status:'blocked',sources:[]};
+          return 'observed';
+        }},
+      });
       answer = await ask();
     }
-    if (!answer.text || answer.webFetch || answer.draw || answer.request || answer.schedule)
+    if (!answer.text || answer.tool)
       throw new BridgeError('INVALID_MAIN_SCHEMA', 'Invalid scheduled response.');
     return answer.text;
   }

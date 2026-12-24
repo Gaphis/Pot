@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {DatabaseSync} from 'node:sqlite';
+import {openDatabase} from '../../bin/harness/sqlite.js';
 import {GroupProfiles,hash} from '../../bin/admin/profile-store.js';
 import {memberKey} from '../../bin/admin/members.js';
 import {translate} from '../../bin/plugin/qq/gateway.js';
@@ -33,7 +33,7 @@ test('v1 activities are excluded from long-term summaries, stored and recalled o
   store.commit(work,outcome([{kind:'activity',...topic}],[0]),now);
   store.close();
   const path=join(base,'groups',hash(room));
-  const db=new DatabaseSync(join(path,'state.sqlite'));
+  const db=openDatabase(join(path,'state.sqlite'),'NORMAL');
   const stmt=db.prepare('SELECT state FROM members WHERE key=?');
   const old=JSON.parse(stmt.get(key).state);
   old.profile.summary=['C01'];

@@ -1,3 +1,4 @@
+import { factText } from '../harness/profile.js';
 import { z } from 'zod';
 import type { DrawingQueues } from '../harness/drawings.js';
 import type { ModelRouter } from '../harness/models.js';
@@ -110,7 +111,7 @@ export function profileActions(
           .string()
           .regex(/^C\d+$/)
           .optional(),
-        text: z.string().trim().min(1).max(80).optional(),
+        text: factText.optional(),
       })
       .parse(input);
     const { id } = resolveProfile({ group, key });

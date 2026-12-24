@@ -4,10 +4,12 @@ import {readFileSync, mkdtempSync, rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {setImmediate as tick} from 'node:timers/promises';
+import {createRequire} from 'node:module';
+import {archivePanel} from '../../bin/admin/web/archive.js';
+import {usagePanel} from '../../bin/admin/web/usage.js';
+import {UsageMeter} from '../../bin/harness/usage.js';
 import {Controller} from '../../bin/admin/controller.js';
 import {loadConfig} from '../../bin/harness/config.js';
-import {directRouter} from './role-fixtures.mjs';
-import {createRequire} from 'node:module';
 import {interestPanel} from '../../bin/admin/web/interest.js';
 import {memberPanel} from '../../bin/admin/web/members.js';
 import {connectionPanel} from '../../bin/admin/web/connection.js';
@@ -18,6 +20,7 @@ import {messagePanel} from '../../bin/admin/web/messages.js';
 import {piLogin} from '../../bin/admin/web/pi-login.js';
 import {restartPanel} from '../../bin/admin/web/reboot.js';
 import {showScheduledTasks} from '../../bin/admin/web/schedules.js';
+import {directRouter} from './role-fixtures.mjs';
 
 const {createWindow}=createRequire(new URL('../../bin/package.json',import.meta.url))('@mixmark-io/domino');
 const html=readFileSync(new URL('../../bin/admin/web/index.html',import.meta.url),'utf8');
@@ -43,6 +46,13 @@ function page(t) {
     Object.defineProperty(this,'dataset',{value:data,configurable:true});
     return data;
   },configurable:true});
+  for (const [tag,method,child] of [
+    ['table','createTHead','thead'], ['table','createTBody','tbody'],
+    ['thead','insertRow','tr'], ['tbody','insertRow','tr'], ['tr','insertCell','td'],
+  ]) {
+    const prototype=Object.getPrototypeOf(document.createElement(tag));
+    prototype[method] ??= function(){return this.appendChild(document.createElement(child));};
+  }
   proto.append ??= function(...nodes){for(const node of nodes)this.appendChild(node);};
   proto.replaceChildren ??= function(...nodes){this.textContent='';this.append(...nodes);};
   for(const list of [$('modes').children,$('period').children,document.querySelectorAll('button')]){
@@ -377,4 +387,155 @@ test('opening sessions requests member rows even if the compact poll already saw
   assert.equal(calls[1]['X-Pot-Version'],undefined);
   await client.poll();
   assert.equal(calls[2]['X-Pot-Version'],'12');
+});
+
+
+test('archive search, older and latest pages, label refresh, stale results and read revocation',async t=>{
+  page(t);
+  const render=archivePanel(createLabels());
+  const state={archiveRetentionDays:30,archiveGroups:[{key:'A',label:'群A'},{key:'B',label:'群B'}]};
+  const requests=[];
+  const slow=Promise.withResolvers();
+  const response=text=>Response.json({items:[{at:1,id:'msg',text,media:[{kind:'audio',id:'opaque'}]}],before:17});
+  t.mock.method(globalThis,'fetch',async(path,options)=>{
+    assert.equal(path,'/api/group-messages');
+    const body=JSON.parse(options.body);
+    requests.push({body,signal:options.signal});
+    if(body.query==='slow')return slow.promise;
+    if(body.query==='bad')return Response.json({error:'denied'},{status:400});
+    return response(body.group+(body.before?' older':' latest')+'<b>test</b>');
+  });
+  const select=$('archiveGroup'),rows=$('archiveRows'),search=$('archiveQuery');
+  render(state);
+  assert.equal(requests.length,0);
+  assert.match($('archiveRetention').textContent,/30 天/);
+  $('archivePanel').open=true;
+  await $('archivePanel').ontoggle();
+  assert.match(rows.textContent,/A latest<b>test<\/b>音频/);
+  assert.ok(!rows.querySelector('b'));
+  search.value='关键字';
+  search.oninput();
+  $('archiveForm').onsubmit({preventDefault(){}});
+  await tick();
+  await $('archiveOlder').onclick();
+  assert.deepEqual(requests.at(-1).body,{group:'A',query:'关键字',before:17});
+  assert.equal($('archiveLatest').hidden,false);
+  state.archiveGroups[0].label='新名称';
+  render(state);
+  assert.match(rows.textContent,/A older/);
+  assert.equal(requests.length,3);
+  await $('archiveLatest').onclick();
+  assert.equal(requests.at(-1).body.before,undefined);
+  assert.equal($('archiveLatest').hidden,true);
+  search.value='slow';
+  $('archiveForm').onsubmit({preventDefault(){}});
+  const pending=requests.at(-1);
+  select.value='B';select.onchange();
+  assert.ok(pending.signal.aborted);
+  slow.resolve(response('stale'));
+  await tick();
+  assert.match(rows.textContent,/B latest/);
+  assert.doesNotMatch(rows.textContent,/stale/);
+  search.value='bad';
+  $('archiveForm').onsubmit({preventDefault(){}});
+  await tick();
+  assert.match($('archiveStatus').textContent,/无法读取/);
+  render({archiveGroups:[]});
+  assert.equal(rows.textContent,'');
+  assert.equal($('archiveForm').hidden,true);
+});
+
+test('usage shows history prefix, voice declarations and measured token shares across periods',t=>{
+  page(t);
+  const render=usagePanel(createLabels());
+  const meter=new UsageMeter();
+  for(const voiceDeclared of [true,false])meter.record({
+    target:{provider:'openai-codex',model:'fixture'},role:'main',task:'chat',durationMs:40,
+    historyPrefix:{blocks:3,matched:2,settingsChanged:!voiceDeclared},voiceDeclared,
+    usage:{input:20,cacheRead:70,cacheWrite:0,output:10,totalTokens:100,cacheReported:true},
+  });
+  $('usage').open=true;
+  render({usage:meter.snapshot()});
+  assert.match($('usageEvents').textContent,/开头相同 2 \/ 3 段/);
+  assert.match($('usageEvents').textContent,/指令或工具配置变化/);
+  assert.match($('usageEvents').textContent,/已携带语音工具/);
+  assert.match($('usageEvents').querySelector('.error').textContent,/请求缺少语音工具/);
+  assert.match($('tokenLegend').textContent,/缓存读取 70%/);
+  assert.equal($('tokenBar').children.length,3);
+  $('period').querySelector('[data-range="session"]').onclick();
+  assert.equal($('periodLabel').textContent,'本次运行');
+});
+
+test('member table opens the correct profile and scopes preference corrections, revocation and deletion',async t=>{
+  page(t);
+  const actions=[];
+  const render=memberPanel({act:async(name,body)=>{actions.push([name,body]);return true;}}, createLabels());
+  const details={id:'U',key:'member',revision:2,name:'测试',pending:1,requested:[],
+    facts:[{kind:'replyExplicit',topic:'篇幅',ref:'C01',basisLabel:'本人明确要求',text:'简短回复'}]};
+  const data={official:true,phase:'online',identity:{id:'123'},personality:{available:true,accounts:[]},
+    dialogues:[{key:'room',scope:'G',read:true,profiles:[details]}],
+    members:{rows:[{id:'U',scope:'G',card:'<b>昵称</b>',role:'member',count:1,aliases:[]}]},
+    profileRefresh:{hours:6,recentDays:7,mentionDailyRequests:8,editable:true}};
+  t.mock.method(globalThis,'fetch',async(url,options)=>{
+    assert.equal(url,'/api/profile-read');
+    assert.deepEqual(JSON.parse(options.body),{group:'room',key:'member'});
+    return Response.json(details);
+  });
+  const dialog=$('memberPanel');
+  Object.defineProperties(dialog,{
+    showModal:{value:()=>{dialog.open=true;}},
+    close:{value:()=>{dialog.open=false;dialog.onclose();}},
+  });
+  $('members').open=true;
+  render(data);
+  assert.equal($('memberTable').querySelector('b'),null);
+  const [profile,grant]=Array.from($('memberTable').querySelectorAll('button'));
+  await profile.onclick();
+  assert.ok(dialog.open);
+  assert.match($('memberPreferences').textContent,/本人明确要求篇幅简短回复/);
+  const old=Object.getOwnPropertyDescriptor(globalThis,'prompt');
+  Object.defineProperty(globalThis,'prompt',{configurable:true,value:label=>{
+    assert.match(label,/48 字/);
+    return '详细回复';
+  }});
+  t.after(()=>{if(old)Object.defineProperty(globalThis,'prompt',old);else delete globalThis.prompt;});
+  $('facts').querySelector('button').onclick();
+  await tick();
+  $('facts').querySelectorAll('button')[1].onclick();
+  await tick();
+  await $('deleteProfile').onclick();
+  assert.equal(dialog.open,false);
+  await grant.onclick();
+  const edit={group:'room',key:'member',ref:'C01',revision:2};
+  assert.deepEqual(actions,[
+    ['profile-edit',{...edit,text:'详细回复'}],['profile-edit',{...edit,text:undefined}],
+    ['profile-delete',{group:'room',key:'member',revision:2}],
+    ['personality-grant',{bot:'qq:123',group:'room',id:'U'}],
+  ]);
+});
+
+test('tool panel changes providers globally and preserves group exclusions when a global switch is off',async t=>{
+  page(t);
+  const {toolPanel}=await import('../../bin/admin/web/tools.js');
+  const calls=[];
+  const render=toolPanel({act:async(name,body)=>{calls.push([name,body]);return true;}},createLabels());
+  const state={toolSettings:{editable:true,version:'v1',names:['draw','reply_voice'],disabled:['draw'],
+    providers:{reply_voice:''},choices:{reply_voice:['qwen3-tts','openai-compatible']},groups:{A:{deny:['draw']}}},
+    dialogues:[{key:'A',name:'群聊 A'}]};
+  render(state);
+  const select=$('toolProviders').querySelector('select');
+  select.value='openai-compatible';
+  $('toolForm').onchange({target:select});
+  render(state);
+  await $('toolForm').onsubmit({preventDefault(){}});
+  assert.deepEqual(calls[0],['tool-settings',{version:'v1',disabled:['draw'],providers:{reply_voice:'openai-compatible'}}]);
+  $('toolScope').value='A';
+  $('toolScope').onchange();
+  const boxes=$('toolChoices').querySelectorAll('input');
+  assert.ok(boxes[0].disabled);
+  assert.equal($('toolProviders').children.length,0);
+  boxes[1].checked=false;
+  $('toolForm').onchange({target:boxes[1]});
+  await $('toolForm').onsubmit({preventDefault(){}});
+  assert.deepEqual(calls[1],['tool-settings',{version:'v1',disabled:['draw','reply_voice'],group:'A'}]);
 });

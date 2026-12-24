@@ -22,13 +22,14 @@ function row(item) {
 export function archivePanel({ scopeTitle }) {
   const panel = $('archivePanel'), select = $('archiveGroup'), search = $('archiveQuery');
   const rows = $('archiveRows'), status = $('archiveStatus'), older = $('archiveOlder');
+  const latest = $('archiveLatest');
   let signature, before, pending;
   function clear() {
     pending?.abort();
     pending = undefined;
     before = undefined;
     rows.replaceChildren();
-    older.hidden = true;
+    older.hidden = latest.hidden = true;
     status.textContent = '';
   }
   async function read(cursor) {
@@ -38,6 +39,7 @@ export function archivePanel({ scopeTitle }) {
       status.textContent = '当前没有允许读取的群聊。';
       return;
     }
+    latest.hidden = !cursor;
     const request = pending = new AbortController();
     status.textContent = '正在读取…';
     try {
@@ -53,7 +55,8 @@ export function archivePanel({ scopeTitle }) {
       rows.scrollTop = 0;
       before = data.before;
       older.hidden = !before;
-      status.textContent = data.items.length ? '本页 ' + data.items.length + ' 条，按接收时间倒序排列' : '没有匹配的群消息。';
+      status.textContent = data.items.length ? '本页 ' + data.items.length + ' 条，按接收时间倒序排列'
+        : before ? '本段没有匹配消息，可继续查询更早的记录。' : '没有匹配的群消息。';
     } catch {
       if (!request.signal.aborted) status.textContent = '无法读取该群记录，请检查连接和读取权限。';
     }
@@ -63,21 +66,29 @@ export function archivePanel({ scopeTitle }) {
   search.oninput = clear;
   $('archiveForm').onsubmit = e => { e.preventDefault(); void read(); };
   older.onclick = () => read(before);
+  latest.onclick = () => read();
   return state => {
+    $('archiveRetention').textContent = state.archiveRetentionDays
+      ? '本机保留最近 ' + state.archiveRetentionDays + ' 天的正文，访问时分批清理过期记录。'
+      : '正文长期保存在本机。';
     const groups = (state.archiveGroups ?? []).map(g => [g.key, g.label || scopeTitle(g.scope)]);
     const key = JSON.stringify(groups);
     if (key === signature) return;
     signature = key;
     const current = select.value;
-    clear();
     select.replaceChildren(...groups.map(([id, name]) => {
       const option = element('option', name);
       option.value = id;
       return option;
     }));
-    if (current && groups.some(([id]) => id === current)) select.value = current;
-    else search.value = '';
     $('archiveForm').hidden = !groups.length;
+    if (current && groups.some(([id]) => id === current)) {
+      select.value = current;
+      return;
+    }
+    clear();
+    search.value = '';
+    select.value = groups[0]?.[0] ?? '';
     if (!groups.length) status.textContent = '当前没有允许读取的群聊。';
     else if (panel.open) void read();
   };

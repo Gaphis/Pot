@@ -1,3 +1,4 @@
+import {modelReply} from './tool-fixtures.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
@@ -499,7 +500,7 @@ test('a missing drawing description is filled silently after delivery in all thr
     const data=JSON.parse(r.content);
     if(r.role==='interest')return {text:JSON.stringify({reply:data.triggerIds[0]==='ask',needRag:false,reason:'直接请求'})};
     if(data.stage)return {text:'{"text":"看看这张"}'};
-    return {text:JSON.stringify({text:'我来画',draw:{source:0,mode:'generate',prompt:'猫'}})};
+    return modelReply({text:'我来画',draw:{source:0,mode:'generate',prompt:'猫'}});
   }}});
   const cache=new ImageCache(workspace(t),config.imageCache,models);
   t.after(()=>cache.close());
@@ -538,7 +539,7 @@ test('QQ edits bind the current original or quoted drawing without registration,
     const input=JSON.parse(req.content);
     if(input.stage)return {text:'{"text":"收到"}'};
     options.push(input.drawOptions);
-    return {text:JSON.stringify({text:'好呀',draw:{source:0,mode:'edit',prompt:'换成蓝天'}})};
+    return modelReply({text:'好呀',draw:{source:0,mode:'edit',prompt:'换成蓝天'}});
   }}});
   const cache=new ImageCache(join(dir,'images'),config.imageCache,models,async s=>{downloads.push(s.id);return png;});
   let hooks;

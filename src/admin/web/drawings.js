@@ -41,7 +41,7 @@ export function drawingPanel(client) {
       const line = (name, q) =>
         name + ' ' + (q.running ? '绘制中' : '空闲') + ' · 等待 ' + q.waiting + '/' + queues.maxWaiting;
       $('drawQueues').textContent = queues.configured
-        ? (queues.codex ? line('普通 · GPT Image', queues.regular) : '普通未配置') +
+        ? (queues.regularProvider ? line('默认 · ' + queues.regularProvider, queues.regular) : '普通未配置') +
           ' ｜ ' +
           line('指定模型', queues.named) +
           ' · ' +

@@ -1,11 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, lstatSync, mkdirSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import { existsSync, lstatSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { parseCommand, redactPrivateText } from './commands.js';
 import type { Delivery, Message, Reply } from './contracts.js';
-import { configureDatabase } from './sqlite.js';
+import { openDatabase } from './sqlite.js';
+import { boundedText } from './gate-summary.js';
 
 const digest = (text: string) => createHash('sha256').update(text).digest('hex');
 const scoped = (...ids: string[]) => digest(JSON.stringify(ids));
@@ -58,17 +58,15 @@ function body(text: string) {
 
 class RoomLog {
   readonly db: DatabaseSync;
+  private nextPrune = 0;
 
-  constructor(folder: string) {
+  constructor(folder: string, private readonly retentionDays: number) {
     mkdirSync(folder, { recursive: true, mode: 0o700 });
     const path = join(folder, 'messages.sqlite');
     if (!lstatSync(folder).isDirectory() || (existsSync(path) && !lstatSync(path).isFile()))
       throw new Error('Invalid message storage.');
-    const sqlite: typeof import('node:sqlite') = createRequire(import.meta.url)('node:sqlite');
-    const db = this.db = new sqlite.DatabaseSync(path);
+    const db = this.db = openDatabase(path, 'NORMAL');
     try {
-      chmodSync(path, 0o600);
-      configureDatabase(db, 'NORMAL');
       db.exec('PRAGMA foreign_keys=ON');
       db.exec('CREATE TABLE IF NOT EXISTS messages (' +
         'seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, sender TEXT, at INTEGER NOT NULL, ' +
@@ -86,9 +84,26 @@ class RoomLog {
     }
   }
 
+  // Prune on access in small batches so enabling retention on an old
+  // installation cannot block chat while SQLite deletes the entire backlog.
+  private expire() {
+    if (!this.retentionDays) return 0;
+    const now = Date.now();
+    const cutoff = now - this.retentionDays * 86400000;
+    if (now >= this.nextPrune) {
+      const result = this.db.prepare('DELETE FROM messages WHERE seq IN ' +
+        '(SELECT seq FROM messages WHERE at < ? ORDER BY at LIMIT 256)').run(cutoff);
+      this.nextPrune = now + (result.changes === 256 ? 0 : 3600000);
+    }
+    return cutoff;
+  }
+
   append(entry: Entry) {
     const db = this.db;
+    if (entry.at < this.expire()) return true;
     const id = scoped(entry.group, entry.id);
+    const clean = body(entry.text);
+    const text = Buffer.byteLength(clean) <= 16384 ? clean : boundedText(clean, 16384);
     let reply = entry.reply ? scoped(entry.group, entry.reply) : null;
     if (!reply && entry.parent && validHash.test(entry.parent)) {
       const matches = db.prepare('SELECT id FROM messages WHERE reference=? LIMIT 2').all(entry.parent);
@@ -98,7 +113,7 @@ class RoomLog {
     try {
       const inserted = db.prepare('INSERT INTO messages(id,sender,at,body,mentioned,clipped,reply,reference) ' +
         'VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING').run(
-        id, entry.sender, entry.at, body(entry.text), Number(!!entry.mentioned), Number(!!entry.clipped),
+        id, entry.sender, entry.at, text, Number(!!entry.mentioned), Number(!!entry.clipped || text !== clean),
         reply, entry.reference && validHash.test(entry.reference) ? entry.reference : null,
       ).changes;
       if (inserted && entry.media.length) {
@@ -113,18 +128,36 @@ class RoomLog {
     }
   }
 
-  page({before, limit = 40, query = ''}: ArchiveQuery) {
+  page({before = Number.MAX_SAFE_INTEGER, limit = 40, query = ''}: ArchiveQuery) {
+    const cutoff = this.expire();
+    // Limit substring searches even when no row matches. The cursor can
+    // advance past an empty page without skipping the next candidate.
+    const boundary = query && this.db.prepare(
+      'SELECT seq FROM messages WHERE seq<? ORDER BY seq DESC LIMIT 1 OFFSET 512',
+    ).get(before);
+    const floor = boundary ? Number(boundary.seq) : 0;
     const rows = this.db.prepare('SELECT seq,id,sender,at,substr(body,1,4096) AS text,mentioned,' +
-      '(clipped OR length(body)>4096) AS clipped,reply FROM messages WHERE seq<? ' +
+      '(clipped OR length(body)>4096) AS clipped,reply FROM messages WHERE seq<? AND seq>? AND at>=? ' +
       (query ? 'AND instr(lower(body),lower(?))>0 ' : '') + 'ORDER BY seq DESC LIMIT ?')
-      .all(before ?? Number.MAX_SAFE_INTEGER, ...(query ? [query] : []), limit + 1);
-    const files = this.db.prepare('SELECT kind,id,sha256,quoted FROM media WHERE message=? ORDER BY position');
-    const items = rows.slice(0,limit).map(row => ({
+      .all(before, floor, cutoff, ...(query ? [query] : []), limit + 1);
+    const page = rows.slice(0,limit);
+    const files = page.length ? this.db.prepare(
+      'SELECT message,kind,id,sha256,quoted FROM media WHERE message IN (' +
+      page.map(() => '?').join(',') + ') ORDER BY message,position',
+    ).all(...page.map(r => r.id!)) : [];
+    const media = new Map<string, typeof files>();
+    for (const {message,...file} of files) {
+      const key = String(message);
+      const list = media.get(key) ?? [];
+      list.push(file);
+      media.set(key,list);
+    }
+    const items = page.map(row => ({
       seq: Number(row.seq), id: String(row.id), at: Number(row.at), text: String(row.text),
       sender: row.sender ? '#' + Buffer.from(String(row.sender),'hex').toString('base64url').slice(0,12) : null,
-      reply: row.reply, mentioned: !!row.mentioned, clipped: !!row.clipped, media: files.all(row.id!),
+      reply: row.reply, mentioned: !!row.mentioned, clipped: !!row.clipped, media: media.get(String(row.id)) ?? [],
     }));
-    return { items, before: rows.length > limit ? items.at(-1)?.seq : undefined };
+    return { items, before: rows.length > limit ? items.at(-1)?.seq : floor ? floor + 1 : undefined };
   }
 }
 
@@ -134,12 +167,12 @@ export class GroupArchive {
   private warned = false;
 
   constructor(private readonly root: string, private readonly allowed: (group: string) => boolean,
-    private readonly warn: () => void) {}
+    private readonly warn: () => void, private readonly retentionDays = 0) {}
 
   private room(group: string) {
     const existing = this.rooms.get(group);
     if (existing) this.rooms.delete(group);
-    const room = existing ?? new RoomLog(join(this.root,'groups',digest(group)));
+    const room = existing ?? new RoomLog(join(this.root,'groups',digest(group)),this.retentionDays);
     this.rooms.set(group,room);
     if (this.rooms.size > 32) this.close(this.rooms.keys().next().value!);
     return room;

@@ -10,10 +10,9 @@ import { loadConfig } from '../harness/config.js';
 import { ModelRouter } from '../harness/models.js';
 import { PiProvider } from '../harness/pi-provider.js';
 import { agentRole,piTargetFor,type PiSelection } from '../bridge/protocol.js';
-import { comfyProviders } from '../plugin/comfyui/index.js';
-import { localVoice } from './local-voice.js';
+import { toolProviders } from './tool-providers.js';
 import { ImageCache } from './images.js';
-import { WebAgent, WebLookup } from '../harness/web.js';
+import { WebLookup } from '../harness/web.js';
 import { Controller, InputError } from './controller.js';
 import { PiSession } from './pi-session.js';
 import { ModelContexts } from './model-contexts.js';
@@ -93,13 +92,12 @@ const settingsDir = dirname(settingsFile);
 const memoryRoot = resolve(settingsDir, basename(settingsDir) === 'config' ? '..' : '.', 'memory');
 const contexts = new ModelContexts(resolve(memoryRoot, 'model-context'), config.profileRefresh.retentionDays);
 const router = new ModelRouter(config,profile,providers,undefined,selection,key=>contexts.session(key));
-const webAgent = values['qq-search'] && pi ? new WebAgent(scope=>router.researchTools(scope)) : undefined;
+const {voice,webAgent,drawings} = toolProviders(root,config,router,!!(values['qq-search'] && pi));
 // Static repeats compare originals even when the selected Pi models are text-only.
 // Previously downloaded originals still expire while vision or Pi is offline.
 const managedCache = (imageRoot && pi) || existsSync(cacheFolder)
   ? new ImageCache(cacheFolder, config.imageCache, router) : undefined;
 const cache = imageRoot && pi ? managedCache : undefined;
-const drawings = {...comfyProviders(root+'comfyui.json'),codex:router.drawingProvider()};
 const manager = new Controller({
   config,
   configFile: root + 'harness.json',
@@ -109,7 +107,7 @@ const manager = new Controller({
   initialUrl: JSON.parse(readFileSync(root + 'onebot.json', 'utf8')).url,
   privateOnly: values['qq-private-send'],
   images: cache,
-  voice: localVoice(root + 'voice.local.json'),
+  voice,
   perPeer: true,
   web: search,
   draw: drawings,
@@ -131,7 +129,6 @@ if (pi) pi.onHealth = (connected, next) => {
     applyRoutes();
     activeModels = resolveModels();
     router.refreshPi(next, piProviders());
-    drawings.codex = router.drawingProvider();
   }
   manager.bridgeStatus(connected, search);
 };
@@ -141,7 +138,7 @@ for (const [filename, mime] of [
   ['index.html', 'text/html'], ['pot.svg', 'image/svg+xml'], ['landscape.svg','image/svg+xml'],
   ...['app','workspace','components'].map(name => [name + '.css', 'text/css'] as const),
   ...['app', 'dom', 'client', 'connection', 'drawings', 'members', 'messages', 'panels', 'pi-login', 'schedules', 'usage',
-    'navigation', 'dashboard', 'interest', 'reboot', 'archive']
+    'navigation', 'dashboard', 'interest', 'reboot', 'archive', 'tools']
     .map(name => [name + '.js', 'text/javascript'] as const),
 ] as const) {
   assets.set(filename === 'index.html' ? '/' : '/' + filename, {

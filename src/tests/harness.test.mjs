@@ -10,7 +10,9 @@ import { BridgeError } from '../../bin/bridge/protocol.js';
 import { configSchema } from '../../bin/harness/contracts.js';
 import { Harness } from '../../bin/harness/harness.js';
 import { ModelRouter } from '../../bin/harness/models.js';
-import { CapabilityRegistry, InMemoryKnowledge } from '../../bin/harness/services.js';
+import { z } from '../../bin/node_modules/zod/index.js';
+import { createMainTools } from '../../bin/harness/main-tools.js';
+import { GroupAssets, InMemoryKnowledge } from '../../bin/harness/services.js';
 
 import { gate, answer } from './role-fixtures.mjs';
 
@@ -65,15 +67,15 @@ function fixture({ settings = {}, respond, ports = {}, profile = 'deepseek' } = 
     },
   };
   const knowledge = new InMemoryKnowledge();
-  const capabilities = new CapabilityRegistry();
+  const tools = createMainTools();
   const models = new ModelRouter(config, profile, { deepseek: provider, openai: provider });
   const bot = new Harness(config, {
-    models, capabilities, search: knowledge, memory: knowledge,
+    models, tools, search: knowledge, memory: knowledge,
     onTask: task => tasks.push(task),
     output: { async send(reply) { replies.push(reply); } },
     ...ports,
   });
-  return { bot, calls, tasks, replies, config, knowledge, capabilities };
+  return { bot, calls, tasks, replies, config, knowledge, tools };
 }
 
 test('direct jobs bypass batching, deduplicate, ignore self and preserve the arrival cutoff', async () => {
@@ -171,32 +173,37 @@ test('budgets apply to the serialized context without losing raw messages or att
 });
 
 test('invalid gate, denied request and failed worker do not prevent a subsequent asset reply', async () => {
-  const { bot, tasks, capabilities, replies } = fixture({
+  const { bot, tasks, tools, replies } = fixture({
     respond: ({ role, content }) => {
       const data = JSON.parse(content);
       const id = data.triggerIds?.[0] ?? data.triggers[0].id;
       if (id === '1' && role === 'interest') return { text: '{"reply":"yes"}' };
-      if (role === 'main' && id === '4') return { text: JSON.stringify({
-        text:'ok', request: { capability:'test.asset', args:{} },
-      }) };
-      if (role === 'main' && ['2', '3'].includes(id)) return { text: JSON.stringify({
-        text: 'no', request: { capability: id === '2' ? 'shell' : 'broken', args: {} },
-      }) };
+      if (role === 'main') return {text:'',toolCall:{
+        name:id==='4'?'test.asset':id==='2'?'shell':'broken',arguments:{},
+      }};
     },
   });
-  capabilities.register('test.asset', async () => ({ id:'reference', kind:'test' }));
-  capabilities.register('broken', async () => { throw new Error('private details'); });
+  const assets=new GroupAssets();
+  for (const name of ['test.asset','broken']) tools.register({
+    name,description:'Test attachment',schema:z.strictObject({}),
+    execute:(_,ctx)=>({kind:'defer',name,acknowledgement:'ok',run:async()=>{
+      if (name==='broken') throw Error('private details');
+      const asset={id:'reference',kind:'test'};
+      assets.put(ctx.groupId,asset);
+      return [{type:'text',text:'处理好了。'},{type:'asset',asset}];
+    }}),
+  });
   for (const id of ['1', '2', '3', '4']) bot.receive(direct(id, '画一只猫'));
   await bot.flush();
   assert.deepEqual(tasks.filter(t => t.state === 'failed').map(t => t.error),
-    ['INVALID_MODEL_OUTPUT', 'CAPABILITY_DENIED', 'TASK_FAILED']);
+    ['INVALID_MODEL_OUTPUT', 'INVALID_MAIN_SCHEMA', 'TASK_FAILED']);
   assert.deepEqual(replies.filter(r=>r.replyToId==='3').map(r=>r.sequence),[1,2]);
   assert.deepEqual(replies.filter(r=>r.replyToId==='4').map(r=>r.sequence),[1,2]);
   assert.equal(replies.length,4);
   assert.doesNotMatch(JSON.stringify(replies),/private details/);
   const asset = replies.find(r=>r.replyToId==='4' && r.sequence===2).segments[1].asset;
-  assert.deepEqual(capabilities.get('a', asset.id), asset);
-  assert.equal(capabilities.get('b', asset.id), undefined);
+  assert.deepEqual(assets.get('a', asset.id), asset);
+  assert.equal(assets.get('b', asset.id), undefined);
 });
 
 test('serial execution and cancellation of queued and running work', async () => {

@@ -563,3 +563,23 @@ test('compact console requests avoid member payloads without changing the full s
   assert.equal(summary.phase,full.phase);
   assert.equal((await raw('state',undefined,{'X-Pot-Version':String(full.version),'X-Pot-View':'compact'})).status,204);
 });
+
+test('tool settings persist global choices and reject stale changes, fake groups and unconfigured providers',async t=>{
+  const {cwd,api,raw}=await instance(t);
+  const state=await api();
+  const {version,names}=state.toolSettings;
+  assert.ok(names.includes('web_research') && names.includes('recall_memory'));
+  const update={version,disabled:['draw'],providers:{reply_voice:'openai-compatible',web_research:'searxng'}};
+  for(const body of [{...update,group:'a'.repeat(64)},{...update,providers:{draw:'comfyui.invalid'}},
+    {...update,providers:{reply_voice:'http://other'}},{...update,disabled:['unknown']}]){
+    assert.equal((await raw('tool-settings',body)).status,400);
+  }
+  const saved=await api('tool-settings',update);
+  assert.notEqual(saved.toolSettings.version,version);
+  assert.deepEqual(saved.toolSettings.disabled,['draw']);
+  assert.equal(saved.toolSettings.providers.reply_voice,'openai-compatible');
+  assert.equal((await raw('tool-settings',update)).status,400);
+  const disk=JSON.parse(readFileSync(cwd+'/config/harness.json','utf8'));
+  assert.deepEqual(disk.tools.providers,update.providers);
+  assert.equal(disk.persona,undefined);
+});

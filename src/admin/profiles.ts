@@ -8,7 +8,11 @@ import { memberKey } from './members.js';
 import { GroupProfiles,sourceKey,type Work } from './profile-store.js';
 
 export function isProfileCommand(text:string) {
-  return /(?:刷新|更新|重建|重新生成|修改|纠正|删除|清除|查看|生成).{0,20}(?:画像|个人档案)|画像.{0,10}(?:刷新|更新|重建|删除|纠正)|^(?:请|麻烦|帮我|请帮我)?(?:记住|记一下|忘掉|忘记我)|^\/?profile\b/iu.test(text.replace(/<@!?[a-zA-Z0-9_-]+>/g,' ').trim());
+  const clean=text.replace(/<@!?[a-zA-Z0-9_-]+>/g,' ').trim();
+  if (/^\/?profile\b/iu.test(clean)) return true;
+  if (/(?:刷新|更新|重建|重新生成|修改|纠正|删除|清除|查看|生成).{0,20}(?:画像|个人档案)|画像.{0,10}(?:刷新|更新|重建|删除|纠正)/u.test(clean)) return true;
+  const request=clean.replace(/^(?:请帮我|请|麻烦|帮我)\s*/u,'');
+  return /^(?:记住|记一下|忘掉|忘记)\s*(?:我的?)?(?:个人档案|画像)|^忘记我[。！!]*$/u.test(request);
 }
 export function refreshTarget(m:Message,sender?:QQSender) {
   if(!/^qq:[^:]+:group:/.test(m.groupId) || (sender?.role!=='admin' && sender?.role!=='owner') ||
@@ -166,7 +170,8 @@ export class ProfileManager {
     // Foreground chat, including activity in other groups, need not be idle.
     if(!host||this.scheduled)return;
     try{
-      const allowModel=this.models.ready && this.models.roleReady('memory');
+      const modelReady=()=>this.models.ready && this.models.roleReady('memory');
+      const allowModel=modelReady();
       const candidates=this.hooks.groups().flatMap(group=>{
         const store=this.store(group);
         const due=store?.due(now,allowModel);
@@ -182,19 +187,20 @@ export class ProfileManager {
         let more=false;
         try {
           if(!valid())return 'skipped';
-          work=store.prepare(key,now);
+          work=store.prepare(key,Date.now());
           if(!work)return 'skipped';
           const actor=work.actor;
           const trusted=()=>!actor || !this.roleSeen.has(actor) || ['owner','admin'].includes(this.roleSeen.get(actor)!);
           if(!trusted())return 'skipped';
           let raw:string|undefined;
           if(work.input){
-            if(!allowModel)return 'skipped';
+            if(!modelReady())return 'skipped';
             const batch=work;
             raw=await this.models.refreshProfile(work.input,signal,store.scope,{
               member:key,
               beforeAttempt:()=>{
                 if(!valid()||!trusted()) throw new BridgeError('PROFILE_STALE','Profile request no longer active.');
+                if(!modelReady()) throw new BridgeError('DISABLED','Profile model unavailable.');
               },
               // Pure check against the frozen batch. Only commit() writes the result.
               validate:text=>applyProfile(batch.draft.profile,batch.events,text),
@@ -209,7 +215,8 @@ export class ProfileManager {
           more=true;
           return 'proposed';
         }catch(err){
-          if(err instanceof BridgeError && err.code==='PROFILE_STALE')return 'skipped';
+          // Preserve the pending request for the next tick during bridge recovery.
+          if(err instanceof BridgeError && ['PROFILE_STALE','DISABLED','BRIDGE_EXIT'].includes(err.code))return 'skipped';
           if(valid())store.fail(key,Date.now(),err instanceof BridgeError ? err.code:'PROFILE_ERROR',work);
           throw err;
         }finally{

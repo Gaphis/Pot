@@ -122,7 +122,7 @@ export class Scheduler {
       // Preserve priority and FIFO among eligible tasks, without blocking
       // another group behind a busy group at the front of the queue.
       const blocked = new Set(this.active.keys());
-      // A dedicated serial resource (drawing admission) has its own slot.
+      // A dedicated serial resource (drawing admission or speech) has its own slot.
       // It must never consume the last interactive conversation slot.
       let groups=[...this.active.values()].filter(entry=>!entry.resource).length;
       for (const queue of Object.values(this.queues)) {

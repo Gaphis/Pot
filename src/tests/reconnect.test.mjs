@@ -1,3 +1,4 @@
+import {modelReply} from './tool-fixtures.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { once } from 'node:events';
@@ -60,8 +61,10 @@ test('reverse OneBot excludes a second peer during teardown and a manual disconn
     assert.equal(panel.snapshot().phase,'retrying');
     assert.equal(panel.accepts(auth),false);
     mock.mock.restore();
-    if(manual)await panel.disconnect();
+    const disconnect=manual ? panel.disconnect() : undefined;
+    if(manual)assert.equal(panel.snapshot().phase,'disconnecting');
     release.resolve();
+    await disconnect;
     await phase(panel,manual?'idle':'waiting');
     await tick();
     assert.equal(panel.accepts(auth),!manual);
@@ -110,8 +113,8 @@ for(const manual of [false,true]) test('a confirmed drawing '+(manual?'is cancel
   });
   const models=new ModelRouter(config,'deepseek',{deepseek:{async complete(r){
     if(r.role==='interest')return gate(true,'直接请求');
-    return {text:JSON.stringify(JSON.parse(r.content).stage?{text:'画好了'}:
-      {text:'好呀',draw:{mode:'generate',source:0,prompt:'小猫'}})};
+    return modelReply(JSON.parse(r.content).stage?{text:'画好了'}:
+      {text:'好呀',draw:{mode:'generate',source:0,prompt:'小猫'}});
   }}});
   const panel=setup(t,{models,draw:{codex:{async generate(_,signal){
     submissions++;
@@ -296,4 +299,35 @@ test('saved QQ permissions can only be revoked during the first startup handshak
   peers.at(-1).online('name');
   assert.equal(last.snapshot().dialogues[0].read,false);
   assert.equal(last.snapshot().sending,false);
+});
+
+test('manual disconnect waits for an overtaken retry cleanup and suppresses its callback',async t=>{
+  const panel=setup(t);
+  const entered=Promise.withResolvers(),release=Promise.withResolvers();
+  let resumed=false,done=false;
+  const flush=t.mock.method(panel.meter,'flush',async()=>{});
+  flush.mock.mockImplementationOnce(async()=>{entered.resolve();await release.promise;});
+  const retry=panel.disconnect('lost',()=>{resumed=true;});
+  await entered.promise;
+  const manual=panel.action('disconnect',{}).then(()=>{done=true;});
+  await tick();
+  const early=done;
+  release.resolve();
+  await Promise.all([retry,manual]);
+  assert.equal(early,false);
+  assert.equal(resumed,false);
+  assert.equal(panel.snapshot().phase,'idle');
+});
+
+test('shutdown rejects a queued connection before it can start',async t=>{
+  const panel=setup(t);
+  const entered=Promise.withResolvers(),release=Promise.withResolvers();
+  t.mock.method(panel.meter,'flush',async()=>{entered.resolve();await release.promise;});
+  const stopping=panel.action('disconnect',{});
+  await entered.promise;
+  const queued=assert.rejects(panel.action('connect',prefs),/服务正在关闭/);
+  const closed=panel.shutdown();
+  release.resolve();
+  await Promise.all([stopping,queued,closed]);
+  assert.equal(panel.snapshot().phase,'idle');
 });

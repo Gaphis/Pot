@@ -32,6 +32,7 @@ interface SessionOptions {
   connection: Connection;
   images?: ImageCache;
   voice?: VoiceProvider;
+  tools?: import('../../harness/main-tools.js').MainToolRegistry;
   contexts?: ModelContexts;
   schedules: ScheduledTasks;
   members: MemberDirectory;
@@ -56,7 +57,7 @@ export class ChatSession {
     const { access, events, models, drawTokens, images, config, memoryRoot, members, drawings, personality } =
       options;
     this.archive = new GroupArchive(memoryRoot, group => this.readableGroup(group), () =>
-      events.record('log', 'error', '群消息记录写入失败，请检查本机存储。聊天仍可继续。'));
+      events.record('log', 'error', '群消息记录写入失败，请检查本机存储。聊天仍可继续。'), config.groupArchive.retentionDays);
     if (images) images.onOriginal = (m, id, digest) => this.archive.image(m, id, digest);
     this.media = new SessionMedia(
       images,
@@ -162,6 +163,7 @@ export class ChatSession {
       mainHistories: history?.mainHistories,
       models,
       drawings,
+      tools:this.options.tools,
       voice: official ? this.options.voice : undefined,
       onVoiceFallback: (group,reason) => events.record('log','note',
         gateLabel(group) + ' · 语音转文字回复 · ' + reason),
@@ -199,9 +201,10 @@ export class ChatSession {
             }
           : undefined,
       inspect:
-        official && images && models.roleReady('detail')
+        official && images
           ? async (current, plan, signal) => {
               if (!canReply(current.groupId)) return { status: 'unavailable', basis: '会话不允许回复' };
+              if (!models.roleReady('detail')) return { status: 'unavailable', basis: '原图模型未就绪' };
               return this.media.inspect(current, plan, signal);
             }
           : undefined,
