@@ -99,10 +99,17 @@ export class DrawingQueues {
 
   private provider(request:DrawingRequest) {
     const key=request.model ? this.named.get(request.model) : this.defaultId;
-    const service=key ? this.catalog.resolve(key) : undefined;
-    try {return service?.available?.()===false ? undefined : service;}
-    catch {return undefined;}
+    return key ? this.availableProvider(key) : undefined;
   }
+
+  private availableProvider(key:string) {
+    try {
+      const provider=this.catalog.resolve(key);
+      return provider?.available?.()===false ? undefined : provider;
+    } catch { return undefined; }
+  }
+
+  get defaultAcceptsReference(){return !!this.availableProvider(this.defaultId)?.supportsReference;}
 
   acceptsReference(request:DrawingRequest){
     return !!this.provider(request)?.supportsReference;
@@ -111,10 +118,7 @@ export class DrawingQueues {
   get defaultModel() {
     for (const [model,id] of this.named) if (id===this.defaultId) return model;
   }
-  get regularAvailable(){
-    const provider=this.catalog.resolve(this.defaultId);
-    try{return !!provider && provider.available?.()!==false;}catch{return false;}
-  }
+  get regularAvailable(){return !!this.availableProvider(this.defaultId);}
 
   async prepare(request:DrawingRequest,signal:AbortSignal,withReference=false){
     const provider=this.provider(request);
@@ -133,6 +137,9 @@ export class DrawingQueues {
     return {...request,prompt};
   }
 
+  providerIds() {
+    return this.catalog.ids().filter(id=>!!this.availableProvider(id));
+  }
   get endpoints(){return [...this.named.keys()];}
   get configured(){return !!(this.catalog.resolve(this.defaultId) || this.named.size);}
 

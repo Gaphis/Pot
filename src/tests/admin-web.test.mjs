@@ -539,3 +539,46 @@ test('tool panel changes providers globally and preserves group exclusions when 
   await $('toolForm').onsubmit({preventDefault(){}});
   assert.deepEqual(calls[1],['tool-settings',{version:'v1',disabled:['draw','reply_voice'],group:'A'}]);
 });
+
+test('archive actions require confirmation and clear only the selected room, never the search query',async t=>{
+  page(t);
+  const actions=[];
+  const render=archivePanel(createLabels(),{act:async(...args)=>{actions.push(args);return true;}});
+  const state={archiveGroups:[{key:'A',label:'one'},{key:'B',label:'two'}],archiveRetentionDays:0,archiveEditable:true};
+  render(state);
+  $('archiveGroup').value='B';
+  $('archiveQuery').value='filtered';
+  const confirm=t.mock.method(globalThis,'confirm',()=>false);
+  $('archiveDays').value='14';
+  await $('archiveSettings').onsubmit({preventDefault(){}});
+  await $('archiveClear').onclick();
+  assert.deepEqual(actions,[]);
+  confirm.mock.mockImplementation(()=>true);
+  await $('archiveSettings').onsubmit({preventDefault(){}});
+  await $('archiveClear').onclick();
+  assert.deepEqual(actions.map(a=>a.slice(0,2)),[
+    ['archive-retention',{previous:0,next:14,confirmed:true}],
+    ['archive-clear',{group:'B',confirmed:true}],
+  ]);
+});
+
+test('a tool save consumes its own state update without a conflict or a redundant poll render',async t=>{
+  page(t);
+  const {toolPanel}=await import('../../bin/admin/web/tools.js');
+  const state={toolSettings:{editable:true,version:'v1',names:['draw'],disabled:[],choices:{},providers:{},groups:{}},dialogues:[]};
+  const render=toolPanel({act:async()=>{
+    state.toolSettings={...state.toolSettings,version:'v2',disabled:['draw']};
+    render(state);
+    assert.doesNotMatch($('toolNote').textContent,/其他页面/);
+    return true;
+  }},createLabels());
+  render(state);
+  const input=$('toolChoices').querySelector('input');
+  input.checked=false;
+  $('toolForm').onchange({target:input});
+  await $('toolForm').onsubmit({preventDefault(){}});
+  const saved=$('toolChoices').querySelector('input');
+  render(state);
+  assert.equal($('toolChoices').querySelector('input'),saved);
+  assert.equal(saved.checked,false);
+});

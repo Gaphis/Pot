@@ -10,7 +10,7 @@ const endpoint = z.strictObject({
   voice:z.string().regex(/^[a-zA-Z0-9_-]{0,64}$/),
   model:z.string().trim().min(1).max(128).optional(),
 });
-const settings = endpoint.extend({
+const settings = endpoint.partial({port:true,voice:true}).extend({
   enabled: z.boolean(),
   provider: z.string().min(1).default('qwen3-tts'),
   profiles:z.record(z.string(),endpoint).default({}),
@@ -34,7 +34,7 @@ adapters.register('qwen3-tts',()=>async ({port,voice},input,abort)=>{
 });
 adapters.register('openai-compatible',()=>({port,voice,model},input,signal)=>
   local(port,'/v1/audio/speech',signal,{model:model ?? 'tts-1',voice,input,response_format:'wav'},maxVoiceBytes));
-export const voiceProviders = adapters.ids();
+
 
 export function localVoice(file: string, selected?: () => string | undefined): VoiceProvider | undefined {
   let config: z.infer<typeof settings>;
@@ -48,9 +48,16 @@ export function localVoice(file: string, selected?: () => string | undefined): V
   }
   const {timeoutSeconds} = config;
   const choice=()=>selected?.() ?? config.provider;
-  if (!adapters.has(choice())) return;
+  // The top-level port belongs to exactly one protocol. Other adapters
+  // must opt in with their own endpoint, even if they share a listener.
+  const endpointFor=(id:string)=>config.profiles[id] ??
+    (id===config.provider && config.port && config.voice
+      ? {port:config.port,voice:config.voice,model:config.model} : undefined);
+  const providerIds=adapters.ids().filter(id=>!!endpointFor(id)?.voice);
   let busy = false;
   return {
+    providerIds,
+    available:()=>providerIds.includes(choice()),
     async synthesize(text,signal) {
       signal.throwIfAborted();
       if (busy) throw new BridgeError('VOICE_BUSY','Voice worker is busy.');
@@ -59,8 +66,8 @@ export function localVoice(file: string, selected?: () => string | undefined): V
         const abort = AbortSignal.any([signal,AbortSignal.timeout(timeoutSeconds*1000)]);
         const id=choice();
         const adapter=adapters.resolve(id);
-        const profile=config.profiles[id] ?? config;
-        if (!adapter || !profile.voice) throw unavailable();
+        const profile=endpointFor(id);
+        if (!adapter || !profile?.voice) throw unavailable();
         const data = await adapter(profile,text,abort);
         abort.throwIfAborted();
         if (data.length < 44 || data.toString('latin1',0,4)!=='RIFF' || data.toString('latin1',8,12)!=='WAVE')

@@ -245,6 +245,14 @@ export class GateHistory {
     return view;
   }
 
+  // A pending mention only needs its isolated view if the admitted prefix
+  // actually changed. Reuse the live session and its usage checkpoint otherwise.
+  resume(view:GateHistory) {
+    return this.seq === view.seq && this.rows.length === view.rows.length &&
+      this.summary?.covered === view.summary?.covered && this.summary?.text === view.summary?.text &&
+      this.rows.every((row,i)=>row === view.rows[i]) ? this : view;
+  }
+
   // A delayed batch must not read an already-processed, later @ turn.
   admit(batch:Message[], arrival:number) {
     if(arrival<this.latestArrival)this.overtaken.add(batch[0]!);

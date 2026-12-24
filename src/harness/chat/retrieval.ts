@@ -1,3 +1,4 @@
+import { backgroundTool } from './tool-results.js';
 import { mainTools } from '../main-tools.js';
 import { permitted, type ToolPolicy } from '../tools.js';
 import { BridgeError, webQuery } from '../../bridge/protocol.js';
@@ -11,7 +12,7 @@ import { includesPage } from './page-targets.js';
 import type { HarnessPorts, SelectedTurn } from '../ports.js';
 import type { ResearchTask } from '../web.js';
 
-type RetrievalPorts = Pick<HarnessPorts, 'models' | 'search' | 'profiles' | 'web' | 'inspect' | 'research'>;
+type RetrievalPorts = Pick<HarnessPorts, 'models' | 'search' | 'profiles' | 'web' | 'inspect' | 'research' | 'researchAvailable'>;
 interface Continuation {
   history: GateHistory;
   send: (segments: Segment[], abort: AbortSignal, sequence?: 1 | 2) => Promise<void>;
@@ -38,7 +39,7 @@ export class Retrieval {
     const { models, profiles, search } = this.ports;
     const { history, ask: askMain, send } = continuation;
     const assignment = { message: last, sourceIds: context.triggers.map((m) => m.id), send, allowed };
-    const internal=(context.tools ?? mainTools).resolve(context,this.policy,'',true);
+    const internal=(context.tools ?? mainTools).resolve(context,this.policy,models.mainModelKey,true);
     const plan = context.detailEnabled && internal.has('inspect_image')
       ? planImages(sources, decision.imageQuery, context.triggers)
       : undefined;
@@ -64,7 +65,7 @@ export class Retrieval {
         });
       }
       abort.throwIfAborted();
-      if (legacy && permitted(this.policy,groupId,'web_research')) {
+      if (legacy && permitted(this.policy,groupId,'web_research',models.mainModelKey)) {
         progress?.('search');
         context.web = await legacy(groupId, decision.webQuery!, abort);
       }
@@ -86,8 +87,8 @@ export class Retrieval {
     };
     const eligible = (task: ResearchTask) => {
       if (
-        !permitted(this.policy,groupId,'web_research') ||
-        !this.ports.research ||
+        !permitted(this.policy,groupId,'web_research',models.mainModelKey) ||
+        !this.ports.research || this.ports.researchAvailable?.() === false ||
         !context.researchEnabled ||
         context.web ||
         !webQuery.safeParse(task.prompt).success
@@ -120,12 +121,13 @@ export class Retrieval {
             // Main can refine an image or memory question with one public lookup.
             // Neither page data nor a previous lookup can start another action.
             if (!web && !context.web && final.tool) {
-              await final.tool.invoke({signal:abort,allowed,groupId,triggers:context.triggers,
-                actions:{research:async task=>{
+              const segments=await backgroundTool(final.tool,context,abort,allowed,{
+                research:async task=>{
                   context.web=await research(task);
                   return 'observed';
-                }}});
-
+                },
+              },progress);
+              if (segments) return segments;
               progress('writing');
               final = await askMain(view, abort, true);
             }

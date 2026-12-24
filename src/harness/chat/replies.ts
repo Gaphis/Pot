@@ -1,3 +1,4 @@
+import { deliveredText, setFeedback } from './tool-results.js';
 import { BridgeError } from '../../bridge/protocol.js';
 import { answerSchema, structured } from '../agents.js';
 import type { MainAnswer } from '../models/output.js';
@@ -28,7 +29,7 @@ export class ChatReplies {
     const { context, last } = turn;
     const { userId } = last;
     context.tools = this.ports.tools;
-    context.voiceEnabled = !!this.ports.voice && /^qq:[^:]+:(group|friend):/.test(last.groupId);
+    context.voiceEnabled = !!this.ports.voice && this.ports.voice.available?.() !== false && /^qq:[^:]+:(group|friend):/.test(last.groupId);
     context.scheduleEnabled =
       context.scheduleEnabled &&
       context.triggers.every(
@@ -59,6 +60,11 @@ export class ChatReplies {
             : m.unresolvedQuote || m.attachments.some(isImage)
               ? 'missing'
               : 'none');
+        if ((reference==='current' || reference==='quote') && !this.drawing.queues.defaultAcceptsReference) {
+          context.unsupportedEdits ??= [];
+          context.unsupportedEdits.push(source);
+          return [];
+        }
         return [{ source, reference }];
       });
     }
@@ -71,7 +77,7 @@ export class ChatReplies {
     signal.throwIfAborted();
     if (!allowed()) return 'skipped';
     const live = turn.deferred?.live ?? this.conversations.admit(last, context.triggers);
-    const history = turn.deferred?.view ?? live;
+    const history = turn.deferred ? live.resume(turn.deferred.view) : live;
     this.prepare(turn);
     const sourceIds = context.triggers.map((m) => m.id);
     const reference = turn.access.get(last)?.reference;
@@ -88,8 +94,7 @@ export class ChatReplies {
         },
         abort,
       );
-      const text = segments.map(s => s.type === 'text' ? s.text :
-        s.type === 'voice' ? s.transcript ?? '〔语音〕' : '〔附件〕').join(' ');
+      const text = deliveredText(segments);
 
       const attachments = segments.flatMap((s) => (s.type === 'asset' ? [s.asset] : []));
       if (!receipt?.voiceFallback && segments.some(s => s.type === 'voice'))
@@ -179,9 +184,7 @@ export class ChatReplies {
       ...assignment,...result,allowed:active,
     },signal);
     if (result.kind==='feedback') {
-      const data=JSON.stringify(result.data);
-      if (!data || Buffer.byteLength(data)>8192) throw new BridgeError('TOOL_RESULT','Invalid tool result.');
-      context.toolFeedback={name:invocation.name,data:JSON.parse(data)};
+      setFeedback(context,invocation.name,result.data);
       const final=await askMain(history,signal,true);
       if (final.tool || !final.text) throw new BridgeError('INVALID_MAIN_SCHEMA','Expected a final reply.');
       await send([{type:'text',text:final.text}],signal);

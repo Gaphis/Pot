@@ -41,6 +41,7 @@ export interface ContextInput {
   web?: WebEvidence;
   voiceEnabled?: boolean;
   drawEnabled?: boolean;
+  unsupportedEdits?: number[];
   drawOptions?: { source: number; reference: DrawAccess['referenceKind'] | 'none' }[];
 }
 
@@ -92,6 +93,7 @@ export function buildContext(config: Config, role: Role, input: ContextInput, ou
           scheduleFeedback: input.scheduleFeedback,
           toolFeedback: input.toolFeedback,
           web: input.web,
+          unsupportedEdits:input.unsupportedEdits,
           drawOptions: input.drawOptions,
           pendingTasks: input.pendingTasks,
           mention: input.mention,

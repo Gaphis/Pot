@@ -35,6 +35,7 @@ async function instance(t, extra = [], fixture = false, terminal = false) {
       " let result=method==='selection'?{provider:'openai-codex',model:'fixture',ready:true,images:false,search:false,reasoning:'none'}:[];",
       " if(method==='complete'){",
       "   const data=JSON.parse(params.messages[0].content);",
+      "   if(params.role==='mention')await new Promise(resolve=>setTimeout(resolve,60));",
       "   appendFileSync('fixture-requests',JSON.stringify({role:params.role,id:params.sessionId,rows:data.messages?.length})+'\\n');",
       "   result={stopReason:'stop',text:JSON.stringify(params.role==='interest'?{reply:true,needRag:false}:params.role==='mention'?{summary:'',sourceIds:[]}:{text:'fixture reply'})};",
       "   if(params.role==='personality')result.text=JSON.stringify({mode:'replace'});",
@@ -569,7 +570,10 @@ test('tool settings persist global choices and reject stale changes, fake groups
   const state=await api();
   const {version,names}=state.toolSettings;
   assert.ok(names.includes('web_research') && names.includes('recall_memory'));
-  const update={version,disabled:['draw'],providers:{reply_voice:'openai-compatible',web_research:'searxng'}};
+  assert.deepEqual(state.toolSettings.choices,{reply_voice:[],web_research:[],draw:[]});
+  const update={version,disabled:['draw'],providers:{}};
+  for (const providers of [{reply_voice:'openai-compatible'},{web_research:'searxng'}])
+    assert.equal((await raw('tool-settings',{...update,providers})).status,400);
   for(const body of [{...update,group:'a'.repeat(64)},{...update,providers:{draw:'comfyui.invalid'}},
     {...update,providers:{reply_voice:'http://other'}},{...update,disabled:['unknown']}]){
     assert.equal((await raw('tool-settings',body)).status,400);
@@ -577,9 +581,23 @@ test('tool settings persist global choices and reject stale changes, fake groups
   const saved=await api('tool-settings',update);
   assert.notEqual(saved.toolSettings.version,version);
   assert.deepEqual(saved.toolSettings.disabled,['draw']);
-  assert.equal(saved.toolSettings.providers.reply_voice,'openai-compatible');
+  assert.equal(saved.toolSettings.providers.reply_voice,'');
   assert.equal((await raw('tool-settings',update)).status,400);
   const disk=JSON.parse(readFileSync(cwd+'/config/harness.json','utf8'));
   assert.deepEqual(disk.tools.providers,update.providers);
   assert.equal(disk.persona,undefined);
+});
+
+test('archive retention changes require confirmation and preserve unrelated local settings',async t=>{
+  const {cwd,api,raw}=await instance(t);
+  const file=cwd+'/config/harness.json';
+  const disk=JSON.parse(readFileSync(file));
+  assert.equal((await api()).archiveRetentionDays,0);
+  const change={previous:0,next:30};
+  assert.equal((await raw('archive-retention',change)).status,400);
+  assert.equal((await raw('archive-retention',{...change,next:-1,confirmed:true})).status,400);
+  assert.equal((await api('archive-retention',{...change,confirmed:true})).archiveRetentionDays,30);
+  assert.deepEqual(JSON.parse(readFileSync(file)),{...disk,groupArchive:{retentionDays:30}});
+  assert.equal((await raw('archive-retention',{...change,confirmed:true})).status,400);
+  assert.equal((await api('archive-retention',{previous:30,next:0,confirmed:true})).archiveRetentionDays,0);
 });

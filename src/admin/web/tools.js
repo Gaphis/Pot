@@ -14,7 +14,8 @@ function option(value,title) {
 
 export function toolPanel({act},{scopeTitle}) {
   const form=$('toolForm'),scope=$('toolScope'),save=$('toolSave');
-  let latest,version,signature,dirty=false;
+  let latest,version,signature,dirty=false,saving=false;
+  const keyFor=data=>JSON.stringify([data.toolSettings.version,data.toolSettings.choices,data.dialogues.map(d=>[d.key,d.name])]);
   let switches=[],providers=[];
   function show() {
     const {toolSettings:s,dialogues}=latest;
@@ -24,6 +25,7 @@ export function toolPanel({act},{scopeTitle}) {
     scope.value=Object.hasOwn(s.groups,selected) ? selected : '';
     const rule=s.groups[scope.value];
     version=s.version;
+    signature=keyFor(latest);
     dirty=false;
     save.disabled=true;
     switches=s.names.map(name=>{
@@ -45,6 +47,7 @@ export function toolPanel({act},{scopeTitle}) {
       if (s.providers[name] && !ids.includes(s.providers[name]))
         select.append(option(s.providers[name],s.providers[name]+'（未配置）'));
       select.value=s.providers[name];
+      select.disabled=!ids.length && !s.providers[name];
       label.append(select);
       return {label,select,name};
     });
@@ -61,19 +64,25 @@ export function toolPanel({act},{scopeTitle}) {
   };
   form.onsubmit=async e=>{
     e.preventDefault();
-    if (!dirty) return;
+    if (!dirty || saving) return;
     const rule=latest.toolSettings.groups[scope.value];
     const disabled=switches.filter(c=>c.input.disabled ? rule?.deny?.includes(c.name) : !c.input.checked).map(c=>c.name);
     const body=scope.value ? {group:scope.value} :
       {providers:Object.fromEntries(providers.map(p=>[p.name,p.select.value]))};
-    if (await act('tool-settings',{version,disabled,...body},'工具设置已保存')) show();
+    saving=true;
+    save.disabled=true;
+    try {
+      if (await act('tool-settings',{version,disabled,...body},'工具设置已保存')) show();
+      else save.disabled=false;
+    } finally { saving=false; }
   };
   return data=>{
     latest=data;
     const s=data.toolSettings;
     $('toolPanel').hidden=!s?.editable;
     if (!s?.editable) return;
-    const key=JSON.stringify([s.version,data.dialogues.map(d=>[d.key,d.name])]);
+    if (saving) return;
+    const key=keyFor(data);
     if (signature===key) return;
     if (dirty && (!scope.value || Object.hasOwn(s.groups,scope.value))) {
       if (s.version!==version) {
@@ -82,7 +91,6 @@ export function toolPanel({act},{scopeTitle}) {
       }
       return;
     }
-    signature=key;
     show();
   };
 }

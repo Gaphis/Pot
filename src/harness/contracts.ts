@@ -166,6 +166,8 @@ export type Segment =
   | { type: 'image'; data: Buffer }
   | { type: 'voice'; data: Buffer; transcript?: string };
 export interface VoiceProvider {
+  available?(): boolean;
+  readonly providerIds?: readonly string[];
   synthesize(text: string, signal: AbortSignal): Promise<Buffer>;
 }
 export type Reply = {

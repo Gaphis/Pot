@@ -211,9 +211,40 @@ test('an overtaken @ keeps the earlier main summary and prefix without reorderin
   await host.scheduler.idle();
   release.resolve();
   await host.flush();
-  const view=requests.find(r=>r.role==='main' && r.data.triggerIds[0]==='ask').data;
+  const delayed=requests.find(r=>r.role==='main' && r.data.triggerIds[0]==='ask');
+  assert.notEqual(delayed.id,main.cacheSessionId);
+  const view=delayed.data;
   assert.deepEqual(view.messages.map(m=>m.text),['原问题','回复 first','为什么']);
   assert.equal(view.historySummary.text,'原先的讨论');
   assert.deepEqual(main.snapshot().rows.map(row=>JSON.parse(row).text),
     ['原问题','回复 first','为什么','插队的问题','回复 next','回复 ask']);
+});
+
+test('a delayed mention reuses the persisted Main session when the admitted prefix is unchanged',
+  {timeout:4000},async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'pot-mention-resume-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const store=new ModelContexts(dir,7);
+  const first=setup({store});
+  first.host.receive(chat('start','原话',{explicit:true}));
+  await first.host.flush();
+  const id=first.requests.find(r=>r.role==='main').id;
+  await store.flush();
+  const started=Promise.withResolvers(),release=Promise.withResolvers();
+  const reopened=new ModelContexts(dir,7);
+  const second=setup({store:reopened,analysis:async data=>{
+    started.resolve();
+    await release.promise;
+    return json({summary:'追问',sourceIds:data.recentIds.slice(-1)});
+  }});
+  second.host.receive(question('next','然后呢'));
+  await started.promise;
+  await second.host.scheduler.idle();
+  assert.ok(!second.requests.some(r=>r.role==='main'));
+  release.resolve();
+  await second.host.flush();
+  const main=second.requests.find(r=>r.role==='main');
+  assert.equal(main.id,id);
+  assert.deepEqual(main.data.messages.map(m=>m.text),['原话','回复 start','然后呢']);
+  await reopened.flush();
 });

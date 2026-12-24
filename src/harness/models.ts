@@ -43,6 +43,11 @@ export class ModelRouter {
     this.refreshProfile = context.refreshProfile;
   }
 
+  get mainModelKey() {
+    const {provider,model}=this.engine.assigned('main',this.engine.routes.main);
+    return provider+'/'+model;
+  }
+
   get ready() {
     return this.engine.ready;
   }

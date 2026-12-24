@@ -111,7 +111,7 @@ export class ChatSession {
   }
 
   get voiceEnabled() {
-    return this.options.access.official && !!this.options.voice;
+    return this.options.access.official && !!this.options.voice && this.options.voice.available?.() !== false;
   }
 
   get live() {

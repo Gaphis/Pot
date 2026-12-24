@@ -247,7 +247,7 @@ export class MessageBatches {
         // allowing later chat and commands through while the image is processed.
         const earlyGate =
           this.ports.inspect &&
-          permitted(this.config.tools,groupId,'inspect_image') && this.ports.models.roleReady('detail') &&
+          permitted(this.config.tools,groupId,'inspect_image',this.ports.models.mainModelKey) && this.ports.models.roleReady('detail') &&
           this.ports.gateOnly?.(groupId) === undefined &&
           messages.some((m) => m.text.trim() && m.text.trim() !== '@');
         if (!earlyGate) {

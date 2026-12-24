@@ -26,7 +26,8 @@ import { QQLoginStore } from './qq-login.js';
 import { Research } from './session/research.js';
 import { hash } from './profile-store.js';
 import { saveProfileLimit } from './profile-settings.js';
-import { ToolSettings, providerChoices } from './tool-settings.js';
+import { archiveActions } from './archive-settings.js';
+import { ToolSettings } from './tool-settings.js';
 import { InterestSettings } from './interest-settings.js';
 
 export { InputError };
@@ -116,7 +117,7 @@ export class Controller {
   private readonly config: Config;
   private readonly interest: InterestSettings;
   private readonly tools: ToolSettings;
-  private readonly profileLimitEditable: boolean;
+  private readonly configEditable: boolean;
   private readonly models: ModelRouter;
   private readonly images?: ImageCache;
   private readonly contexts?: ModelContexts;
@@ -153,7 +154,7 @@ export class Controller {
     const { events, connection } = this;
     this.config = config;
     this.interest = new InterestSettings(config, configFile);
-    this.profileLimitEditable = !!configFile;
+    this.configEditable = !!configFile;
     this.models = models;
     this.images = images;
     this.contexts = contexts;
@@ -221,7 +222,13 @@ export class Controller {
     this.onebot = new OneBotConnection(link, file, initialUrl);
     const profile = profileActions(this.profiles, this.access, models, events);
     this.profileDetail = profile.profileDetail;
-    this.tools=new ToolSettings(config.tools,configFile,()=>this.access.dialogues(true),()=>providerChoices(this.drawings.endpoints),tools);
+    this.tools=new ToolSettings(config.tools,configFile,()=>this.access.dialogues(true),()=>({
+      reply_voice:[...(voice?.providerIds ?? [])],
+      draw:this.drawings.providerIds(),
+      web_research:webAgent?.providerIds() ?? [],
+    }),tools);
+    const archive=archiveActions(config,configFile,this.chat.archive,key=>this.archiveGroup(key));
+    this.chat.archive.maintain();
     this.handlers = new Map<string, Action>(
       Object.entries({
         ...connectionActions(link, this.qq, this.onebot),
@@ -231,6 +238,14 @@ export class Controller {
         'profile-limit': (body: unknown) => {
           saveProfileLimit(config, configFile, body);
           events.record('log', 'system', '已更新群内 @ 刷新上限，今日已用次数保留。');
+        },
+        'archive-clear': async (body:unknown)=>{
+          await archive['archive-clear'](body);
+          events.record('log','system','已清空所选群的本机消息存档。');
+        },
+        'archive-retention': (body:unknown)=>{
+          archive['archive-retention'](body);
+          events.record('log','system','已更新群消息保留天数。');
         },
         'tool-settings': (body:unknown)=>{
           this.tools.save(body);
@@ -300,6 +315,12 @@ export class Controller {
     await result;
   }
 
+  private archiveGroup(key:string) {
+    const id=this.chat.archiveGroups().find(g=>hash(g)===key);
+    if (!id) throw new InputError('该群当前未授权读取。');
+    return id;
+  }
+
   groupMessages(input: unknown) {
     const {group, ...query} = z.strictObject({
       group: z.string().regex(/^[a-f0-9]{64}$/),
@@ -307,9 +328,7 @@ export class Controller {
       limit: z.int().min(1).max(100).optional(),
       query: z.string().trim().max(128).optional(),
     }).parse(input);
-    const id = this.chat.archiveGroups().find(g => hash(g) === group);
-    if (!id) throw new InputError('该群当前未授权读取。');
-    return this.chat.archive.page(id, query);
+    return this.chat.archive.page(this.archiveGroup(group), query);
   }
 
   async readImage(digest: string) {
@@ -351,12 +370,13 @@ export class Controller {
       managed: access.managed,
       archiveGroups: this.chat.archiveKeys(),
       archiveRetentionDays: this.config.groupArchive.retentionDays,
+      archiveEditable: this.configEditable,
       voiceEnabled: this.chat.voiceEnabled,
       revocationOnly: access.revocationOnly,
       dialogues: access
         .dialogues(true)
         .map(({ groupId, ...d }) => ({ ...d, profiles: includeMembers && access.canRead(groupId) ? this.profiles.list(groupId) : [] })),
-      profileRefresh: includeMembers && access.managed ? { ...this.profiles.snapshot(), editable: this.profileLimitEditable } : undefined,
+      profileRefresh: includeMembers && access.managed ? { ...this.profiles.snapshot(), editable: this.configEditable } : undefined,
       config: this.onebot.prefs,
       official: access.official,
       qq: access.qq,
@@ -399,6 +419,7 @@ export class Controller {
     // Do not run the user-facing disconnect action, which disables auto-login.
     this.closing = true;
     await this.mutations;
+    this.chat.archive.stopMaintenance();
     await Promise.all([this.disconnect(), ...this.cleanups]);
     await this.drawings.idle();
     await this.schedules.close();

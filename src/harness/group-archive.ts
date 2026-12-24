@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync } from 'node:fs';
+import { readdir } from 'node:fs/promises';
+import { setImmediate as yieldTurn } from 'node:timers/promises';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { parseCommand, redactPrivateText } from './commands.js';
@@ -86,14 +88,17 @@ class RoomLog {
 
   // Prune on access in small batches so enabling retention on an old
   // installation cannot block chat while SQLite deletes the entire backlog.
+  prune(cutoff:number) {
+    return this.db.prepare('DELETE FROM messages WHERE seq IN ' +
+      '(SELECT seq FROM messages WHERE at < ? ORDER BY at LIMIT 256)').run(cutoff).changes === 256;
+  }
+
   private expire() {
     if (!this.retentionDays) return 0;
     const now = Date.now();
     const cutoff = now - this.retentionDays * 86400000;
     if (now >= this.nextPrune) {
-      const result = this.db.prepare('DELETE FROM messages WHERE seq IN ' +
-        '(SELECT seq FROM messages WHERE at < ? ORDER BY at LIMIT 256)').run(cutoff);
-      this.nextPrune = now + (result.changes === 256 ? 0 : 3600000);
+      this.nextPrune = now + (this.prune(cutoff) ? 0 : 3600000);
     }
     return cutoff;
   }
@@ -133,8 +138,8 @@ class RoomLog {
     // Limit substring searches even when no row matches. The cursor can
     // advance past an empty page without skipping the next candidate.
     const boundary = query && this.db.prepare(
-      'SELECT seq FROM messages WHERE seq<? ORDER BY seq DESC LIMIT 1 OFFSET 512',
-    ).get(before);
+      'SELECT seq FROM messages WHERE seq<? AND at>=? ORDER BY seq DESC LIMIT 1 OFFSET 512',
+    ).get(before,cutoff);
     const floor = boundary ? Number(boundary.seq) : 0;
     const rows = this.db.prepare('SELECT seq,id,sender,at,substr(body,1,4096) AS text,mentioned,' +
       '(clipped OR length(body)>4096) AS clipped,reply FROM messages WHERE seq<? AND seq>? AND at>=? ' +
@@ -167,7 +172,70 @@ export class GroupArchive {
   private warned = false;
 
   constructor(private readonly root: string, private readonly allowed: (group: string) => boolean,
-    private readonly warn: () => void, private readonly retentionDays = 0) {}
+    private readonly warn: () => void, private retentionDays = 0) {}
+
+  private maintenance?:NodeJS.Timeout;
+  private revision=0;
+
+  // Retention applies even to closed rooms. Only messages.sqlite is touched;
+  // adjacent member profiles and live model histories have separate lifetimes.
+  maintain(days=this.retentionDays) {
+    this.stopMaintenance();
+    if (days!==this.retentionDays) {
+      this.close();
+      this.retentionDays=days;
+    }
+    if (!days) return;
+    const revision=this.revision;
+    const run=async()=>{
+      await this.prune(revision);
+      if (revision===this.revision) this.maintenance=setTimeout(run,3600000).unref();
+    };
+    void run();
+  }
+
+  stopMaintenance() {
+    this.revision++;
+    clearTimeout(this.maintenance);
+  }
+
+  private async prune(revision:number) {
+    const base=join(this.root,'groups');
+    const cutoff=Date.now()-this.retentionDays*86400000;
+    try {
+      if (!lstatSync(base,{throwIfNoEntry:false})?.isDirectory()) return;
+      for (const entry of await readdir(base,{withFileTypes:true})) {
+        if (!entry.isDirectory() || !validHash.test(entry.name)) continue;
+        const folder=join(base,entry.name);
+        try {
+          let more;
+          do {
+            await yieldTurn();
+            if (revision!==this.revision) return;
+            if (!lstatSync(join(folder,'messages.sqlite'),{throwIfNoEntry:false})?.isFile()) break;
+            const room=new RoomLog(folder,this.retentionDays);
+            try { more=room.prune(cutoff); } finally { room.db.close(); }
+          } while (more);
+        } catch { this.failure(); }
+      }
+    } catch { this.failure(); }
+  }
+
+  async clear(group:string) {
+    if (!isGroup(group) || !this.allowed(group)) throw new Error('Group unavailable.');
+    const room=this.room(group);
+    const last=room.db.prepare('SELECT max(seq) AS seq FROM messages').get()?.seq;
+    if (last==null) return;
+    // Delete oldest first and never include traffic arriving during this operation.
+    for (;;) {
+      if (!this.allowed(group)) throw new Error('Group unavailable.');
+      const removed=this.room(group).db.prepare('DELETE FROM messages WHERE seq IN '+
+        '(SELECT seq FROM messages WHERE seq<=? ORDER BY seq LIMIT 256)').run(last);
+      if (removed.changes!==256 ||
+          !this.room(group).db.prepare('SELECT 1 FROM messages WHERE seq<=? LIMIT 1').get(last)) return;
+      await yieldTurn();
+    }
+  }
 
   private room(group: string) {
     const existing = this.rooms.get(group);

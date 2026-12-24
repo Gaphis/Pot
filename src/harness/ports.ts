@@ -22,7 +22,7 @@ import type { DrawingQueues, DrawingProviders } from './drawings.js';
 // Integrations supplied at the composition boundary. Each handler depends
 // on a projection of this interface, never on the Harness itself.
 export interface HarnessPorts {
-  models: Pick<ModelRouter, 'ready' | 'availableModels' | 'roleReady' | 'ask' | 'drawingText'>;
+  models: Pick<ModelRouter, 'mainModelKey' | 'ready' | 'availableModels' | 'roleReady' | 'ask' | 'drawingText'>;
   schedules?: ScheduledTasks;
   mentions?: MentionAgent;
   onlineSince?: () => number;
@@ -43,6 +43,7 @@ export interface HarnessPorts {
     progress: (value: WebProgress) => void,
   ) => Promise<WebEvidence>;
   researchInChat?: boolean;
+  researchAvailable?: ()=>boolean;
   profiles?: ProfileStore;
   memory?: MemoryWriter;
   tools?: import('./main-tools.js').MainToolRegistry;

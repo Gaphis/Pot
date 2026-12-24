@@ -19,9 +19,10 @@ export class Research {
   forSession(
     official: boolean,
     canReply: (group: string) => boolean,
-  ): Pick<HarnessPorts, 'web' | 'research' | 'researchInChat'> {
+  ): Pick<HarnessPorts, 'web' | 'research' | 'researchInChat' | 'researchAvailable'> {
     return {
       researchInChat: official,
+      researchAvailable:()=>!!this.webAgent && this.webAgent.available(),
       research: this.webAgent
         ? (group, task, signal, progress) => {
             const allowed = () => !signal.aborted && canReply(group);

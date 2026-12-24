@@ -2,16 +2,15 @@ import { lstatSync, readFileSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { mainTools } from '../harness/main-tools.js';
-import { toolPolicy, type ToolPolicy } from '../harness/tools.js';
+import { maxRegisteredTools, toolPolicy, type ToolPolicy } from '../harness/tools.js';
 import { toolName } from '../bridge/protocol.js';
-import { voiceProviders } from './local-voice.js';
 import { hash, atomicText } from './profile-store.js';
 import { InputError } from './transport/lifecycle.js';
 
 const change=z.strictObject({
   version:z.string().length(64),
   group:z.string().length(64).optional(),
-  disabled:z.array(toolName).max(16),
+  disabled:z.array(toolName).max(maxRegisteredTools),
   providers:z.record(toolName,z.string().max(160)).optional(),
 });
 type Room={key:string;groupId:string};
@@ -49,6 +48,7 @@ export class ToolSettings {
     } else {
       next.disabled=preserve(next.disabled);
       for (const [name,id] of Object.entries(data.providers ?? {})) {
+        if (id && id===next.providers[name]) continue;
         if (!Object.hasOwn(state.choices,name) || (id && !state.choices[name]!.includes(id)))
           throw new InputError('当前未配置该供应方。');
         if (id) next.providers[name]=id;
@@ -58,7 +58,4 @@ export class ToolSettings {
     atomicText(this.file,JSON.stringify({...disk,tools:next},null,2)+'\n');
     Object.assign(this.policy,next);
   }
-}
-export function providerChoices(models:string[]){
-  return {reply_voice:voiceProviders,draw:['pi',...models.map(m=>'comfyui.'+m)],web_research:['pi','searxng']};
 }

@@ -12,7 +12,8 @@ import { local } from './loopback.js';
 import { localVoice } from './local-voice.js';
 
 type Search = NonNullable<ResearchTools['search']>;
-const response = z.object({results:z.array(z.object({title:z.string(),url:z.string()}))});
+const response = z.object({results:z.array(z.unknown())});
+const searchHit = z.object({title:z.string().trim().min(1),url:z.string()});
 
 export function searxng(file:string):Search | undefined {
   let port:number;
@@ -24,12 +25,17 @@ export function searxng(file:string):Search | undefined {
     const prompt=webQuery.safeParse(query);
     if (!prompt.success) throw new BridgeError('WEBFETCH_BLOCKED','Rejected search query.');
     const path='/search?'+new URLSearchParams({format:'json',q:prompt.data});
-    const bytes=await local(port,path,AbortSignal.any([signal,AbortSignal.timeout(10000)]));
+    const bytes=await local(port,path,AbortSignal.any([signal,AbortSignal.timeout(10000)]),undefined,2*1024*1024);
     const {results}=response.parse(JSON.parse(bytes.toString()));
-    return results.flatMap(r=>{
-      const link=webLinks.element.safeParse({title:r.title.slice(0,180),url:r.url});
-      return link.success ? [link.data] : [];
-    }).slice(0,6);
+    const links=[];
+    for (const item of results) {
+      const hit=searchHit.safeParse(item).data;
+      if (!hit) continue;
+      const link=webLinks.element.safeParse({title:hit.title.slice(0,180),url:hit.url});
+      if (link.success) links.push(link.data);
+      if (links.length===6) break;
+    }
+    return links;
   };
 }
 
@@ -38,14 +44,20 @@ export function searxng(file:string):Search | undefined {
 export function toolProviders(root:string, config:Config, router:ModelRouter, enableSearch:boolean) {
   const voice=localVoice(join(root,'voice.local.json'),()=>config.tools.providers.reply_voice);
   const localSearch=searxng(join(root,'search.local.json'));
+  const selectedSearch=()=>config.tools.providers.web_research ?? 'pi';
+  const searchIds=()=>{
+    const tools=router.researchTools('availability');
+    if (!tools) return [];
+    return [...(tools.search ? ['pi'] : []),...(localSearch ? ['searxng'] : [])];
+  };
   const webAgent=enableSearch ? new WebAgent(scope=>{
     const tools=router.researchTools(scope);
     if (!tools) return;
     const search=new Providers<Search>()
       .register('pi',()=>tools.search)
       .register('searxng',()=>localSearch);
-    return {...tools,search:search.resolve(config.tools.providers.web_research ?? 'pi')};
-  }) : undefined;
+    return {...tools,search:search.resolve(selectedSearch())};
+  },searchIds,()=>searchIds().includes(selectedSearch())) : undefined;
 
   const comfy=comfyProviders(join(root,'comfyui.json'));
   const providers=new Providers<DrawingProvider>().register('pi',()=>router.drawingProvider());

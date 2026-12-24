@@ -23,6 +23,7 @@ type GatePorts = Pick<
   | 'schedules'
   | 'research'
   | 'researchInChat'
+  | 'researchAvailable'
   | 'web'
   | 'onDecision'
 >;
@@ -47,15 +48,16 @@ export class InterestGate {
     // including direct mentions and requests for retrieval.
     const gateGroup = this.ports.gateOnly?.(last.groupId);
     const gateHistory = this.history.gates.get(last.groupId);
-    const enabled = (name:string) => permitted(this.policy.tools,last.groupId,name);
+    const enabled = (name:string) => permitted(this.policy.tools,last.groupId,name,models.mainModelKey);
     context.profileEnabled = enabled('recall_memory') && this.ports.profileEnabled?.(last.groupId);
     context.scheduleEnabled = gateGroup === undefined && !!this.ports.schedules &&
       (enabled('schedule_create') || enabled('schedule_list'));
     context.detailEnabled = gateGroup === undefined && enabled('inspect_image') &&
       !!this.ports.inspect && models.roleReady('detail');
     context.researchEnabled =
-      gateGroup === undefined && enabled('web_research') && this.ports.researchInChat !== false && !!this.ports.research;
-    context.webEnabled = gateGroup === undefined && enabled('web_research') && !context.researchEnabled && !!this.ports.web;
+      gateGroup === undefined && enabled('web_research') && this.ports.researchInChat !== false &&
+      !!this.ports.research && this.ports.researchAvailable?.() !== false;
+    context.webEnabled = gateGroup === undefined && enabled('web_research') && !this.ports.research && !!this.ports.web;
     context.drawEnabled =
       gateGroup === undefined && enabled('draw') &&
       (this.ports.canDraw?.(last.groupId) ?? true) &&

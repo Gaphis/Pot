@@ -27,7 +27,8 @@ export interface ResearchTools {
 // steps renew the idle timer. No event bodies are sent back across the bridge.
 export class WebAgent {
   readonly stats={calls:0,searches:0,fetches:0,found:0,partial:0,empty:0,failed:0,blocked:0,cancelled:0};
-  constructor(private readonly tools:(scope:string)=>ResearchTools|undefined) {}
+  constructor(private readonly tools:(scope:string)=>ResearchTools|undefined,
+      readonly providerIds:()=>string[]=()=>[],readonly available:()=>boolean=()=>true) {}
 
   async run(scope:string,task:ResearchTask,signal:AbortSignal,allowed:()=>boolean,
       report:(result:SearchLog)=>void, notify?:(progress:WebProgress)=>void):Promise<WebEvidence> {

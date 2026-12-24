@@ -19,7 +19,7 @@ decorate();
 const labels = createLabels();
 const client = createClient(update);
 const connection = connectionPanel(client, labels);
-const globalPanels = [archivePanel(labels), piLogin(client), systemPanels(client, labels), interestPanel(client), restartPanel(client)];
+const globalPanels = [archivePanel(labels,client), piLogin(client), systemPanels(client, labels), interestPanel(client), restartPanel(client)];
 const overview = dashboard(labels);
 const members = memberPanel(client, labels);
 const tools = toolPanel(client,labels);

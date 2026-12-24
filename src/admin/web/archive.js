@@ -19,11 +19,29 @@ function row(item) {
   return entry;
 }
 
-export function archivePanel({ scopeTitle }) {
+export function archivePanel({ scopeTitle },client) {
   const panel = $('archivePanel'), select = $('archiveGroup'), search = $('archiveQuery');
   const rows = $('archiveRows'), status = $('archiveStatus'), older = $('archiveOlder');
   const latest = $('archiveLatest');
-  let signature, before, pending;
+  const days=$('archiveDays'),save=$('archiveSave');
+  let signature, before, pending, currentDays;
+  days.oninput=()=>{save.disabled=!days.value || Number(days.value)===currentDays;};
+  $('archiveSettings').onsubmit=async e=>{
+    e.preventDefault();
+    const next=Number(days.value);
+    if (!days.value || !Number.isInteger(next) || next<0 || next>3650 || next===currentDays) return;
+    if (next && (!currentDays || next<currentDays) &&
+        !confirm('将清理全部群中超过 '+next+' 天的消息记录，包括已撤权和已退出的群。操作不可撤销，确认继续？')) return;
+    await client.act('archive-retention',{previous:currentDays,next,confirmed:true},'保留设置已保存');
+  };
+  $('archiveClear').onclick=async()=>{
+    const group=select.value;
+    const name=select.options[select.selectedIndex]?.textContent ?? '';
+    if (!group || !confirm('确定清空「'+name+'」的全部本机消息存档？包括搜索结果之外的记录。画像和模型上下文不受影响。操作不可撤销。')) return;
+    clear();
+    if (await client.act('archive-clear',{group,confirmed:true},'所选群存档已清空') && group===select.value)
+      await read();
+  };
   function clear() {
     pending?.abort();
     pending = undefined;
@@ -68,8 +86,17 @@ export function archivePanel({ scopeTitle }) {
   older.onclick = () => read(before);
   latest.onclick = () => read();
   return state => {
+    $('archiveSettings').hidden=!state.archiveEditable;
+    const changed=currentDays!==undefined && currentDays!==state.archiveRetentionDays;
+    if (currentDays!==state.archiveRetentionDays) {
+      currentDays=state.archiveRetentionDays;
+      days.value=String(currentDays);
+      days.oninput();
+      clear();
+      signature=undefined;
+    }
     $('archiveRetention').textContent = state.archiveRetentionDays
-      ? '本机保留最近 ' + state.archiveRetentionDays + ' 天的正文，访问时分批清理过期记录。'
+      ? '本机保留最近 ' + state.archiveRetentionDays + ' 天的正文，定期分批清理过期记录。'
       : '正文长期保存在本机。';
     const groups = (state.archiveGroups ?? []).map(g => [g.key, g.label || scopeTitle(g.scope)]);
     const key = JSON.stringify(groups);
@@ -84,6 +111,7 @@ export function archivePanel({ scopeTitle }) {
     $('archiveForm').hidden = !groups.length;
     if (current && groups.some(([id]) => id === current)) {
       select.value = current;
+      if (changed && panel.open) void read();
       return;
     }
     clear();

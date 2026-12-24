@@ -64,10 +64,11 @@ export class DrawingHandler {
     delegation?: { ack: string; history: GateHistory; mode: 'generate' | 'edit'; trackReply: SelectedTurn['trackReply'] },
   ): Promise<Outcome> {
     signal.throwIfAborted();
-    if (!permitted(this.config.tools,request.groupId,'draw') || !(this.ports.canDraw?.(request.groupId) ?? true))
+    if (!permitted(this.config.tools,request.groupId,'draw',this.ports.models.mainModelKey) || !(this.ports.canDraw?.(request.groupId) ?? true))
       return 'skipped';
     const originalProvider=this.config.tools.providers.draw;
-    const selected = !request.model && this.queues.defaultModel;
+    const usesDefault=!request.model;
+    const selected = usesDefault && this.queues.defaultModel;
     if (selected) {
       if (!access?.registered()) {
         if (this.ports.canDraw?.(request.groupId) ?? true)
@@ -85,11 +86,10 @@ export class DrawingHandler {
         throw new BridgeError('QQ_REPLY_EXPIRED', 'Passive drawing reply expired.');
     };
     checkWindow();
-    const loadReference = this.queues.acceptsReference(request) ? access?.loadReference : undefined;
-    const prepared = await this.queues.prepare(request, signal, !!loadReference);
-    signal.throwIfAborted();
+    const supportsReference=this.queues.acceptsReference(request);
+    const loadReference = supportsReference ? access?.loadReference : undefined;
     const allowed = () =>
-      permitted(this.config.tools,groupId,'draw') &&
+      permitted(this.config.tools,groupId,'draw',this.ports.models.mainModelKey) &&
       this.ports.gateOnly?.(groupId) === undefined &&
       (!model || !!access?.registered()) &&
       (this.ports.canDraw?.(groupId) ?? true);
@@ -121,8 +121,17 @@ export class DrawingHandler {
       if (message && image && allowed()) await this.indexImage(message, image.data, abort);
     };
     const text = (content: string): Segment => ({ type: 'text', text: content });
+    if (!allowed()) return 'skipped';
+    if (usesDefault && !supportsReference && (delegation?.mode==='edit' || access?.loadReference ||
+        access?.referenceKind==='current' || access?.referenceKind==='quote')) {
+      await send([text('当前默认绘图模型不支持改图，可以改用支持参考图的模型。')],1,signal,true);
+      return 'replied';
+    }
+    const prepared = await this.queues.prepare(request, signal, !!loadReference);
+    signal.throwIfAborted();
+    if (!allowed() || (usesDefault && originalProvider!==this.config.tools.providers.draw)) return 'skipped';
     if (
-      (!model || selected) &&
+      usesDefault &&
       (request.prompt.length > 12000 ||
         access?.referenceKind === 'multiple' ||
         (delegation?.mode === 'edit' && !loadReference) ||
@@ -158,7 +167,6 @@ export class DrawingHandler {
         return { text: fallback[stage], description: cached };
       }
     };
-    if (!allowed() || originalProvider!==this.config.tools.providers.draw) return 'skipped';
     const ticket = this.queues.offer(
       prepared,
       allowed,

@@ -390,8 +390,12 @@ test('a false local voice dependency is corrected before delivery without forcin
 });
 
 test('speech requests queue across groups, obey revocation and fall back only at capacity',async()=>{
+  const turn=mainTools.resolve({triggers:[{groupId:room}],voiceEnabled:true},config.tools,'fixture');
+  const bind=text=>turn.bind({name:'reply_voice',arguments:{text}});
+  assert.equal(bind('a'.repeat(120)).name,'reply_voice');
   for(const text of ['a\u0000b','x\u007fy','a'.repeat(121)])
-    assert.equal(answerSchema.safeParse({voice:true,text}).success,false);
+    assert.throws(()=>bind(text),{code:'INVALID_MAIN_SCHEMA'});
+  assert.equal(answerSchema.safeParse({voice:true,text:'普通语句'}).success,false);
   const start=Promise.withResolvers(),finish=Promise.withResolvers();
   const calls=[],sent=[];
   const host=new Harness(config,{

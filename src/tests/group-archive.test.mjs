@@ -173,10 +173,23 @@ test('QQ archive follows read permissions, includes voice and confirmed response
   await mode(false,false);
   push('revoked','no');
   assert.throws(rows);
+  await assert.rejects(panel.action('archive-clear',{...query,confirmed:true}),/授权/);
   await mode(true,false);
   assert.equal(rows().length,5);
   assert.throws(()=>panel.groupMessages({group:'../other'}));
   assert.throws(()=>panel.groupMessages({...query,limit:101}));
+  await assert.rejects(panel.action('archive-clear',query));
+  assert.equal(rows().length,5);
+  await panel.action('archive-clear',{...query,confirmed:true});
+  assert.equal(rows().length,0);
+  push('retained','retained after leaving');
+  await panel.live.flush();
+  hooks.membership('G',false);
+  assert.throws(rows);
+  await panel.action('qq-forget',{});
+  assert.throws(rows);
+  const stored=open(t,join(dir,'memory'));
+  assert.deepEqual(stored.page(group).items.map(m=>m.text),['retained after leaving']);
 });
 
 test('group retention is opt-in, prunes attached rows and bounds stored text and sparse search pages',t=>{
@@ -203,4 +216,48 @@ test('group retention is opt-in, prunes attached rows and bounds stored text and
   const second=kept.page(group,{before:first.before,query:'find this'});
   assert.deepEqual(second.items.map(r=>r.text),['find this']);
   assert.equal(second.before,undefined);
+});
+
+test('archive search excludes expired rows from the 512-message boundary before the backlog is purged',t=>{
+  const dir=folder(t);
+  const store=open(t,dir);
+  store.receive(message('match','visible'));
+  const old=Date.now()-10*86400000;
+  for(let i=0;i<900;i++)store.receive(message(i,'expired',{timestamp:old}));
+  store.close();
+  const current=new GroupArchive(dir,()=>true,()=>assert.fail('storage'),2);
+  t.after(()=>current.close());
+  const page=current.page(group,{query:'visible'});
+  assert.deepEqual(page.items.map(m=>m.text),['visible']);
+  assert.equal(page.before,undefined);
+});
+
+test('confirmed clear removes one group including media, preserving traffic arriving between batches',async t=>{
+  const dir=folder(t),archive=open(t,dir);
+  const other='qq:123:group:H';
+  archive.receive(message('other','second room',{groupId:other}));
+  for(let i=0;i<270;i++)archive.receive(message(i,'clear',{attachments:[{id:'pic',kind:'image'}]}));
+  const pending=archive.clear(group);
+  archive.receive(message('later','new traffic'));
+  await pending;
+  assert.deepEqual(archive.page(group).items.map(r=>r.text),['new traffic']);
+  assert.equal(archive.rooms.get(group).db.prepare('SELECT count(*) AS n FROM media').get().n,0);
+  assert.equal(archive.page(other).items[0].text,'second room');
+});
+
+test('retention maintenance prunes closed groups without granting read access or clearing profile data',async t=>{
+  const dir=folder(t),archive=open(t,dir);
+  const {setTimeout:delay}=await import('node:timers/promises');
+  const folderPath=join(dir,'groups',hash(group)),profile=join(folderPath,'state.sqlite');
+  archive.receive(message('old','expired',{timestamp:Date.now()-10*86400000}));
+  archive.receive(message('new','keep'));
+  writeFileSync(profile,'separate');
+  archive.close(group);
+  const cleanup=open(t,dir,()=>false);
+  t.after(()=>cleanup.stopMaintenance());
+  cleanup.maintain(7);
+  assert.throws(()=>cleanup.page(group));
+  for(let i=0;i<100 && archive.page(group).items.length>1;i++)await delay(5);
+  assert.deepEqual(archive.page(group).items.map(m=>m.text),['keep']);
+  assert.equal(readFileSync(profile,'utf8'),'separate');
 });

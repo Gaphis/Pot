@@ -1,3 +1,4 @@
+import { backgroundTool, deliveredText } from './tool-results.js';
 import type { MainAnswer } from '../models/output.js';
 import { BridgeError, webQuery } from '../../bridge/protocol.js';
 import { answerSchema, structured, type ContextInput } from '../agents.js';
@@ -12,7 +13,7 @@ import { spokenTime, type ScheduleFeedback, type ScheduleTool } from '../timing.
 
 type SchedulePorts = Pick<
   HarnessPorts,
-  'models' | 'schedules' | 'research' | 'output' | 'gateOnly' | 'canReply' | 'tools'
+  'models' | 'schedules' | 'research' | 'researchAvailable' | 'output' | 'gateOnly' | 'canReply' | 'tools'
 >;
 
 export class ScheduledReplies {
@@ -113,8 +114,8 @@ export class ScheduledReplies {
   }
 
   // Scheduled turns have no authority to impersonate a new QQ message.
-  // Only an isolated Main call and one public research delegation are available.
-  private async timedAnswer(job: TimedJob, signal: AbortSignal) {
+  // Only explicitly scheduled tools can run, followed by a text-only result if needed.
+  private async timedAnswer(job: TimedJob, signal: AbortSignal):Promise<Segment[]> {
     const message = messageSchema.parse({
       id: job.id,
       groupId: job.groupId,
@@ -129,7 +130,7 @@ export class ScheduledReplies {
       triggers: [message],
       tools:this.ports.tools,
       scheduled: true,
-      researchEnabled: !!this.ports.research,
+      researchEnabled: !!this.ports.research && this.ports.researchAvailable?.() !== false,
     };
     const ask = async ():Promise<MainAnswer> => {
       signal.throwIfAborted();
@@ -139,20 +140,21 @@ export class ScheduledReplies {
     let answer = await ask();
     if (answer.tool) {
       const allowed=()=>this.ports.gateOnly?.(job.groupId)===undefined && (this.ports.canReply?.(job.groupId) ?? true);
-      await answer.tool.invoke({
-        groupId:job.groupId,triggers:context.triggers,allowed,signal,
-        actions:{research:async task=>{
+      const segments=await backgroundTool(answer.tool,context,signal,allowed,{
+        research:async task=>{
           context.web=this.ports.research && webQuery.safeParse(task.prompt).success &&
             (!task.url || includesPage(job.text,task.url))
             ? await this.ports.research(job.groupId,task,signal,()=>{}) : {status:'blocked',sources:[]};
           return 'observed';
-        }},
+        },
       });
+      if (segments) return segments;
+      if (!allowed()) throw new BridgeError('QQ_DENIED','Scheduled delivery no longer permitted.');
       answer = await ask();
     }
     if (!answer.text || answer.tool)
       throw new BridgeError('INVALID_MAIN_SCHEMA', 'Invalid scheduled response.');
-    return answer.text;
+    return [{type:'text',text:answer.text}];
   }
 
   async run(job: TimedJob, signal: AbortSignal, save: (text: string) => void) {
@@ -163,11 +165,11 @@ export class ScheduledReplies {
         throw new BridgeError('QQ_DENIED', 'Scheduled delivery no longer permitted.');
     };
     check();
-    let text = job.text;
+    let segments: Segment[] = [{type:'text',text:job.text}];
     if (job.kind === 'agent') {
       const work = this.background.schedule('direct', groupId, [], async (abort) => {
         check();
-        text = await this.timedAnswer(job, AbortSignal.any([signal, abort]));
+        segments = await this.timedAnswer(job, AbortSignal.any([signal, abort]));
         return 'observed';
       });
       const stop = () => this.background.cancel(work.id);
@@ -181,15 +183,16 @@ export class ScheduledReplies {
       }
     }
     check();
-    const content = text;
+    const content = deliveredText(segments);
+    if (!content.trim()) throw new BridgeError('TOOL_RESULT','Empty scheduled delivery.');
     save(content);
-    const segments: Segment[] = [{ type: 'text', text: content }];
     const target =
       job.replyTo && job.expires && Date.now() < job.expires
         ? { replyToId: job.replyTo, sequence: 2 as const }
         : { proactive: true as const };
     const history = this.history.mainFor(groupId);
     const receipt = await this.ports.output.send({ groupId, ...target, sourceIds: [], segments }, signal);
-    this.history.delivered(groupId, history, receipt, content, target.replyToId);
+    this.history.delivered(groupId, history, receipt, content, target.replyToId,
+      segments.flatMap(s=>s.type==='asset' ? [s.asset] : []));
   }
 }

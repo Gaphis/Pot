@@ -122,7 +122,8 @@ test('hot-swapping loopback speech and search preserves tool inputs without fall
     if(req.url==='/v1/audio/voices')return res.end('{"voices":["demo"]}');
     if(req.url.startsWith('/search?')){
       calls.push(req.url);
-      return res.end(JSON.stringify({results:[{title:'bad',url:'http://127.0.0.1/test'},
+      return res.end(JSON.stringify({padding:'x'.repeat(400000),results:[null,{title:null,url:'https://bad.example.org'},
+        {title:'bad',url:'http://127.0.0.1/test'},
         {title:'docs',url:'https://example.org/page'}]}));
     }
     let body='';
@@ -134,7 +135,8 @@ test('hot-swapping loopback speech and search preserves tool inputs without fall
   await once(local,'listening');
   t.after(()=>{local.closeAllConnections();local.close();rmSync(root,{force:true,recursive:true});});
   const {port}=local.address();
-  writeFileSync(join(root,'voice.local.json'),JSON.stringify({enabled:true,port,model:'demo-tts',voice:'demo'}));
+  writeFileSync(join(root,'voice.local.json'),JSON.stringify({enabled:true,port,voice:'demo',
+    profiles:{'openai-compatible':{port,model:'demo-tts',voice:'demo'}}}));
   writeFileSync(join(root,'search.local.json'),JSON.stringify({searxng:{port}}));
   const cfg=config(),router={researchTools:()=>({
     search:async()=>[{url:'https://example.org/pi'}],
@@ -192,4 +194,249 @@ test('drawing provider selection changes dynamically, keeps grants, dimensions a
   assert.equal(declarations[1],undefined);
   assert.deepEqual(sent.filter(r=>r.replyToId==='second').map(r=>r.sequence),[1,2]);
   assert.equal(sent.at(-2).segments[0].text,'drawing');
+});
+
+test('deferred work owns its timeout after queueing, cannot replay and still observes revocation',async t=>{
+  const foreground=new AbortController();
+  const ctx={...controller(),signal:foreground.signal};
+  const clocks=[];
+  t.mock.method(AbortSignal,'timeout',ms=>{
+    assert.equal(ms,250);
+    const clock=new AbortController();
+    clocks.push(clock);
+    return clock.signal;
+  });
+  const policy=toolPolicy.parse({});
+  let runs=0;
+  const spec={...definition,timeoutMs:250,execute:()=>({
+    kind:'defer',name:'later',acknowledgement:'ack',run:async signal=>{
+      signal.throwIfAborted();
+      runs++;
+      if (runs===2) clocks.at(-1).abort(new DOMException('expired','TimeoutError'));
+      return [{type:'text',text:'complete'}];
+    },
+  })};
+  for (const timeoutMs of [-1,0,1.2,300001,Infinity])
+    assert.throws(()=>new ToolRegistry().register({...spec,timeoutMs}),/timeout/);
+  const registry=new ToolRegistry().register(spec);
+  const start=()=>registry.resolve(input,policy,'test').bind(call).invoke(ctx);
+  const a=await start(),b=await start(),c=await start(),d=await start();
+  for (const clock of clocks) clock.abort();
+  foreground.abort();
+  const worker=new AbortController();
+  assert.deepEqual(await a.run(worker.signal,()=>{}),[{type:'text',text:'complete'}]);
+  await assert.rejects(a.run(worker.signal,()=>{}),{code:'INVALID_MAIN_SCHEMA'});
+  await assert.rejects(b.run(worker.signal,()=>{}),{name:'TimeoutError'});
+  await assert.rejects(c.run(AbortSignal.abort(),()=>{}),{name:'AbortError'});
+  policy.disabled=['demo'];
+  await assert.rejects(d.run(worker.signal,()=>{}),{code:'INVALID_MAIN_SCHEMA'});
+  assert.equal(runs,2);
+});
+
+test('tool registration and per-request limits are independent and checked after policy filtering',()=>{
+  const registry=new ToolRegistry();
+  const add=i=>registry.register({...definition,name:'tool'+i,execute:()=>{},internal:i>=17});
+  for (let i=0;i<64;i++) add(i);
+  assert.throws(()=>add(64),/full/);
+  const policy=toolPolicy.parse({});
+  assert.throws(()=>registry.resolve(input,policy,'model'),{code:'TOOL_LIMIT'});
+  policy.disabled=['tool0'];
+  assert.equal(registry.resolve(input,policy,'model').specs.length,16);
+  assert.equal(registry.resolve(input,policy,'model',true).specs.length,47);
+});
+
+for (const phase of ['followUp','scheduled']) for (const kind of ['deliver','feedback','defer'])
+  test(phase+' consumes a custom '+kind+' result once without another receipt or recursive tool',async()=>{
+    const cfg=config(),sent=[],saved=[],calls=[];
+    let runs=0;
+    const segments=[{type:'text',text:kind}];
+    const tools=createMainTools().register({...definition,phases:[phase],execute:()=>{
+      runs++;
+      if (kind==='deliver') return {kind,segments};
+      if (kind==='feedback') return {kind,data:{summary:'verified'}};
+      return {kind,name:'queued',acknowledgement:'unexpected second receipt',run:async()=>segments};
+    }});
+    const models=new ModelRouter(cfg,'deepseek',{deepseek:{async complete(req){
+      if (req.role==='interest')return gate(true,'直接请求',true);
+      const data=JSON.parse(req.content);
+      calls.push({data,specs:req.tools});
+      if (data.toolFeedback) return {text:'{"text":"feedback"}'};
+      return tool('demo',{value:'ok'});
+    }}});
+    const host=new Harness(cfg,{models,tools,profiles:{async get(){return 'profile';}},
+      output:{async send(r){sent.push(r);}}});
+    if (phase==='scheduled') {
+      await host.runScheduled({kind:'agent',groupId,id:'timer',text:'task'},controller().signal,s=>saved.push(s));
+      assert.deepEqual(saved,[kind]);
+    } else {
+      host.receive({...input.triggers[0],mentionedBot:true});
+      await host.flush();
+      assert.deepEqual(sent.map(r=>r.sequence),[1,2]);
+    }
+    assert.equal(runs,1);
+    assert.equal(calls.length,kind==='feedback'?2:1);
+    assert.deepEqual(calls[0].specs.map(t=>t.name),['demo']);
+    if (kind==='feedback') {
+      assert.equal(calls[1].specs,undefined);
+      assert.deepEqual(calls[1].data.toolFeedback,{name:'demo',data:{summary:'verified'}});
+    }
+    assert.equal(sent.length,phase==='scheduled'?1:2);
+    assert.deepEqual(sent.at(-1).segments,segments);
+  });
+
+test('Main model restrictions apply before gate hints, internal retrieval, and drawing commands',async()=>{
+  const cfg=config(),effects=[],requests=[],sent=[];
+  const models=new ModelRouter(cfg,'deepseek',{deepseek:{async complete(req){
+    requests.push({role:req.role,system:req.system,tools:req.tools,data:JSON.parse(req.content)});
+    if(req.role==='interest')return {text:JSON.stringify({reply:true,reason:'直接请求',needRag:true,
+      imageQuery:{source:1,images:'all',intent:'detail'}})};
+    return {text:'{"text":"done"}'};
+  }}});
+  cfg.tools.byModel[models.mainModelKey]={deny:['draw','web_research','inspect_image','recall_memory','schedule_create','schedule_list']};
+  const bot=new Harness(cfg,{models,profileEnabled:()=>true,
+    profiles:{get:async()=>effects.push('profile')},search:{search:async()=>effects.push('search')},
+    inspect:async()=>effects.push('inspect'),research:async()=>effects.push('web'),
+    draw:{codex:{generate:async()=>effects.push('draw')}},
+    output:{async send(r){sent.push(r);}}});
+  bot.receive({...input.triggers[0],mentionedBot:true,attachments:[{id:'photo',kind:'image'}]});
+  await bot.flush();
+  bot.receive({...input.triggers[0],id:'cmd',text:'/draw test'});
+  await bot.flush();
+  assert.deepEqual(effects,[]);
+  assert.deepEqual(requests.map(r=>r.role),['interest','main']);
+  assert.equal(requests[0].data.imageOptions,undefined);
+  assert.doesNotMatch(requests[0].system,/imageOptions|明确请你查网页|生成图片/);
+  assert.equal(requests[1].tools,undefined);
+  assert.equal(sent.length,1);
+});
+
+test('an invalid initial voice choice recovers in place, with independent ports and no cross-protocol fallback',async t=>{
+  const {localVoice}=await import('../../bin/admin/local-voice.js');
+  const root=mkdtempSync(join(tmpdir(),'pot-tts-port-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const calls=[];
+  async function start(id) {
+    const server=createServer(async(req,res)=>{
+      calls.push([id,req.url]);
+      if(req.url==='/v1/models')return res.end('{"data":[{"id":"qwen3-tts","root":"voice-Base"}]}');
+      if(req.url==='/v1/audio/voices')return res.end('{"voices":["first"]}');
+      let raw='';
+      for await(const part of req)raw+=part;
+      calls.at(-1).push(JSON.parse(raw).voice);
+      res.end(fixture());
+    });
+    server.listen(0,'127.0.0.1');
+    await once(server,'listening');
+    t.after(()=>server.close());
+    return server.address().port;
+  }
+  const port=await start('qwen'),second=await start('compatible');
+  const file=join(root,'voice.local.json');
+  const base={enabled:true,port,voice:'first'};
+  writeFileSync(file,JSON.stringify(base));
+  const single=localVoice(file,()=>'openai-compatible');
+  assert.equal(single.available(),false);
+  await assert.rejects(single.synthesize('test',controller().signal),{code:'VOICE_SERVICE'});
+  assert.deepEqual(calls,[]);
+  writeFileSync(file,JSON.stringify({...base,profiles:{'openai-compatible':{port:second,voice:'second'}}}));
+  let selected='absent';
+  const voice=localVoice(file,()=>selected);
+  assert.equal(voice.available(),false);
+  selected='qwen3-tts';
+  assert.equal(voice.available(),true);
+  await voice.synthesize('first call',controller().signal);
+  selected='openai-compatible';
+  await voice.synthesize('next call',controller().signal);
+  assert.deepEqual(calls,[['qwen','/v1/models'],['qwen','/v1/audio/voices'],['qwen','/v1/audio/speech','first'],
+    ['compatible','/v1/audio/speech','second']]);
+});
+
+test('missing search config suppresses the tool and rejects selection until an available provider is chosen',async t=>{
+  const {Research}=await import('../../bin/admin/session/research.js');
+  const root=mkdtempSync(join(tmpdir(),'pot-provider-config-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  writeFileSync(join(root,'voice.local.json'),JSON.stringify({enabled:false,port:8091,voice:''}));
+  const cfg=config(),calls=[];
+  const models=new ModelRouter(cfg,'deepseek',{deepseek:{async complete(r){
+    calls.push(r);
+    if(r.role==='interest') return gate(true,'直接请求');
+    return {text:'{"text":"done"}'};
+  }}});
+  models.researchTools=()=>({search:async()=>[]});
+  cfg.tools.providers.web_research='searxng';
+  const {webAgent}=toolProviders(root,cfg,models,true);
+  assert.deepEqual(webAgent.providerIds(),['pi']);
+  const research=new Research({},models,webAgent);
+  const bot=new Harness(cfg,{models,...research.forSession(true,()=>true),output:{async send(){}}});
+  const ask=async id=>{bot.receive({...input.triggers[0],id,mentionedBot:true});await bot.flush();};
+  await ask('before');
+  assert.equal(calls[1].tools,undefined);
+  assert.doesNotMatch(calls[0].system,/明确请你查网页/);
+  cfg.tools.providers.web_research='pi';
+  await ask('after');
+  assert.deepEqual(calls.at(-1).tools.map(t=>t.name),['web_research']);
+});
+
+test('a default model without reference support never advertises an edit or asks for a re-upload',async()=>{
+  const cfg=config(),requests=[],sent=[];
+  const model='local';
+  cfg.tools.providers.draw='comfyui.local';
+  const providers=new Providers().register('comfyui.local',()=>({
+    supportsReference:false,prepare:()=>assert.fail('unsupported edit'),generate:()=>assert.fail('unexpected drawing'),
+  }));
+  const models=new ModelRouter(cfg,'deepseek',{deepseek:{async complete(r){
+    if (r.role==='interest') return gate(true,'直接请求');
+    requests.push(r);
+    return {text:'{"text":"不支持改图"}'};
+  }}});
+  const host=new Harness(cfg,{models,draw:{providers,defaultId:'comfyui.local',named:new Map([[model,'comfyui.local']])},
+    output:{async send(r){sent.push(r);}}});
+  const access={registered:()=>true,referenceKind:'quote',loadReference:()=>assert.fail('unexpected download')};
+  host.receive({...input.triggers[0],id:'a',mentionedBot:true,text:'帮我改图'},undefined,access);
+  await host.flush();
+  assert.equal(requests[0].tools,undefined);
+  assert.deepEqual(JSON.parse(requests[0].content).unsupportedEdits,[0]);
+  assert.match(requests[0].system,/不支持改图/);
+  host.receive({...input.triggers[0],id:'cmd',text:'/draw test'},undefined,access);
+  await host.flush();
+  assert.match(sent.at(-1).segments[0].text,/不支持改图/);
+  assert.doesNotMatch(sent.at(-1).segments[0].text,/重新/);
+});
+
+test('changing the default provider during preflight does not cancel an explicit named command',async()=>{
+  const cfg=config(),started=Promise.withResolvers(),release=Promise.withResolvers(),jobs=[];
+  const endpoint={
+    async prepare(prompt){started.resolve();await release.promise;return {prompt,size:{width:640,height:640}};},
+    async generate(req){jobs.push(req.model);return Buffer.from('89504e470d0a1a0a','hex');},
+  };
+  const host=new Harness(cfg,{models:new ModelRouter(cfg,'deepseek',{}),
+    draw:{endpoints:new Map([['demo',endpoint]])},output:{async send(){}}});
+  host.receive({...input.triggers[0],text:'/draw #demo 640x640 sky'},undefined,{registered:()=>true});
+  await started.promise;
+  cfg.tools.providers.draw='comfyui.other';
+  release.resolve();
+  await host.flush();
+  assert.deepEqual(jobs,['demo']);
+});
+
+test('direct tool settings save preserves allow rules, scopes changes and clears the provider override',async t=>{
+  const {ToolSettings}=await import('../../bin/admin/tool-settings.js');
+  const {readFileSync}=await import('node:fs');
+  const root=mkdtempSync(join(tmpdir(),'pot-tools-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const file=join(root,'harness.json'),key='b'.repeat(64);
+  const policy=toolPolicy.parse({providers:{reply_voice:'qwen3-tts'},byGroup:{[groupId]:{allow:['reply_voice','draw']}}});
+  writeFileSync(file,JSON.stringify({tools:policy,extra:'keep'}));
+  const manager=new ToolSettings(policy,file,()=>[{key,groupId}],()=>({reply_voice:['qwen3-tts']}));
+  const change={version:manager.snapshot().version,disabled:['draw'],group:key};
+  assert.throws(()=>manager.save({...change,providers:{reply_voice:''}}));
+  manager.save(change);
+  assert.deepEqual(policy.byGroup[groupId],{allow:['reply_voice','draw'],deny:['draw']});
+  assert.deepEqual(policy.disabled,[]);
+  assert.throws(()=>manager.save(change),/已变化/);
+  const version=manager.snapshot().version;
+  assert.throws(()=>manager.save({version,disabled:[],providers:{reply_voice:'not-enabled'}}));
+  manager.save({version,disabled:[],providers:{reply_voice:''}});
+  assert.deepEqual(policy.providers,{});
+  assert.deepEqual(JSON.parse(readFileSync(file)),{tools:policy,extra:'keep'});
 });

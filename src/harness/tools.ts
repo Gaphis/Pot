@@ -1,11 +1,12 @@
 import { z } from 'zod';
-import { BridgeError, toolName, toolSpecSchema, type ToolSpec, type ToolCall } from '../bridge/protocol.js';
+import { BridgeError, maxTurnTools, toolName, toolSpecSchema, type ToolSpec, type ToolCall } from '../bridge/protocol.js';
 import type { ContextInput } from './agents.js';
 import type { Message, Segment } from './contracts.js';
 import type { Progress } from './delegations.js';
 import type { Outcome } from './scheduler.js';
 import { Providers } from './providers.js';
 
+export const maxRegisteredTools = 64;
 const rule = z.strictObject({
   allow: z.array(toolName).optional(),
   deny: z.array(toolName).optional(),
@@ -75,7 +76,7 @@ export class ToolRegistry<A = object> {
 
   register<T>(definition: ToolDefinition<T,A>) {
     const {name,description,schema,promptHint,timeoutMs} = definition;
-    if (this.entries.has(name) || this.entries.size >= 16) throw new Error('Duplicate tool or registry full.');
+    if (this.entries.has(name) || this.entries.size >= maxRegisteredTools) throw new Error('Duplicate tool or registry full.');
     if (timeoutMs !== undefined && (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 300000))
       throw new Error('Invalid tool timeout.');
     const {$schema,...parameters} = z.toJSONSchema(schema,{target:'draft-7',io:'input'});
@@ -97,24 +98,29 @@ export class ToolRegistry<A = object> {
         return {name,active,async invoke(context) {
           if (used) invalidTool();
           used=true;
-          const signal=timeoutMs ? AbortSignal.any([context.signal,AbortSignal.timeout(timeoutMs)]) : context.signal;
-          const guard=()=>{
+          const deadline=(parent:AbortSignal)=>timeoutMs
+            ? AbortSignal.any([parent,AbortSignal.timeout(timeoutMs)]) : parent;
+          const guard=(signal:AbortSignal)=>{
             signal.throwIfAborted();
             if (!active()) invalidTool();
             if (!context.allowed() || context.groupId !== input.triggers[0]?.groupId)
               throw new BridgeError('QQ_DENIED','Tool permission revoked.');
           };
-          guard();
+          const signal=deadline(context.signal);
+          guard(signal);
           const result=await execute(args.data,{...context,signal,triggers:input.triggers});
-          if (result.kind !== 'handled') guard();
+          if (result.kind !== 'handled') guard(signal);
           if (result.kind !== 'defer') return result;
+          // The worker owns cancellation once admitted. Waiting for the
+          // acknowledgement and the queue consumes none of its runtime.
+          let started=false;
           return {...result,run:async (abort,progress)=>{
-            abort.throwIfAborted();
-            guard();
-            const deadline=timeoutMs ? AbortSignal.any([abort,signal]) : abort;
-            const segments=await result.run(deadline,progress);
-            deadline.throwIfAborted();
-            guard();
+            if (started) invalidTool();
+            started=true;
+            const worker=deadline(abort);
+            guard(worker);
+            const segments=await result.run(worker,progress);
+            guard(worker);
             return segments;
           }};
         }};
@@ -132,6 +138,8 @@ export class ToolRegistry<A = object> {
     const eligible=(entry:Registered<A>)=>entry.internal===internal && (internal || (!input.toolFeedback && !input.web)) &&
       permitted(policy,group,entry.spec.name,model) && entry.available(input,policy.providers[entry.spec.name]);
     const entries=[...this.entries.values()].filter(eligible);
+    if (!internal && entries.length>maxTurnTools)
+      throw new BridgeError('TOOL_LIMIT','Too many tools enabled for this turn.');
     const specs=entries.map(e=>e.spec);
     const providers=new Map(specs.map(s=>[s.name,policy.providers[s.name]]));
     return {
