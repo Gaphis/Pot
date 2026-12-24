@@ -1,0 +1,188 @@
+import { BridgeError, webQuery } from '../../bridge/protocol.js';
+import { answerSchema, structured, type ContextInput } from '../agents.js';
+import { messageSchema, type Message, type Segment } from '../contracts.js';
+import type { Conversations } from './conversations.js';
+import { GateHistory } from '../gate-history.js';
+import { pagesIn, includesPage } from './page-targets.js';
+import type { HarnessPorts } from '../ports.js';
+import type { Scheduler } from '../scheduler.js';
+import type { TimedJob } from '../scheduled-tasks.js';
+import { spokenTime, type ScheduleFeedback, type ScheduleTool } from '../timing.js';
+
+type SchedulePorts = Pick<
+  HarnessPorts,
+  'models' | 'schedules' | 'research' | 'output' | 'gateOnly' | 'canReply'
+>;
+
+export class ScheduledReplies {
+  constructor(
+    private readonly ports: SchedulePorts,
+    private readonly background: Scheduler,
+    private readonly history: Pick<Conversations, 'main' | 'delivered'>,
+  ) {}
+  // A management request gets exactly one scoped lookup and at most one
+  // mutation. No tool arguments or internal keys are appended to chat history.
+  async handle(
+    sender: Message,
+    action: ScheduleTool,
+    context: ContextInput,
+    history: GateHistory,
+    signal: AbortSignal,
+    allowed: () => boolean,
+  ): Promise<string> {
+    const tasks = this.ports.schedules!;
+    const check = () => {
+      signal.throwIfAborted();
+      if (!allowed()) throw new BridgeError('QQ_DENIED', 'Schedule access revoked.');
+    };
+    const follow = async (feedback: ScheduleFeedback, manage = false) => {
+      check();
+      const result = await this.ports.models.ask(
+        'main',
+        {
+          kind: context.kind,
+          triggers: context.triggers,
+          mainHistory: history,
+          scheduleEnabled: manage,
+          scheduleFeedback: feedback,
+        },
+        signal,
+      );
+      check();
+      return result.answer ?? structured(result.text, answerSchema, true);
+    };
+    const clean = (s: string) => !!s.trim() && !/(?:\/tasks\b|#?[a-f0-9]{10}\b|任务编号|schedule_)/i.test(s);
+    const call = (tool: ScheduleTool): ScheduleFeedback => {
+      check();
+      if ('text' in tool && tool.text && pagesIn(tool.text).some((url) => !includesPage(sender.text, url))) {
+        return { action: tool.action, message: '请在这条消息里直接贴出想要定时查看的公开链接。' };
+      }
+      const { id: _, ...result } = tasks.invoke(sender, tool);
+      return result;
+    };
+    if ('id' in action) {
+      // Older providers may try a guessed ID. Always look up actual candidates.
+      action = { action: 'list', source: action.source, purpose: action.action };
+    }
+    let feedback = call(action);
+    if (feedback.action === 'list') {
+      if (!feedback.entries?.length) return feedback.message;
+      const manage = !!feedback.purpose && feedback.purpose !== 'list';
+      const clarification = '你指的是哪一项？可以告诉我时间或要做的事。';
+      try {
+        const answer = await follow(feedback, manage);
+        const tool = answer.schedule;
+        if (!tool) return clean(answer.text) ? answer.text : manage ? clarification : feedback.message;
+        if (
+          !manage ||
+          !('id' in tool) ||
+          tool.action !== feedback.purpose ||
+          tool.source !== action.source ||
+          !feedback.entries.some((row) => row.id === tool.id)
+        )
+          return clarification;
+        feedback = call(tool);
+      } catch {
+        check();
+        return manage ? clarification : feedback.message;
+      }
+    }
+    // The operation already committed. Failure to phrase the acknowledgement
+    // must never re-run it. For very short timers reply before they ring.
+    if (!feedback.committed || (feedback.due && feedback.due - Date.now() < 20000)) return feedback.message;
+    try {
+      const answer = await follow(feedback);
+      if (answer.schedule || !clean(answer.text)) return feedback.message;
+      if (!feedback.due) return answer.text;
+      const time = spokenTime(feedback.due, Date.now());
+      const phrase = feedback.repeat === '一次' ? time : feedback.repeat + '，下次是' + time;
+      if (
+        answer.text.split('{{time}}').length !== 2 ||
+        /今天|明天|明早|后天|今晚|\d{1,2}[:：]\d{2}/.test(answer.text)
+      )
+        return feedback.message;
+      return answer.text.replace('{{time}}', phrase);
+    } catch {
+      check();
+      return feedback.message;
+    }
+  }
+
+  // Scheduled turns have no authority to impersonate a new QQ message.
+  // Only an isolated Main call and one public research delegation are available.
+  private async timedAnswer(job: TimedJob, signal: AbortSignal) {
+    const message = messageSchema.parse({
+      id: job.id,
+      groupId: job.groupId,
+      userId: 'requester',
+      text: job.text,
+    });
+    const mainHistory = new GateHistory('main');
+    mainHistory.append(message);
+    const context: ContextInput = {
+      kind: 'direct',
+      mainHistory,
+      triggers: [message],
+      scheduled: true,
+      researchEnabled: !!this.ports.research,
+    };
+    const ask = async () => {
+      signal.throwIfAborted();
+      const result = await this.ports.models.ask('main', context, signal);
+      return result.answer ?? structured(result.text, answerSchema, true);
+    };
+    let answer = await ask();
+    if (answer.webFetch) {
+      const task = answer.webFetch;
+      signal.throwIfAborted();
+      context.web =
+        this.ports.research &&
+        webQuery.safeParse(task.prompt).success &&
+        (!task.url || includesPage(job.text, task.url))
+          ? await this.ports.research(job.groupId, task, signal, () => {})
+          : { status: 'blocked', sources: [] };
+      answer = await ask();
+    }
+    if (!answer.text || answer.webFetch || answer.draw || answer.request || answer.schedule)
+      throw new BridgeError('INVALID_MAIN_SCHEMA', 'Invalid scheduled response.');
+    return answer.text;
+  }
+
+  async run(job: TimedJob, signal: AbortSignal, save: (text: string) => void) {
+    const { groupId } = job;
+    const check = () => {
+      signal.throwIfAborted();
+      if (this.ports.gateOnly?.(groupId) !== undefined || !(this.ports.canReply?.(groupId) ?? true))
+        throw new BridgeError('QQ_DENIED', 'Scheduled delivery no longer permitted.');
+    };
+    check();
+    let text = job.text;
+    if (job.kind === 'agent') {
+      const work = this.background.schedule('direct', groupId, [], async (abort) => {
+        check();
+        text = await this.timedAnswer(job, AbortSignal.any([signal, abort]));
+        return 'observed';
+      });
+      const stop = () => this.background.cancel(work.id);
+      signal.addEventListener('abort', stop, { once: true });
+      try {
+        const result = await work.done;
+        if (result.state !== 'completed')
+          throw new BridgeError(result.error ?? 'CANCELLED', 'Scheduled inference failed.');
+      } finally {
+        signal.removeEventListener('abort', stop);
+      }
+    }
+    check();
+    const content = text;
+    save(content);
+    const segments: Segment[] = [{ type: 'text', text: content }];
+    const target =
+      job.replyTo && job.expires && Date.now() < job.expires
+        ? { replyToId: job.replyTo, sequence: 2 as const }
+        : { proactive: true as const };
+    const receipt = await this.ports.output.send({ groupId, ...target, sourceIds: [], segments }, signal);
+
+    this.history.delivered(groupId, this.history.main.get(groupId), receipt, content);
+  }
+}

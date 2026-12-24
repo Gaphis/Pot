@@ -1,0 +1,78 @@
+import type { ContextInput, decisionSchema } from './agents.js';
+import type {
+  Message,
+  MemoryWriter,
+  OutputAdapter,
+  ProfileStore,
+  SearchBackend,
+  TaskRunner,
+} from './contracts.js';
+import type { imageSources, Detail, ImagePlan } from './image-query.js';
+import type { GateHistory, Timeline } from './gate-history.js';
+import type { Original } from './repeat.js';
+import type { ResearchTask, WebEvidence, WebProgress } from './web.js';
+import type { MentionAgent } from './mention.js';
+import type { ModelRouter } from './models.js';
+import type { ScheduledTasks } from './scheduled-tasks.js';
+import type { Task } from './scheduler.js';
+import type { MessageStore } from './services.js';
+import type { DrawAccess, PersonalityPermit } from './commands.js';
+import type { DrawingQueues, DrawingProviders } from './drawings.js';
+
+// Integrations supplied at the composition boundary. Each handler depends
+// on a projection of this interface, never on the Harness itself.
+export interface HarnessPorts {
+  models: Pick<ModelRouter, 'ready' | 'availableModels' | 'roleReady' | 'ask' | 'drawingText'>;
+  schedules?: ScheduledTasks;
+  mentions?: MentionAgent;
+  onlineSince?: () => number;
+  output: OutputAdapter;
+  repeatImage?: Original;
+  messages?: MessageStore;
+  mainHistories?: Map<string, GateHistory>;
+  gateHistories?: Map<string, GateHistory>;
+  openHistory?: (groupId: string, role: Timeline) => GateHistory;
+  search?: SearchBackend;
+  web?: (group: string, query: string, signal: AbortSignal) => Promise<WebEvidence>;
+  research?: (
+    group: string,
+    task: ResearchTask,
+    signal: AbortSignal,
+    progress: (value: WebProgress) => void,
+  ) => Promise<WebEvidence>;
+  researchInChat?: boolean;
+  profiles?: ProfileStore;
+  memory?: MemoryWriter;
+  capabilities?: TaskRunner;
+  draw?: DrawingProviders;
+  drawings?: DrawingQueues;
+  inspect?: (current: Message, plan: ImagePlan, signal: AbortSignal) => Promise<Detail | undefined>;
+  profileEnabled?: (groupId: string) => boolean;
+  profileHint?: (message: Message) => void;
+  onTask?: (task: Task) => void;
+  onSkip?: (groupId: string, reason: 'QUEUE_FULL' | 'STALE_BATCH' | 'BATCH_LIMIT', count: number) => void;
+  gateOnly?: (groupId: string) => string | undefined;
+  personality?: (message: Message) => PersonalityPermit | undefined;
+  canReply?: (groupId: string) => boolean;
+  onProgress?: () => void;
+  canDraw?: (groupId: string) => boolean;
+  onDecision?: (event: { reply: boolean; reason?: string; count: number; gateGroup?: string }) => void;
+}
+
+export type Prepare = (message: Message, signal: AbortSignal) => Promise<void>;
+export const maxWaiting = 32;
+
+export interface Turn {
+  context: ContextInput;
+  access: ReadonlyMap<Message, DrawAccess>;
+  repeated: (message: Message) => boolean;
+}
+
+export interface SelectedTurn extends Turn {
+  last: Message;
+  allowed: () => boolean;
+  decision: ReturnType<typeof decisionSchema.parse>;
+  suggest: (hints: number[] | undefined, ids: string[]) => void;
+  recentRefs?: string[];
+  sources: ReturnType<typeof imageSources>;
+}

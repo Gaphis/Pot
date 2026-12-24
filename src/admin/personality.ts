@@ -28,7 +28,7 @@ export class PersonalityUpdates {
   private busy=false;
   private committed=false;
 
-  constructor(private readonly file:string,private readonly models:ModelRouter,
+  constructor(private readonly file:string,private readonly models:Pick<ModelRouter,'editPersonality'>,
       private readonly runtime:PersonalityRuntime) {
     try {
       if(existsSync(file))this.data=permissions.parse(JSON.parse(readFileSync(file,'utf8')));

@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {ModelRouter} from '../../bin/harness/models.js';
+import {ModelExecutor} from '../../bin/harness/models/executor.js';
 import {Harness} from '../../bin/harness/harness.js';
 import {RecognitionContext} from '../../bin/harness/recognition.js';
 import {loadConfig} from '../../bin/harness/config.js';
@@ -81,14 +82,15 @@ test('agent assignments control the actual request, accounting, cache version an
     sent.push([role,request.role,model.provider,model.model,model.maxTokens]);
     return {text:'ok'};
   }}]));
-  const router=new ModelRouter(config,'deepseek',providers,event=>usage.push(event.target),selection);
+  const executor=new ModelExecutor(config,'deepseek',providers,event=>usage.push(event.target),selection);
+  const router=new ModelRouter(executor);
   const signal=AbortSignal.timeout(2000);
   assert.equal(router.ready,true);
   assert.equal((await router.availableModels(signal)).current,'m-main');
   assert.match(router.visionCacheVersion,/m-vision/);
   for(const role of agentRole.options){
     const budget={...config.profiles.deepseek.main,maxTokens:457};
-    await router.run(budget,{role,signal,timeoutMs:1000,content:'test'},value=>value);
+    await executor.run(budget,{role,signal,timeoutMs:1000,content:'test'},value=>value);
     assert.deepEqual(sent.at(-1),[role,role,'p-'+role,'m-'+role,457]);
     assert.equal(usage.at(-1).model,'m-'+role);
     assert.equal(usage.at(-1).reasoning,'low');

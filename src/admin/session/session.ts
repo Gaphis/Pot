@@ -1,0 +1,220 @@
+import { BridgeError } from '../../bridge/protocol.js';
+import type { Config, Message, OutputAdapter } from '../../harness/contracts.js';
+import type { DrawingQueues } from '../../harness/drawings.js';
+import { Harness } from '../../harness/harness.js';
+import { MentionAgent } from '../../harness/mention.js';
+import type { ModelRouter } from '../../harness/models.js';
+import type { ScheduledTasks } from '../../harness/scheduled-tasks.js';
+import { InMemoryMessages } from '../../harness/services.js';
+import type { QQSender } from '../../plugin/qq/gateway.js';
+import type { QQImage } from '../../plugin/qq/images.js';
+import type { Connection, History } from '../transport/lifecycle.js';
+import type { ConversationAccess } from '../transport/access.js';
+import type { DrawTokens } from '../draw-tokens.js';
+import { gateLabel, type AdminEvents } from '../events.js';
+import type { ImageCache } from '../images.js';
+import type { MemberDirectory } from '../members.js';
+import { MessageIngress } from './ingress.js';
+import type { ModelContexts } from '../model-contexts.js';
+import type { PersonalityUpdates } from '../personality.js';
+import { ProfileManager } from '../profiles.js';
+import type { Research } from './research.js';
+import { SessionMedia } from './media.js';
+
+interface SessionOptions {
+  config: Config;
+  memoryRoot: string;
+  models: ModelRouter;
+  events: AdminEvents;
+  access: ConversationAccess;
+  connection: Connection;
+  images?: ImageCache;
+  contexts?: ModelContexts;
+  schedules: ScheduledTasks;
+  members: MemberDirectory;
+  drawings: DrawingQueues;
+  drawTokens: DrawTokens;
+  personality?: PersonalityUpdates;
+  research: Research;
+}
+
+// The console owns durable services. Only the live harness is replaced on
+// reconnect. Outstanding callbacks must still belong to the current harness.
+export class ChatSession {
+  private host?: Harness;
+  private destinations: string[] = [];
+  private readonly media: SessionMedia;
+  private readonly inbox: MessageIngress;
+  readonly profiles: ProfileManager;
+
+  constructor(private readonly options: SessionOptions) {
+    const { access, events, models, drawTokens, images, config, memoryRoot, members, drawings, personality } =
+      options;
+    this.media = new SessionMedia(
+      images,
+      drawTokens,
+      events,
+      () => this.host,
+      (group) => access.allowedReply(group),
+    );
+    this.profiles = new ProfileManager(memoryRoot, config.profileRefresh, models, {
+      host: () => this.host,
+      groups: () => access.activeGroups(),
+      canRead: (group) => access.canRead(group),
+      report: (text) => events.record('log', 'system', text),
+      changed: events.changed,
+    });
+    this.inbox = new MessageIngress({
+      access,
+      events,
+      members,
+      drawings,
+      personality,
+      profiles: this.profiles,
+      media: this.media,
+      ready: () => models.ready,
+    });
+  }
+
+  get live() {
+    return this.host;
+  }
+  get history(): History | undefined {
+    if (!this.host) return;
+    const { messages, gateHistories, mainHistories } = this.host;
+    return { messages, gateHistories, mainHistories };
+  }
+
+  receive(message: Message, sources?: QQImage[], sender?: QQSender) {
+    if (this.host) this.inbox.receive(this.host, message, sources, sender);
+  }
+
+  start(adapter: OutputAdapter, history?: History, destinations: string[] = []) {
+    const {
+      config,
+      access,
+      connection,
+      models,
+      events,
+      contexts,
+      images,
+      drawings,
+      personality,
+      schedules,
+      research,
+    } = this.options;
+    const { official, managed } = access;
+    this.destinations = destinations;
+    const canReply = (id: string): boolean => this.host === host && access.allowedReply(id);
+    const host: Harness = new Harness(config, {
+      messages: history?.messages ?? new InMemoryMessages(256),
+      gateHistories: history?.gateHistories,
+      mainHistories: history?.mainHistories,
+      models,
+      drawings,
+      schedules,
+      onlineSince: () => connection.onlineSince,
+      mentions: new MentionAgent(
+        models,
+        config,
+        contexts ? (group) => contexts.open(group, 'mention') : undefined,
+        (group, mode, count) =>
+          events.record(
+            'live',
+            'note',
+            [
+              '@ 关联抽取',
+              gateLabel(group),
+              mode === 'analyzed' ? '相关发言 ' + count + ' 条' : '抽取失败，使用近期原文 ' + count + ' 条',
+            ].join(' · '),
+          ),
+      ),
+      openHistory: contexts?.open.bind(contexts),
+      profiles: managed ? this.profiles : undefined,
+      profileEnabled: (group) => access.canRead(group),
+      profileHint: (m) => this.profiles.suggest(m),
+      personality: (message) => personality?.permit(message),
+      gateOnly: (group) => (access.gateOnly(group) ? gateLabel(group) : undefined),
+      canReply,
+      canDraw: canReply,
+      ...research.forSession(official, canReply),
+      repeatImage:
+        official && images
+          ? async (message, signal) => {
+              if (canReply(message.groupId)) return this.media.repeat(message, signal);
+            }
+          : undefined,
+      inspect:
+        official && images && models.roleReady('detail')
+          ? async (current, plan, signal) => {
+              if (!canReply(current.groupId)) return { status: 'unavailable', basis: '会话不允许回复' };
+              return this.media.inspect(current, plan, signal);
+            }
+          : undefined,
+      onProgress: events.changed,
+      onDecision: events.onDecision,
+      onSkip: events.onSkip,
+      onTask: (task) => {
+        if (this.host === host && task.state === 'failed' && !models.ready && !models.recovering) {
+          access.sending = access.monitoring = false;
+          schedules.bind([]);
+          void host.stop();
+        }
+        events.task(task);
+      },
+      output: {
+        send: async (reply, signal) => {
+          if (signal.aborted || !canReply(reply.groupId))
+            throw new BridgeError('QQ_DENIED', 'Reply no longer permitted.');
+          events.counts.replies++;
+          events.changed();
+          const receipt = await adapter.send(reply, signal);
+          if (official && receipt?.reference && !signal.aborted) {
+            await this.media.remember(reply, receipt, () => !signal.aborted && canReply(reply.groupId));
+          }
+          events.counts.sent++;
+          const text = reply.segments.map((seg) => (seg.type === 'text' ? seg.text : '〔附件〕')).join(' ');
+          const action = reply.repeat ? '自动复读' : '已发送';
+          events.record('live', 'bot', text, managed ? action + ' · ' + gateLabel(reply.groupId) : action);
+          return receipt;
+        },
+      },
+    });
+    this.host = host;
+    this.sync();
+  }
+
+  sync() {
+    const { access, connection, schedules } = this.options;
+    access.sync();
+    if (access.managed) this.profiles.sync();
+    if (!this.host || !connection.identity || connection.phase !== 'online') return schedules.bind([]);
+    const groups = access.official ? access.knownGroups() : this.destinations;
+    schedules.bind(
+      groups.filter((g) => !access.isBlocked(g) && access.allowedReply(g)),
+      this.host.runScheduled.bind(this.host),
+    );
+  }
+
+  forgetSchedules(groupId: string) {
+    this.options.schedules.forget(groupId);
+  }
+
+  forget(groupId: string) {
+    this.forgetSchedules(groupId);
+    this.options.contexts?.forget(groupId);
+    this.host?.forget(groupId);
+    this.media.quotes.forget(groupId);
+  }
+
+  async stop(reconnecting: boolean) {
+    this.options.schedules.bind([]);
+    this.profiles.stop();
+    this.options.drawTokens.close();
+    if (!reconnecting) this.media.quotes.forget();
+    const host = this.host;
+    this.host = undefined;
+    this.destinations = [];
+    await host?.stop();
+  }
+}

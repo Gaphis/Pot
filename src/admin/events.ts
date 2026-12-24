@@ -1,0 +1,158 @@
+import type { Message } from '../harness/contracts.js';
+import type { Detail } from '../harness/image-query.js';
+import type { SearchLog } from '../harness/web.js';
+import type { HarnessPorts } from '../harness/ports.js';
+import type { Task } from '../harness/scheduler.js';
+import type { UsageEvent } from '../harness/models.js';
+import type { ImageView } from './images.js';
+import { recognitionScope } from '../harness/recognition.js';
+
+export const gateLabel = recognitionScope;
+
+type Nested = {
+  rows: NonNullable<Message['embedded']>;
+  clipped: boolean;
+  attachments: { path: string; kind: string }[];
+};
+type Entry = {
+  search?: SearchLog;
+  check?: Detail;
+  nested?: Nested;
+  time: number;
+  type: string;
+  text: string;
+  label: string;
+  images?: ImageView[];
+};
+
+export class AdminEvents {
+  version = Date.now();
+  readonly counts = { received: 0, replies: 0, sent: 0 };
+  readonly entries = { live: [] as Entry[], log: [] as Entry[] };
+  readonly decisions = new Map<string, { passed: number; skipped: number; messages: number }>();
+  readonly changed = () => {
+    this.version++;
+  };
+
+  clear(channel: keyof AdminEvents['entries']) {
+    this.entries[channel] = [];
+    this.changed();
+  }
+
+  record(
+    channel: keyof AdminEvents['entries'],
+    type: string,
+    text: string,
+    label = '',
+    images?: ImageView[],
+    nested?: Nested,
+    extra?: Pick<Entry, 'check' | 'search'>,
+  ) {
+    const list = this.entries[channel];
+    list.push({ time: Date.now(), type, text: text.slice(0, 1600), label, images, nested, ...extra });
+    if (list.length > 50) list.shift();
+    this.version++;
+  }
+
+  usage(event: UsageEvent) {
+    if (event.role === 'draw') {
+      const label: Record<string, string> = {
+        DRAW_NO_IMAGE: '未返回成图',
+        DRAW_TOOL_FAILED: '绘图工具未完成',
+        DRAW_REFUSED: '模型拒绝绘图',
+        DRAW_TEXT_ONLY: '仅收到文字，未检测到绘图调用',
+        DRAW_INCOMPLETE: '绘图响应未完成',
+        DRAW_ACTION_MISMATCH: '绘图操作类型不匹配',
+        DRAW_EMPTY_RESULT: '工具完成但图片为空',
+        DRAW_SIZE: '图片压缩失败或超过上传限制',
+        DRAW_UNCHANGED: '返回内容与原图相同',
+        DRAW_FORMAT: '返回图片格式无效',
+        TIMEOUT: '绘图超时',
+        BRIDGE_EXIT: '绘图进程退出',
+      };
+      this.record(
+        'log',
+        event.failed ? 'error' : 'system',
+        [
+          'GPT Image',
+          event.failed ? (label[event.drawError ?? ''] ?? '未取得成图') : '已生成图片',
+          event.drawError,
+          (event.durationMs / 1000).toFixed(1) + ' 秒',
+        ]
+          .filter(Boolean)
+          .join(' · '),
+      );
+    }
+    if (event.retryCause) {
+      const role = {
+        personality: '人格更新',
+        mention: '@ 关联抽取',
+        interest: '门控',
+        main: '主回复',
+        web: 'WebFetch',
+        vision: '原图识别',
+        detail: '原图补查',
+        memory: '记忆',
+        rag: '检索',
+        compact: '门控压缩',
+        mainCompact: '主回复压缩',
+        draw: '普通绘图',
+      }[event.role];
+      this.record(
+        'log',
+        'system',
+        role +
+          ' · ' +
+          event.retryCause +
+          ' · 第 ' +
+          ((event.attempt ?? 2) - 1) +
+          ' 次重试' +
+          (event.failed ? '失败' : '成功'),
+      );
+    }
+    this.version++;
+  }
+
+  readonly onDecision: NonNullable<HarnessPorts['onDecision']> = ({ reply, reason, count, gateGroup }) => {
+    if (gateGroup) {
+      const stats = this.decisions.get(gateGroup) ?? { passed: 0, skipped: 0, messages: 0 };
+      stats[reply ? 'passed' : 'skipped']++;
+      stats.messages += count;
+      this.decisions.set(gateGroup, stats);
+      this.record(
+        'live',
+        'note',
+        ['仅门控 ' + gateGroup, count + ' 条', reply ? '通过，未回复' : '跳过', reason]
+          .filter(Boolean)
+          .join(' · '),
+      );
+      return;
+    }
+    const action = reply ? '兴趣门控通过' : '兴趣门控跳过了这批消息';
+    this.record('live', 'note', [action, count + ' 条', reason].filter(Boolean).join(' · '));
+  };
+
+  readonly onSkip: NonNullable<HarnessPorts['onSkip']> = (group, reason, count) => {
+    const label = { QUEUE_FULL: '队列已满', STALE_BATCH: '等待超时', BATCH_LIMIT: '合并后超过批次上限' }[
+      reason
+    ];
+    this.record('log', 'note', gateLabel(group) + ' · ' + label + '，跳过 ' + count + ' 条消息的回复任务。');
+  };
+
+  task(task: Task) {
+    if (task.kind === 'batch' && task.state === 'queued') {
+      this.record('log', 'system', '普通群消息已入队，本批 ' + task.sourceIds.length + ' 条。');
+    }
+    if (task.state === 'failed') {
+      const explanations: Record<string, string> = {
+        INSUFFICIENT_BALANCE: '模型余额不足，已暂停自动回复。',
+        INVALID_MAIN_JSON: '主回复返回的 JSON 无法解析，未调用发送接口。',
+        INVALID_MAIN_SCHEMA: '主回复的字段未通过校验，未调用发送接口。',
+        INVALID_MODEL_OUTPUT: '门控输出未通过校验，已停止本轮处理。',
+      };
+      const failure =
+        explanations[task.error ?? ''] ?? (task.error?.startsWith('QQ_SEND') ? 'QQ 未确认发送' : '任务失败');
+      this.record('live', 'error', [gateLabel(task.groupId), failure, task.error].join(' · '));
+    }
+  }
+}

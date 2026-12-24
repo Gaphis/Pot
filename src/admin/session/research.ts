@@ -1,0 +1,91 @@
+import { BridgeError } from '../../bridge/protocol.js';
+import type { ModelRouter } from '../../harness/models.js';
+import type { HarnessPorts } from '../../harness/ports.js';
+import type { WebAgent, WebLookup } from '../../harness/web.js';
+import { gateLabel, type AdminEvents } from '../events.js';
+
+export class Research {
+  constructor(
+    private readonly events: AdminEvents,
+    private readonly models: Pick<ModelRouter, 'noteFailure'>,
+    readonly webAgent?: WebAgent,
+    public web?: WebLookup,
+  ) {}
+
+  get stats() {
+    return this.webAgent?.stats ?? this.web?.stats;
+  }
+
+  forSession(
+    official: boolean,
+    canReply: (group: string) => boolean,
+  ): Pick<HarnessPorts, 'web' | 'research' | 'researchInChat'> {
+    return {
+      researchInChat: official,
+      research: this.webAgent
+        ? (group, task, signal, progress) => {
+            const allowed = () => !signal.aborted && canReply(group);
+            return this.webAgent!.run(
+              group,
+              task,
+              signal,
+              allowed,
+              (search) => {
+                if (signal.aborted || !allowed()) return;
+                const label = {
+                  found: '已总结 ' + search.links.length + ' 个网页',
+                  partial: '部分页面失败，已总结 ' + search.links.length + ' 页',
+                  empty: search.links.length ? '未找到相关依据' : '未找到来源',
+                  failed: '未能核实',
+                  blocked: '已拦截',
+                  cancelled: '已取消',
+                }[search.status];
+                const stage =
+                  search.stage && { search: '搜索', fetch: '读取网页', summary: '总结' }[search.stage];
+                this.events.record(
+                  'live',
+                  'note',
+                  ['WebFetch', gateLabel(group), stage, label, search.code].filter(Boolean).join(' · '),
+                  '',
+                  undefined,
+                  undefined,
+                  { search },
+                );
+              },
+              progress,
+            );
+          }
+        : undefined,
+      web:
+        official && this.web
+          ? async (group, query, signal) => {
+              if (!this.web || !canReply(group)) return { status: 'blocked', sources: [] };
+              return this.web
+                .run(query, signal, (search) => {
+                  const label = {
+                    found: search.links.length + ' 条结果',
+                    empty: '无结果',
+                    failed: '查询失败',
+                    blocked: '查询内容未通过校验',
+                    partial: '部分结果',
+                    cancelled: '已取消',
+                  }[search.status];
+                  this.events.record(
+                    'live',
+                    'note',
+                    ['联网搜索', gateLabel(group), label, search.code].filter(Boolean).join(' · '),
+                    '',
+                    undefined,
+                    undefined,
+                    { search },
+                  );
+                })
+                .catch((err) => {
+                  if (err instanceof BridgeError) this.models.noteFailure('deepseek', err.code);
+                  throw err;
+                });
+            }
+          : undefined,
+    };
+  }
+}

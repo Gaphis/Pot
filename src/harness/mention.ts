@@ -29,7 +29,7 @@ export function parseAnalysis(text:string,recentIds:string[]):MentionContext {
 export class MentionAgent {
   readonly histories=new Map<string,GateHistory>();
   readonly scheduler=new Scheduler(undefined,maxMentionRequests);
-  constructor(private readonly models:ModelRouter,private readonly config:Config,
+  constructor(private readonly models:Pick<ModelRouter,'roleReady'|'extractMention'>,private readonly config:Config,
     private readonly open?:(group:string)=>GateHistory,
     private readonly report?:(group:string,mode:MentionContext['mode'],count:number)=>void) {}
 

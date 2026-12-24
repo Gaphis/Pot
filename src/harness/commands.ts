@@ -49,7 +49,7 @@ export function parseCommand(message:Pick<Message,'text'|'mentionedBot'>):Comman
 }
 
 interface CommandContext {
-  models:ModelRouter;
+  models:Pick<ModelRouter,'ready'|'availableModels'>;
   onlineSince:number;
   drawingConfigured:boolean;
   endpoints:string[];

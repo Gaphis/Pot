@@ -1,0 +1,156 @@
+import type { Config, Segment } from '../contracts.js';
+import type { GateHistory } from '../gate-history.js';
+import type { Conversations } from './conversations.js';
+import type { DrawAccess, DrawingRequest } from '../commands.js';
+import type { DrawingQueues } from '../drawings.js';
+import type { HarnessPorts } from '../ports.js';
+import type { Outcome } from '../scheduler.js';
+
+type DrawingPorts = Pick<HarnessPorts, 'models' | 'output' | 'gateOnly' | 'canDraw'>;
+
+// Both slash commands and Main use the same admission and delivery rules.
+export class DrawingHandler {
+  constructor(
+    private readonly config: Pick<Config, 'drawing'>,
+    private readonly ports: DrawingPorts,
+    readonly queues: DrawingQueues,
+    private readonly history: Pick<Conversations, 'delivered'>,
+  ) {}
+  async submit(
+    request: DrawingRequest,
+    access: DrawAccess | undefined,
+    signal: AbortSignal,
+    delegation?: { ack: string; history: GateHistory; mode: 'generate' | 'edit' },
+  ): Promise<Outcome> {
+    const { groupId, messageId: id, model } = request;
+    const loadReference = this.queues.acceptsReference(request) ? access?.loadReference : undefined;
+    const prepared = await this.queues.prepare(request, signal, !!loadReference);
+    signal.throwIfAborted();
+    const allowed = () =>
+      this.ports.gateOnly?.(groupId) === undefined &&
+      (!model || !!access?.registered()) &&
+      (this.ports.canDraw?.(groupId) ?? true);
+    const send = async (segments: Segment[], sequence: 1 | 2, abort: AbortSignal, quote = false) => {
+      abort.throwIfAborted();
+      if (!allowed()) return;
+      const receipt = await this.ports.output.send(
+        {
+          groupId,
+          replyToId: id,
+          sourceIds: [id],
+          segments,
+          sequence,
+          reference: quote ? access?.reference : undefined,
+        },
+        abort,
+      );
+
+      if (delegation && !abort.aborted) {
+        const text = segments.map((s) => (s.type === 'text' ? s.text : '〔图片〕')).join(' ');
+        this.history.delivered(groupId, delegation.history, receipt, text, id);
+      }
+    };
+    const text = (content: string): Segment => ({ type: 'text', text: content });
+    if (
+      !model &&
+      (request.prompt.length > 12000 ||
+        access?.referenceKind === 'multiple' ||
+        (delegation?.mode === 'edit' && !loadReference) ||
+        access?.referenceKind === 'missing')
+    ) {
+      const message =
+        request.prompt.length > 12000
+          ? '提示词过长，请缩短后重试。'
+          : access?.referenceKind === 'multiple'
+            ? '请只附上或引用一张要编辑的原图。'
+            : '未能读取引用的原图，请重新附上或引用单张图片。';
+      await send([text(message)], 1, signal, true);
+      return 'replied';
+    }
+    if ('error' in prepared) {
+      await send([text(prepared.error)], 1, signal);
+      return 'replied';
+    }
+    const { prompt } = prepared;
+    const say = async (
+      stage: 'accepted' | 'finished' | 'full',
+      waiting: number,
+      abort: AbortSignal,
+      image?: Buffer,
+    ) => {
+      try {
+        return await this.ports.models.drawingText(stage, prompt, waiting, abort, image, groupId);
+      } catch {
+        abort.throwIfAborted();
+        return { accepted: '这张图我接下了。', finished: '画好了。', full: '绘图队列已经满了，请稍后再试。' }[
+          stage
+        ];
+      }
+    };
+    const ticket = this.queues.offer(
+      prepared,
+      allowed,
+      async (image, abort) => {
+        abort.throwIfAborted();
+        if (!allowed()) return;
+        if (!image) {
+          const failure =
+            loadReference && !prepared.referenceImage
+              ? '未能读取引用的原图，请重新引用本会话中的图片。'
+              : '绘图任务未完成，请稍后再试。';
+          await send([text(failure)], 2, abort);
+          return;
+        }
+        const segments: Segment[] = [];
+        if (!model) segments.push(text(await say('finished', 0, abort, image)));
+        segments.push({ type: 'image', data: image });
+        await send(segments, 2, abort);
+      },
+      delegation ? loadReference : undefined,
+    );
+    if (ticket.status === 'cooldown') return 'skipped';
+    if (ticket.status === 'unavailable') {
+      await send(
+        [text(model ? '指定的绘图模型暂不可用。' : '默认绘图服务尚未配置，暂时无法画图。')],
+        1,
+        signal,
+      );
+    } else if (ticket.status === 'full') {
+      const reason = await say('full', this.config.drawing.maxWaiting, signal);
+      await send([text(reason)], 1, signal, true);
+    } else if (ticket.status === 'accepted') {
+      try {
+        // Explicit /draw commands validate references before saying they started.
+        // A Main delegation acknowledges the request before loading the file.
+        if (!delegation && loadReference) {
+          if (!allowed()) {
+            ticket.cancel();
+            return 'skipped';
+          }
+          const original = await loadReference(signal).catch(() => undefined);
+          signal.throwIfAborted();
+          if (!original) {
+            ticket.cancel();
+            await send([text('未能读取引用的原图，请重新引用本会话中的图片。')], 1, signal);
+            return 'replied';
+          }
+          prepared.referenceImage = original;
+        }
+        const ack = model
+          ? '已开始绘图'
+          : (delegation?.ack ?? (await say('accepted', ticket.waiting, signal)));
+        await send([text(ack)], 1, signal, !model);
+        signal.throwIfAborted();
+        if (!allowed()) {
+          ticket.cancel();
+          return 'skipped';
+        }
+        ticket.start();
+      } catch (err) {
+        ticket.cancel();
+        throw err;
+      }
+    }
+    return 'replied';
+  }
+}

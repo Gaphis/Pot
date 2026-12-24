@@ -1,0 +1,277 @@
+import type { Config, Message } from '../contracts.js';
+import type { DrawAccess } from '../commands.js';
+import type { Conversations } from './conversations.js';
+import type { ImagePreparation } from './image-preparation.js';
+import { maxWaiting, type HarnessPorts, type Prepare, type Turn } from '../ports.js';
+import { GroupRepeater, type Pending } from '../repeat.js';
+import { Scheduler, type Outcome } from '../scheduler.js';
+
+type BatchPorts = Pick<HarnessPorts, 'onSkip' | 'onTask' | 'gateOnly' | 'output' | 'inspect' | 'repeatImage'>;
+type Route = (turn: Turn, signal: AbortSignal) => Promise<Outcome>;
+
+interface Window {
+  triggers: Pending[];
+  idleTimer: NodeJS.Timeout;
+  deadline: NodeJS.Timeout;
+}
+
+interface WaitingBatch {
+  id: string;
+  items: Pending[];
+  repeated: boolean;
+  preparing: boolean;
+  checkedThrough: number;
+}
+
+export class MessageBatches {
+  readonly scheduler: Scheduler;
+  readonly repeater: GroupRepeater;
+  private readonly drawingAccess = new WeakMap<Message, DrawAccess>();
+  private readonly windows = new Map<string, Window>();
+  private readonly waiting = new Map<string, WaitingBatch>();
+  private readonly queuedAt = new WeakMap<Message, number>();
+  private readonly repeated = new WeakSet<Message>();
+
+  constructor(
+    private readonly config: Pick<
+      Config,
+      'participation' | 'windowMs' | 'maxWaitMs' | 'maxBatch' | 'recentMessages' | 'scheduling'
+    >,
+    private readonly ports: BatchPorts,
+    private readonly history: Pick<Conversations, 'recent' | 'position'>,
+    private readonly images: ImagePreparation,
+    private readonly route: Route,
+  ) {
+    this.repeater = new GroupRepeater(ports.repeatImage, config.participation?.quiet);
+    this.scheduler = new Scheduler((task) => {
+      if (
+        task.kind === 'batch' &&
+        task.state !== 'queued' &&
+        this.waiting.get(task.groupId)?.id === task.id
+      ) {
+        this.waiting.delete(task.groupId);
+      }
+      ports.onTask?.(task);
+    }, config.scheduling.parallelGroups);
+  }
+
+  get busy() {
+    return !!this.windows.size || this.scheduler.busy;
+  }
+  flush() {
+    for (const group of this.windows.keys()) this.flushGroup(group);
+  }
+  cancel(matches: (group: string) => boolean) {
+    this.repeater.clear(matches);
+    for (const group of this.windows.keys()) if (matches(group)) this.takeWindow(group);
+    this.scheduler.cancelAll(matches);
+  }
+
+  accept(message: Message, prepare?: Prepare, drawAccess?: DrawAccess) {
+    const { groupId, userId } = message;
+    // Admission limits apply to work, not to deduplication or the input history.
+    const direct = message.mentionedBot || message.explicit;
+    if (
+      !message.isSelf &&
+      this.scheduler.pendingCount >= maxWaiting &&
+      (direct || !this.waiting.has(groupId))
+    ) {
+      return this.overloaded(groupId);
+    }
+    const observing = this.ports.gateOnly?.(groupId) !== undefined;
+    if (observing) this.repeater.interrupt(groupId);
+    const previous = observing ? undefined : this.repeater.observe(message);
+    if (message.isSelf) return { status: 'self' };
+    if (prepare) this.images.register(message, prepare);
+    if (drawAccess) this.drawingAccess.set(message, drawAccess);
+    if (direct) {
+      return { status: 'queued', taskId: this.enqueue('direct', [{ message }]) };
+    }
+    let window = this.windows.get(groupId);
+    // Only ordinary messages restart the quiet period. The first arrival fixes the deadline.
+    const idleTimer = setTimeout(() => this.flushGroup(groupId), this.config.windowMs);
+    if (window) {
+      clearTimeout(window.idleTimer);
+      window.idleTimer = idleTimer;
+    } else {
+      const deadline = setTimeout(() => this.flushGroup(groupId), this.config.maxWaitMs);
+      window = { triggers: [], idleTimer, deadline };
+      this.windows.set(groupId, window);
+    }
+    window.triggers.push({ message, previous });
+    if ((previous && previous.userId !== userId) || window.triggers.length >= this.config.maxBatch) {
+      return { status: 'queued', taskId: this.flushGroup(groupId) };
+    }
+    return { status: 'buffered' };
+  }
+
+  overloaded(groupId: string, count = 1) {
+    this.repeater.interrupt(groupId);
+    this.ports.onSkip?.(groupId, 'QUEUE_FULL', count);
+    return { status: 'overloaded' };
+  }
+
+  private takeWindow(groupId: string) {
+    const window = this.windows.get(groupId);
+    if (!window) return;
+    clearTimeout(window.idleTimer);
+    clearTimeout(window.deadline);
+    this.windows.delete(groupId);
+    return window.triggers;
+  }
+
+  private flushGroup(groupId: string) {
+    const triggers = this.takeWindow(groupId);
+    if (!triggers) return;
+    if (this.scheduler.pendingCount >= maxWaiting && !this.waiting.has(groupId)) {
+      this.overloaded(groupId, triggers.length);
+      return;
+    }
+    const now = Date.now();
+    for (const item of triggers) this.queuedAt.set(item.message, now);
+    return this.enqueue('batch', triggers);
+  }
+
+  private stale(message: Message) {
+    const queued = this.queuedAt.get(message);
+    return queued !== undefined && Date.now() - queued > this.config.scheduling.maxBatchAgeMs;
+  }
+
+  private async checkRepeats(work: WaitingBatch, signal: AbortSignal) {
+    try {
+      // A waiting batch can absorb more windows while downloading. Always
+      // look at its bounded current suffix instead of chaining another job.
+      while (true) {
+        signal.throwIfAborted();
+        const item = work.items.find(
+          ({ message, previous }) => previous && this.history.position(message) > work.checkedThrough,
+        );
+        if (!item?.previous) break;
+        work.checkedThrough = this.history.position(item.message);
+        const groupId = item.message.groupId;
+        if (this.stale(item.message) || this.ports.gateOnly?.(groupId) !== undefined) continue;
+        const reply = await this.repeater.match(item, signal);
+        if (!reply) continue;
+        signal.throwIfAborted();
+        this.repeated.add(item.previous);
+        this.repeated.add(item.message);
+        if (reply !== 'continued' && this.ports.gateOnly?.(groupId) === undefined) {
+          await this.ports.output.send(reply, signal);
+          work.repeated = true;
+        }
+      }
+      // If one speaker repeated the text before another joined, the earlier
+      // copies belong to the same run. Never infer image equality from a caption.
+      for (let i = work.items.length - 1; i > 0; i--) {
+        const { message, previous } = work.items[i]!;
+        if (previous && !message.attachments.length && this.repeated.has(message))
+          this.repeated.add(previous);
+      }
+    } finally {
+      work.preparing = false;
+    }
+  }
+
+  private async dispatch(
+    kind: 'direct' | 'batch',
+    groupId: string,
+    work: WaitingBatch,
+    signal: AbortSignal,
+  ): Promise<Outcome> {
+    // An adjacent match may finish while the first image is being analyzed.
+    const triggers: Message[] = [];
+    let expired = 0;
+    for (const { message } of work.items) {
+      if (this.stale(message)) expired++;
+      else if (!this.repeated.has(message)) {
+        triggers.push(message);
+        continue;
+      }
+      this.drawingAccess.delete(message);
+    }
+    if (expired) this.ports.onSkip?.(groupId, 'STALE_BATCH', expired);
+    if (!triggers.length) return work.repeated ? 'replied' : 'skipped';
+    const last = triggers.at(-1)!;
+
+    const recent = this.history.recent(last, triggers, this.config.recentMessages);
+    // Only this turn can retain its draw references during a deferred mention.
+    const access = new Map<Message, DrawAccess>();
+    for (const m of triggers) {
+      const draw = this.drawingAccess.get(m);
+      if (draw) access.set(m, draw);
+      this.drawingAccess.delete(m);
+    }
+    const outcome = await this.route(
+      { context: { kind, triggers, recent }, access, repeated: (m) => this.repeated.has(m) },
+      signal,
+    );
+    if (!signal.aborted) for (const m of triggers) this.images.describeLater(m);
+    return outcome;
+  }
+
+  private enqueue(kind: 'direct' | 'batch', batch: Pending[]) {
+    const groupId = batch[0]!.message.groupId;
+    const waiting = kind === 'batch' ? this.waiting.get(groupId) : undefined;
+    const work = waiting ?? { id: '', items: batch, repeated: false, preparing: false, checkedThrough: 0 };
+    const prepare =
+      !work.preparing && batch.some((item) => item.previous)
+        ? (signal: AbortSignal) => this.checkRepeats(work, signal)
+        : undefined;
+    if (prepare) work.preparing = true;
+    if (waiting) {
+      // Keep the existing queue position. Overflow stays in history but cannot
+      // become an unbounded list of trigger IDs in the next model request.
+      const joined = waiting.items.concat(batch);
+      work.items = joined.slice(-this.config.maxBatch);
+      if (joined.length > work.items.length)
+        this.ports.onSkip?.(groupId, 'BATCH_LIMIT', joined.length - work.items.length);
+      this.scheduler.updateBatch(
+        work.id,
+        work.items.map((item) => item.message.id),
+        prepare,
+      );
+      return work.id;
+    }
+    const route = (signal: AbortSignal) => this.dispatch(kind, groupId, work, signal);
+    work.id = this.scheduler.enqueue(
+      kind,
+      groupId,
+      batch.map((item) => item.message.id),
+      async (signal) => {
+        const messages = work.items
+          .map((item) => item.message)
+          .filter((m) => !this.repeated.has(m) && !this.stale(m));
+        // When a question has text the gate can request the original directly.
+        // A picture-only turn needs a caption first. Resume it after vision,
+        // allowing later chat and commands through while the image is processed.
+        const earlyGate =
+          this.ports.inspect &&
+          this.ports.gateOnly?.(groupId) === undefined &&
+          messages.some((m) => m.text.trim() && m.text.trim() !== '@');
+        if (!earlyGate) {
+          const needed = await this.images.prerequisites(messages, signal);
+          signal.throwIfAborted();
+          if (needed.size) {
+            if (this.images.scheduler.pendingCount >= maxWaiting) {
+              this.overloaded(groupId, messages.length);
+              return 'skipped';
+            }
+            const ids = messages.map((m) => m.id);
+            this.images.scheduler.enqueue('memory', groupId, ids, async (abort) => {
+              for (const m of needed) await this.images.prepare(m, abort);
+              abort.throwIfAborted();
+              if (this.scheduler.pendingCount >= maxWaiting) this.overloaded(groupId, ids.length);
+              else this.scheduler.enqueue(kind, groupId, ids, route);
+              return 'observed';
+            });
+            return 'observed';
+          }
+        }
+        return route(signal);
+      },
+      prepare,
+    );
+    if (kind === 'batch') this.waiting.set(groupId, work);
+    return work.id;
+  }
+}

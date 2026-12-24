@@ -1,0 +1,299 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { z } from 'zod';
+import {
+  accessSchema,
+  credentialsSchema,
+  type QQGateway,
+  type Peer,
+  type ReceiveScope,
+} from '../../plugin/qq/gateway.js';
+import { InputError } from './lifecycle.js';
+import { atomicText, hash } from '../profile-store.js';
+import { gateLabel, type AdminEvents } from '../events.js';
+
+const modeSchema = z.strictObject({ read: z.boolean(), reply: z.boolean() });
+const digest = z.string().regex(/^[a-f0-9]{64}$/);
+const qqPrefs = accessSchema.safeExtend({
+  appId: credentialsSchema.shape.appId,
+  permissions: z.record(digest, modeSchema).optional(),
+});
+const peerKey = z.strictObject({
+  appId: credentialsSchema.shape.appId,
+  kind: z.enum(['group', 'friend']),
+  id: z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/),
+});
+
+type PeerPolicy = Peer & {
+  key: string;
+  groupId: string;
+  scope: string;
+  read: boolean;
+  requestedReply: boolean;
+};
+type Gateway = Pick<QQGateway, 'groupName' | 'groupScope'>;
+export interface AccessOptions {
+  allowSend: boolean;
+  privateOnly: boolean;
+  perPeer: boolean;
+  ready: () => boolean;
+  changed: () => void;
+}
+
+export class ConversationAccess {
+  official = false;
+  sending = false;
+  monitoring = false;
+  peers: Peer[] = [];
+  readonly scopes = new Map<string, ReceiveScope>();
+  private readonly blocked = new Set<string>();
+  private readonly groupNames = new Map<string, { name?: string; refreshAt: number }>();
+  private readonly index = new Map<string, PeerPolicy>();
+  private gateway?: Gateway;
+  private settings: z.infer<typeof qqPrefs> = { appId: '', groups: [], friends: [], gateGroups: [] };
+
+  constructor(
+    private readonly file: string,
+    private readonly options: AccessOptions,
+  ) {
+    if (existsSync(file)) this.replace(qqPrefs.parse(JSON.parse(readFileSync(file, 'utf8'))));
+  }
+
+  get qq() {
+    return this.settings;
+  }
+  get managed() {
+    return this.official && (this.options.perPeer || !!this.settings.permissions);
+  }
+  get privateOnly() {
+    return this.options.privateOnly;
+  }
+
+  private replace(settings: z.infer<typeof qqPrefs>) {
+    this.settings = settings;
+    this.index.clear();
+    // Compute stable hashes only when the account or allowlist changes.
+    const peers: Peer[] = [
+      ...[...settings.groups, ...settings.gateGroups].map((id) => ({ kind: 'group' as const, id })),
+      ...settings.friends.map((id) => ({ kind: 'friend' as const, id })),
+    ];
+    for (const peer of peers) {
+      const groupId = ['qq', settings.appId, peer.kind, peer.id].join(':');
+      const key = hash(groupId);
+      const rule = settings.permissions?.[key];
+      this.index.set(groupId, {
+        ...peer,
+        groupId,
+        key,
+        scope: key.slice(0, 12),
+        read: !!rule?.read,
+        requestedReply: !!rule?.reply,
+      });
+    }
+  }
+
+  connect(gateway: Gateway, appId: string) {
+    this.official = true;
+    if (this.qq.appId !== appId) this.replace({ appId, groups: [], friends: [], gateGroups: [] });
+    this.gateway = gateway;
+  }
+
+  disconnect() {
+    this.gateway = undefined;
+    this.groupNames.clear();
+    this.scopes.clear();
+    this.peers = [];
+    this.sending = this.monitoring = false;
+  }
+
+  knownGroups() {
+    return [...this.index.keys()];
+  }
+  has(groupId: string) {
+    return this.index.has(groupId);
+  }
+  isBlocked(groupId: string) {
+    return this.blocked.has(groupId);
+  }
+
+  private readable(row: PeerPolicy) {
+    return row.read && !this.blocked.has(row.groupId) && !(this.privateOnly && row.kind === 'group');
+  }
+
+  canRead(groupId: string) {
+    const row = this.index.get(groupId);
+    return this.managed && !!this.gateway && !!row && this.readable(row);
+  }
+
+  dialogues() {
+    if (!this.managed || !this.gateway) return [];
+    const send = this.canSend();
+    return Array.from(this.index.values(), (row) => {
+      const read = this.readable(row);
+      return {
+        ...row,
+        read,
+        reply: read && row.requestedReply && send,
+        name: this.groupNames.get(row.groupId)?.name,
+      };
+    });
+  }
+
+  activeGroups() {
+    return this.knownGroups().filter((id) => this.canRead(id));
+  }
+
+  sync() {
+    if (!this.managed) return;
+    const rows = this.dialogues();
+    this.sending = rows.some((d) => d.reply);
+    this.monitoring = rows.some((d) => d.read && !d.reply);
+    if (this.monitoring) void this.checkScopes();
+    void this.refreshGroupNames();
+    this.options.changed();
+  }
+
+  refreshIfDue(groupId: string) {
+    if (this.managed && (this.groupNames.get(groupId)?.refreshAt ?? 0) <= Date.now())
+      void this.refreshGroupNames();
+  }
+
+  private async refreshGroupNames() {
+    const gateway = this.gateway;
+    if (!gateway) return;
+    for (const { groupId, id, kind, read } of this.dialogues()) {
+      if (gateway !== this.gateway) return;
+      if (kind !== 'group' || !read || !this.canRead(groupId)) continue;
+      const cached = this.groupNames.get(groupId);
+      if (cached && cached.refreshAt > Date.now()) continue;
+      const entry = { name: cached?.name, refreshAt: Infinity };
+      this.groupNames.set(groupId, entry);
+      const name = await gateway.groupName(id);
+      if (gateway !== this.gateway || this.groupNames.get(groupId) !== entry) continue;
+      entry.refreshAt = Date.now() + (name ? 30 : 5) * 60000;
+      if (name && name !== entry.name) {
+        entry.name = name;
+        this.options.changed();
+      }
+    }
+  }
+
+  canSend() {
+    if (!this.options.ready()) return false;
+    if (this.privateOnly) return this.official && !!this.gateway && this.qq.friends.length > 0;
+    return this.options.allowSend;
+  }
+
+  canMonitor() {
+    return (
+      this.official &&
+      !!this.gateway &&
+      !this.privateOnly &&
+      this.options.ready() &&
+      this.qq.gateGroups.length > 0
+    );
+  }
+
+  async checkScopes() {
+    const gateway = this.gateway;
+    if (!gateway) return;
+    for (const id of this.qq.gateGroups) {
+      if (this.gateway !== gateway || !this.monitoring) return;
+      if (this.scopes.has(id)) continue;
+      const scope = await gateway.groupScope(id);
+      if (this.gateway === gateway && this.qq.gateGroups.includes(id) && !this.scopes.has(id)) {
+        this.scopes.set(id, scope);
+        this.options.changed();
+      }
+    }
+  }
+
+  gateOnly(groupId: string) {
+    if (this.managed) return this.canRead(groupId) && !this.allowedReply(groupId);
+    const row = this.index.get(groupId);
+    return this.official && row?.kind === 'group' && this.qq.gateGroups.includes(row.id);
+  }
+
+  allowedReply(groupId: string) {
+    if (this.managed)
+      return this.canRead(groupId) && !!this.index.get(groupId)?.requestedReply && this.canSend();
+    if (!this.sending || !this.canSend() || this.gateOnly(groupId)) return false;
+    if (!this.official) return !this.privateOnly;
+    const row = this.index.get(groupId);
+    return !!row && (!this.privateOnly || row.kind === 'friend');
+  }
+
+  discover(peer: Peer) {
+    if (this.peers.some((item) => item.id === peer.id && item.kind === peer.kind)) return;
+    this.peers.unshift(peer);
+    this.peers.length = Math.min(12, this.peers.length);
+    this.options.changed();
+  }
+
+  membership(id: string, joined: boolean) {
+    const groupId = 'qq:' + this.qq.appId + ':group:' + id;
+    this.scopes.delete(id);
+    if (!joined) {
+      this.blocked.add(groupId);
+      this.groupNames.delete(groupId);
+      this.peers = this.peers.filter((p) => p.kind !== 'group' || p.id !== id);
+    } else if (!this.has(groupId)) this.discover({ kind: 'group', id });
+    return groupId;
+  }
+
+  setMode(body: unknown) {
+    if (!this.managed || !this.gateway) throw new InputError('请先上线官方机器人。');
+    const input = peerKey.extend(modeSchema.shape).parse(body);
+    if (input.appId !== this.qq.appId) throw new InputError('机器人账号已切换。');
+    const { kind, id, read, reply } = input;
+    const groupId = ['qq', input.appId, kind, id].join(':');
+    const key = hash(groupId);
+    const old = this.index.get(groupId);
+    if (!old && !this.peers.some((p) => p.kind === kind && p.id === id)) throw new InputError('未知会话。');
+    if (read && this.privateOnly && kind === 'group') throw new InputError('当前仅授权私聊。');
+    if (read && reply && !this.canSend()) throw new InputError('当前进程未授权发送或模型未就绪。');
+    const next = structuredClone(this.qq);
+    if (kind === 'group') {
+      next.groups = next.groups.filter((i) => i !== id);
+      next.gateGroups = next.gateGroups.filter((i) => i !== id);
+      (reply ? next.groups : next.gateGroups).push(id);
+    } else if (!next.friends.includes(id)) next.friends.push(id);
+    next.permissions = { ...next.permissions, [key]: { read, reply } };
+    const checked = qqPrefs.parse(next);
+    atomicText(this.file, JSON.stringify(checked, null, 2) + '\n');
+    this.replace(checked);
+    this.blocked.delete(groupId);
+    this.peers = this.peers.filter((p) => p.id !== id || p.kind !== kind);
+
+    return { groupId, read, reply, cancel: !!old && (old.requestedReply !== reply || !read) };
+  }
+
+  replaceLegacy(body: unknown) {
+    if (!this.gateway) throw new InputError('请先连接 QQ 官方机器人。');
+    const access = accessSchema.safeParse(body);
+    if (!access.success) throw new InputError('请检查 OpenID 格式，回复群和仅门控群不能重复。');
+    if (this.qq.gateGroups.length && !Object.hasOwn(body as object, 'gateGroups')) {
+      throw new InputError('页面版本已过期，请刷新。仅门控群已保留。');
+    }
+    if (access.data.groups.some((id) => this.qq.gateGroups.includes(id))) {
+      throw new InputError('禁止直接把仅门控群改为自动回复。请先单独移出名单并保存。');
+    }
+    const next = { appId: this.qq.appId, ...access.data };
+
+    atomicText(this.file, JSON.stringify(next, null, 2) + '\n');
+    const previous = this.knownGroups().filter((id) => !this.gateOnly(id));
+    this.replace(next);
+    this.sending = this.monitoring = false;
+    return previous.filter((id) => !this.has(id) || this.gateOnly(id));
+  }
+
+  observations(decisions: AdminEvents['decisions']) {
+    const rows = this.managed
+      ? this.dialogues().filter((d) => d.read && !d.reply)
+      : this.qq.gateGroups.map((id) => ({ id, scope: gateLabel('qq:' + this.qq.appId + ':group:' + id) }));
+    return rows.map(({ id, scope: label }) => ({
+      label,
+      scope: this.scopes.get(id) ?? 'unknown',
+      ...(decisions.get(label) ?? { passed: 0, skipped: 0, messages: 0 }),
+    }));
+  }
+}

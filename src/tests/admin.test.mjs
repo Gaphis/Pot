@@ -452,3 +452,29 @@ test('a locally authorized personality command publishes Markdown, confirms deli
   assert.equal(personality.accounts.length,1);
   assert.equal((await api('personality-revoke',{grant:personality.accounts[0].grant})).personality.accounts.length,0);
 });
+
+test('console serves the complete ES module graph without publishing server code', async t => {
+  const { url } = await instance(t);
+  const home = await (await fetch(url)).text();
+  assert.match(home, /<script type="module" src="\/app.js"><\/script>/);
+  const visited = new Set();
+  const queue = [new URL('/app.js', url)];
+  while (queue.length) {
+    const asset = queue.pop();
+    if (visited.has(asset.href)) continue;
+    visited.add(asset.href);
+    const res = await fetch(asset);
+    assert.equal(res.status, 200, asset.pathname);
+    assert.match(res.headers.get('content-type'), /javascript/);
+    const code = await res.text();
+    for (const [, specifier] of code.matchAll(/\bfrom\s+['"]([^'"]+\.js)['"]/g)) {
+      const next = new URL(specifier, asset);
+      assert.equal(next.origin, asset.origin);
+      queue.push(next);
+    }
+  }
+  assert.ok(visited.size > 1);
+  for (const path of ['/server.js', '/controller.js', '/session/ingress.js', '/transport/qq.js']) {
+    assert.equal((await fetch(new URL(path, url))).status, 403);
+  }
+});

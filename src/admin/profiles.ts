@@ -27,6 +27,7 @@ export function refreshTarget(m:Message,sender?:QQSender) {
 interface Dependencies {
   host:()=>Harness|undefined;
   groups:()=>string[];
+  canRead?:(group:string)=>boolean;
   report:(text:string)=>void;
   changed:()=>void;
 }
@@ -41,11 +42,11 @@ export class ProfileManager {
   private readonly lastRun=new Map<string,number>();
 
   constructor(private readonly root:string,private readonly config:Config['profileRefresh'],
-    private readonly models:ModelRouter, private readonly hooks:Dependencies) {
+    private readonly models:Pick<ModelRouter,'ready'|'roleReady'|'refreshProfile'>, private readonly hooks:Dependencies) {
     this.quotaFile=join(root,'quota.json');
   }
 
-  private active(group:string) { return this.hooks.groups().includes(group); }
+  private active(group:string) { return this.hooks.canRead?.(group) ?? this.hooks.groups().includes(group); }
   private store(group:string) {
     if(!this.active(group))return;
     let store=this.stores.get(group);

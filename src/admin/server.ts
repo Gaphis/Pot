@@ -96,13 +96,29 @@ const webAgent = values['qq-search'] && pi ? new WebAgent(scope=>router.research
 const cache = imageRoot && pi
   ? new ImageCache(imageRoot, config.imageCache, router) : undefined;
 const drawings = {...comfyProviders(root+'comfyui.json'),codex:router.drawingProvider()};
-const manager = new Controller(config, settingsFile, router,
-  values['onebot-send'], JSON.parse(readFileSync(root + 'onebot.json', 'utf8')).url, values['qq-private-send'], cache, true, search,
-  drawings, contexts, webAgent,{configFile:root+'harness.json',canRestart,restart:()=>{
-    if(!canRestart())return;
-    restarting=true;
-    void restartProcess();
-  }});
+const manager = new Controller({
+  config,
+  file: settingsFile,
+  models: router,
+  allowSend: values['onebot-send'],
+  initialUrl: JSON.parse(readFileSync(root + 'onebot.json', 'utf8')).url,
+  privateOnly: values['qq-private-send'],
+  images: cache,
+  perPeer: true,
+  web: search,
+  draw: drawings,
+  contexts,
+  webAgent,
+  personalityRuntime: {
+    configFile: root + 'harness.json',
+    canRestart,
+    restart() {
+      if (!canRestart()) return;
+      restarting = true;
+      void restartProcess();
+    },
+  },
+});
 if (pi) pi.onHealth = (connected, next) => {
   if (next && pi) {
     selection = next;
@@ -116,7 +132,9 @@ if (pi) pi.onHealth = (connected, next) => {
 
 const assets = new Map<string, { mime: string; content: Buffer }>();
 for (const [filename, mime] of [
-  ['index.html', 'text/html'], ['app.js', 'text/javascript'], ['app.css', 'text/css'], ['pot.svg', 'image/svg+xml'],
+  ['index.html', 'text/html'], ['app.css', 'text/css'], ['pot.svg', 'image/svg+xml'],
+  ...['app', 'dom', 'client', 'connection', 'drawings', 'members', 'messages', 'panels', 'pi-login', 'schedules', 'usage']
+    .map(name => [name + '.js', 'text/javascript'] as const),
 ] as const) {
   assets.set(filename === 'index.html' ? '/' : '/' + filename, {
     mime, content: readFileSync(new URL('./web/' + filename, import.meta.url)),

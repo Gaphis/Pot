@@ -11,6 +11,8 @@ import type { ModelRouter } from '../harness/models.js';
 import { downloadImage, type QQImage } from '../plugin/qq/images.js';
 
 type Item = { samples?: number; scope?: string; size: number; created: number; summary?: string; retryAt?: number };
+type VisionModels = Pick<ModelRouter, 'ready' | 'roleReady' | 'visionCacheVersion' | 'visionSession'
+  | 'describeImage' | 'inspectImage' | 'inspectAlbum'>;
 export type ImageView = { path?:string; frames?: number; samples?: number; digest?: string; summary: string; reused?: boolean };
 
 async function atomic(path: string, data: Buffer | string) {
@@ -41,7 +43,7 @@ export class ImageCache {
   private readonly version:string;
 
   constructor(private readonly root: string, private readonly limits: Config['imageCache'],
-      private readonly models: ModelRouter, private readonly download = downloadImage) {
+      private readonly models: VisionModels, private readonly download = downloadImage) {
     this.version=models.visionCacheVersion??'deepseek-flash/original/v1';
     mkdirSync(root, {recursive:true,mode:0o700});
     if (!lstatSync(root).isDirectory()) throw new Error('Invalid image cache.');
