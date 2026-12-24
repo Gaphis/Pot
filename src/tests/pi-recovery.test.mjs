@@ -18,6 +18,7 @@ const request = (content, timeoutMs=1000) => ({
 function fixture(t, native=false) {
   const dir=mkdtempSync(join(tmpdir(),'pot-pi-restart-'));
   const entry=join(dir,'test-bridge.mjs');
+  writeFileSync(join(dir,'events'),'');
   writeFileSync(entry,[
     "import {createInterface} from 'node:readline';",
     "import {appendFileSync,existsSync} from 'node:fs';",
@@ -122,4 +123,20 @@ test('oversize checks include JSON escaping and anonymous size failures return p
   await assert.rejects(pi.complete(request('anonymous'),target),{code:'TOO_LARGE'});
   assert.equal((await pi.complete(request('fresh'),target)).text,'ok');
   assert.deepEqual(events(),['boot','complete','complete']);
+});
+
+test('aborting a hung call frees the group promptly without interrupting its concurrent peer',
+  {timeout:5000}, async t=>{
+  const {pi,events}=fixture(t);
+  const signal=new AbortController();
+  const cancelled=assert.rejects(pi.complete({...request('stall',30000),signal:signal.signal},target),
+    {code:'CANCELLED'});
+  const peer=pi.complete(request('slow',30000),target);
+  await until(()=>events().filter(x=>x==='complete').length===2);
+  signal.abort();
+  await cancelled;
+  assert.equal((await pi.complete(request('fresh-during-drain'),target)).text,'ok');
+  assert.equal((await peer).text,'completed');
+  assert.equal(events().filter(x=>x==='cancel').length,1);
+  assert.equal(events().filter(x=>x==='complete').length,3);
 });

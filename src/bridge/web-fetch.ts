@@ -1,10 +1,11 @@
 import dns from 'node:dns/promises';
 import type { LookupAddress } from 'node:dns';
-import { Transform, Writable } from 'node:stream';
+import { Transform, Writable, type Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createGunzip, createInflate, createBrotliDecompress } from 'node:zlib';
 import { HttpsProxyAgent } from 'https-proxy-agent';
-import http, { type IncomingMessage } from 'node:http';
+import { Socks5ProxyAgent, request } from 'undici';
+import http, { type IncomingHttpHeaders } from 'node:http';
 import https from 'node:https';
 import { createRequire } from 'node:module';
 import ipaddr from 'ipaddr.js';
@@ -41,9 +42,38 @@ function proxyFor(url: URL) {
   return url.protocol === 'https:' ? env.https_proxy ?? env.HTTPS_PROXY ?? fallback ?? plain : plain;
 }
 
+type Page = Readable & { headers: IncomingHttpHeaders; statusCode?: number };
+
+async function socksPage(
+  proxy: URL, url: URL, address: string, headers: Record<string,string>, signal: AbortSignal,
+): Promise<Page> {
+  if (proxy.protocol === 'socks5h:') proxy.protocol = 'socks5:';
+  const agent = new Socks5ProxyAgent(proxy, { requestTls: { servername: url.hostname } });
+  const pinned = new URL(url);
+  pinned.hostname = address.includes(':') ? '[' + address + ']' : address;
+  try {
+    const response = await request(pinned, { dispatcher: agent, method: 'GET', headers, signal });
+    const {body, statusCode} = response;
+    // Discarding a redirect or unsupported body emits an abort error in
+    // undici. During normal reads pipeline also observes and propagates it.
+    body.once('error', () => { void agent.destroy(); });
+    body.once('close', () => { void agent.destroy(); });
+    return Object.assign(body, { statusCode, headers: response.headers });
+  } catch (error) {
+    void agent.destroy();
+    throw error;
+  }
+}
+
 // A proxy must CONNECT to a checked numeric address, not resolve the name again.
 // Host and TLS servername still identify the original site.
-async function getPage(url: URL, signal: AbortSignal) {
+async function getPage(url: URL, signal: AbortSignal): Promise<Page> {
+  const configured = proxyFor(url);
+  const proxy = configured ? new URL(configured) : undefined;
+  const socks = proxy && ['socks:', 'socks5:', 'socks5h:'].includes(proxy.protocol);
+  if (proxy && !socks && !['http:', 'https:'].includes(proxy.protocol)) {
+    throw new BridgeError('WEBFETCH_PROXY', 'Unsupported proxy protocol.');
+  }
   const records = await new Promise<LookupAddress[]>((resolve, reject) => {
     const abort = () => reject(signal.reason);
     signal.addEventListener('abort', abort, { once: true });
@@ -52,24 +82,25 @@ async function getPage(url: URL, signal: AbortSignal) {
   signal.throwIfAborted();
   if (!records.length || records.some(r => !publicAddress(r.address))) throw blocked();
   const address = (records.find(r => r.family === 4) ?? records[0]!).address;
+  const headers = { Host: url.host, Accept:'text/html, text/plain, text/markdown, application/json, application/xml',
+    'User-Agent':'Pot-WebFetch/1.0', 'Accept-Encoding':'gzip, deflate, br' };
+  if (proxy && socks) return socksPage(proxy, url, address, headers, signal);
   const client = url.protocol === 'https:' ? https : http;
-  const proxy = proxyFor(url);
   const direct = { keepAlive: false, proxyEnv: {} };
   const agent = proxy
     ? new HttpsProxyAgent(proxy, { negotiate: false, signal })
     : new client.Agent(direct);
-  return new Promise<IncomingMessage>((resolve, reject) => {
+  return new Promise<Page>((resolve, reject) => {
     const req = client.get({
       hostname: address, servername: url.hostname, port: url.protocol === 'https:' ? 443 : 80,
       path: url.pathname + url.search, agent, signal, maxHeaderSize: 32768,
-      headers: { Host: url.host, Accept:'text/html, text/plain, text/markdown, application/json, application/xml',
-        'User-Agent':'Pot-WebFetch/1.0', 'Accept-Encoding':'gzip, deflate, br' },
+      headers,
     }, resolve);
     req.on('error', reject);
   });
 }
 
-async function readBody(res: IncomingMessage, signal: AbortSignal) {
+async function readBody(res: Page, signal: AbortSignal) {
   const tooLarge = () => new BridgeError('WEBFETCH_SIZE', 'Page too large.');
   if (Number(res.headers['content-length']) > maxBytes) throw tooLarge();
   const encoding = (res.headers['content-encoding'] ?? 'identity').trim().toLowerCase();

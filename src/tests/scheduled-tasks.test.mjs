@@ -259,7 +259,7 @@ test('official controller restores permitted tasks then removes them on revocati
   t.mock.method(QQGateway.prototype,'send',async r=>{sent.push(r);return {id:'sent-'+sent.length};});
   const prompt='fixed reminder only';
   const provider={async complete(r){
-    return r.role==='interest'?json({reply:true,needRag:false}):json({schedule:create({time:'09:30'},'reminder',prompt)});
+    return r.role==='interest'?json({reply:true,needRag:false,reason:'感兴趣',interestScore:10}):json({schedule:create({time:'09:30'},'reminder',prompt)});
   }};
   async function launch(){
     const models=new ModelRouter(cfg,'deepseek',{deepseek:provider});

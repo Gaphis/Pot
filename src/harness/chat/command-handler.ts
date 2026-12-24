@@ -20,7 +20,7 @@ export class CommandHandler {
     private readonly delegations: Delegations,
   ) {}
 
-  // Commands never enter the message store, model histories or batch window.
+  // Command inputs stay out of history. A successfully reclaimed image is an ordinary bot reply.
   enqueue(scheduler: Scheduler, message: Message, command: Command, drawAccess?: DrawAccess) {
     const { groupId, id } = message;
     const permit = command.name === 'update' ? this.ports.personality?.(message) : undefined;
@@ -36,15 +36,7 @@ export class CommandHandler {
           return this.updatePersonality(message, command.argument, permit, signal);
         if (command.name === 'draw' && /^result$/i.test(command.argument)) {
           if (message.clipped || !(this.ports.canReply?.(groupId) ?? true)) return 'skipped';
-          const send = (segments: Segment[]) => this.ports.output.send(
-            { groupId, replyToId: id, sourceIds: [id], segments }, signal,
-          );
-          const found = await this.drawing.queues.results.retrieve(
-            message, drawAccess?.registered() ?? false,
-            async image => { await send([{ type: 'image', data: image }]); },
-          );
-          if (!found) await send([{ type: 'text', text: '当前会话没有你可领取的成图。' }]);
-          return 'replied';
+          return this.drawing.retrieve(message, drawAccess, signal);
         }
         const result = await executeCommand(
           command,

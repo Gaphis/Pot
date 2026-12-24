@@ -275,20 +275,28 @@ export class PiProvider implements ModelProvider {
     const id = String(++this.sequence);
     const line = JSON.stringify({ id, method, params });
     if (Buffer.byteLength(line) > maxFrameBytes) throw new BridgeError('TOO_LARGE', 'Request exceeds 4 MiB.');
-    const cancel = () => {
+    let cancelTimer: NodeJS.Timeout | undefined;
+    const sendCancel = () => {
       if (child.stdin.writable) child.stdin.write(JSON.stringify({ id: 'cancel-' + id, method: 'cancel', params: { id } }) + '\n');
-      if(method==='draw')setTimeout(()=>child.kill('SIGKILL'),3000).unref();
     };
     // An unresponsive SDK call may still own a bridge slot. Retire the worker
     // after its other bounded requests settle, never replay paid work.
-    const watchdog = setTimeout(() => {
+    const retire = () => {
       const item = pending.get(id);
       if (!item) return;
-      cancel();
+      if (!signal.aborted) sendCancel();
       if (!handshake && !this.drawWorker) this.rotate(worker);
       else worker.draining = true;
       item.reject(new BridgeError(signal.aborted ? 'CANCELLED' : 'TIMEOUT', 'Pi bridge deadline exceeded.'));
-    }, timeoutMs + 5000);
+    };
+    const cancel = () => {
+      if (!pending.has(id)) return;
+      sendCancel();
+      // Allow a cooperative shutdown to report usage. A cancel acknowledgement
+      // alone does not free the SDK slot, so bound the wait for its final frame.
+      cancelTimer = setTimeout(retire, method === 'draw' ? 3000 : 500);
+    };
+    const watchdog = setTimeout(retire, timeoutMs + 5000);
     try {
       const frame = await new Promise<Frame>((resolve,reject) => {
         pending.set(id,{resolve,reject,progress});
@@ -303,6 +311,7 @@ export class PiProvider implements ModelProvider {
     } finally {
       pending.delete(id);
       if (worker.draining && !pending.size) child.kill('SIGKILL');
+      clearTimeout(cancelTimer);
       clearTimeout(watchdog);
       signal.removeEventListener('abort', cancel);
     }

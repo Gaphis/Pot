@@ -442,4 +442,70 @@ test('HTTPS through a local WebFetch proxy preserves TLS SNI and Host without fo
   t.after(()=>{mocked.mock.restore();syncBuiltinESMExports();});
   const result=await webFetch({url:'https://docs.example.org/test',timeout:2},signal());
   assert.equal(result.content,'trusted page');
+  const socks=net.createServer(socket=>{
+    socket.once('data',()=>{
+      socket.write(Buffer.from([5,0]));
+      socket.once('data',target=>{
+        assert.deepEqual([...target],[5,1,0,1,1,1,1,1,1,187]);
+        const peer=net.connect(fixture.server.address().port,'127.0.0.1',()=>{
+          socket.write(Buffer.from([5,0,0,1,127,0,0,1,1,187]));
+          peer.pipe(socket).pipe(peer);
+        });
+        peer.on('error',()=>socket.destroy());
+        socket.on('error',()=>peer.destroy());
+      });
+    });
+  });
+  socks.listen(0,'127.0.0.1');
+  await once(socks,'listening');
+  t.after(()=>socks.close());
+  process.env.https_proxy='socks5://127.0.0.1:'+socks.address().port;
+  assert.equal((await webFetch({url:'https://docs.example.org/test',timeout:2},signal())).content,'trusted page');
+});
+
+test('ALL_PROXY SOCKS5 keeps the checked address and HTTP host, and rejects private destinations',
+  {timeout:5000}, async t=>{
+  const requests=[],sockets=new Set();
+  const server=net.createServer(socket=>{
+    sockets.add(socket);
+    socket.on('close',()=>sockets.delete(socket));
+    socket.on('error',()=>{});
+    socket.once('data',greeting=>{
+      assert.equal(greeting[0],5);
+      socket.write(Buffer.from([5,0]));
+      socket.once('data',destination=>{
+        requests.push([...destination]);
+        socket.write(Buffer.from([5,0,0,1,127,0,0,1,0,80]));
+        socket.once('data',data=>{
+          assert.match(data.toString(),/host: docs.example.org/i);
+          assert.doesNotMatch(data.toString(),/proxy-authorization/i);
+          if (data.toString().startsWith('GET /redirect ')) {
+            socket.end('HTTP/1.1 302 Found\r\nLocation: http://private.example.org/\r\nContent-Length: 1\r\n\r\nx');
+            return;
+          }
+          socket.end('HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 6\r\nConnection: close\r\n\r\nsocks!');
+        });
+      });
+    });
+  });
+  server.listen(0,'127.0.0.1');
+  t.after(()=>{for(const socket of sockets)socket.destroy();server.close();});
+  await once(server,'listening');
+  for(const key of ['http_proxy','HTTP_PROXY','https_proxy','HTTPS_PROXY','all_proxy','ALL_PROXY','no_proxy','NO_PROXY']){
+    const old=process.env[key];
+    delete process.env[key];
+    t.after(()=>{if(old==null)delete process.env[key];else process.env[key]=old;});
+  }
+  t.mock.method(dns,'lookup',async host=>[{family:4,address:host==='docs.example.org'?'1.1.1.1':'127.0.0.1'}]);
+  const page=(host,path='/')=>webFetch({url:'http://'+host+path,timeout:2},signal());
+  for(const protocol of ['socks5','socks5h']){
+    process.env.ALL_PROXY=protocol+'://127.0.0.1:'+server.address().port;
+    const result=await page('docs.example.org');
+    assert.equal(result.content,'socks!');
+    await assert.rejects(page('private.example.org'),{code:'WEBFETCH_BLOCKED'});
+  }
+  await assert.rejects(page('docs.example.org','/redirect'),{code:'WEBFETCH_BLOCKED'});
+  process.env.ALL_PROXY='socks4://127.0.0.1:'+server.address().port;
+  await assert.rejects(page('docs.example.org'),{code:'WEBFETCH_PROXY'});
+  assert.deepEqual(requests,Array(3).fill([5,1,0,1,1,1,1,1,0,80]));
 });

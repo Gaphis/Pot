@@ -20,7 +20,7 @@ export function connectionActions(link: TransportContext, qq: QQConnection, oneb
     'qq-mode': (body: unknown) => {
       const { groupId, read, reply, cancel } = access.setMode(body);
       if (!read) chat.forget(groupId);
-      else if (cancel) chat.live?.cancelGroups((group) => group === groupId);
+      else if (cancel) chat.cancelGroups((group) => group === groupId);
       chat.sync();
       events.record(
         'log',
@@ -65,9 +65,9 @@ export function connectionActions(link: TransportContext, qq: QQConnection, oneb
       const { enabled } = enabledSchema.parse(body);
       if (enabled && (!access.canMonitor() || state.phase !== 'online'))
         throw new InputError('需要已上线的官方机器人、已配置的模型和仅门控群。');
-      access.monitoring = enabled;
+      access.setEnabled('monitoring', enabled);
       if (enabled) void access.checkScopes();
-      else chat.live?.cancelGroups((id) => access.gateOnly(id));
+      else chat.cancelGroups((id) => access.gateOnly(id));
       events.record(
         'log',
         'system',
@@ -83,9 +83,9 @@ export function connectionActions(link: TransportContext, qq: QQConnection, oneb
         (!access.canSend() || state.phase !== 'online' || (!prefs.groups.length && !prefs.friends.length))
       )
         throw new InputError('需要授权发送、在线账号和白名单。');
-      access.sending = enabled;
+      access.setEnabled('sending', enabled);
       chat.sync();
-      if (!enabled) chat.live?.cancelGroups((id) => !access.gateOnly(id));
+      if (!enabled) chat.cancelGroups((id) => !access.gateOnly(id));
       events.record(
         'log',
         'system',

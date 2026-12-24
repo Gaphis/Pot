@@ -49,6 +49,7 @@ export class ConversationAccess {
   private readonly groupNames = new Map<string, { name?: string; refreshAt: number }>();
   private readonly index = new Map<string, PeerPolicy>();
   private gateway?: Gateway;
+  private suspended?: { sending: boolean; monitoring: boolean };
   private settings: z.infer<typeof qqPrefs> = { appId: '', groups: [], friends: [], gateGroups: [] };
 
   constructor(
@@ -97,12 +98,33 @@ export class ConversationAccess {
     this.gateway = gateway;
   }
 
-  disconnect() {
+  disconnect(retrying = false) {
+    if (!retrying) this.suspended = undefined;
+    else if (this.gateway || !this.official) {
+      this.suspended ??= { sending: this.sending, monitoring: this.monitoring };
+    }
     this.gateway = undefined;
     this.groupNames.clear();
     this.scopes.clear();
     this.peers = [];
     this.sending = this.monitoring = false;
+  }
+
+  setEnabled(mode: 'monitoring' | 'sending', enabled: boolean) {
+    this[mode] = enabled;
+    if (this.suspended && !enabled) this.suspended[mode] = false;
+  }
+
+  resume() {
+    const saved = this.suspended;
+    this.suspended = undefined;
+    if (!saved || this.managed) return;
+    this.sending = saved.sending && (!this.official || !!(this.qq.groups.length || this.qq.friends.length));
+    this.monitoring = saved.monitoring && this.official && !!this.qq.gateGroups.length;
+  }
+
+  get revocationOnly() {
+    return this.managed && !this.gateway && !!this.suspended;
   }
 
   knownGroups() {
@@ -124,9 +146,9 @@ export class ConversationAccess {
     return this.managed && !!this.gateway && !!row && this.readable(row);
   }
 
-  dialogues() {
-    if (!this.managed || !this.gateway) return [];
-    const send = this.canSend();
+  dialogues(includeSuspended = false) {
+    if (!this.managed || (!this.gateway && !(includeSuspended && this.revocationOnly))) return [];
+    const send = !!this.gateway && this.canSend();
     return Array.from(this.index.values(), (row) => {
       const read = this.readable(row);
       return {
@@ -241,13 +263,17 @@ export class ConversationAccess {
   }
 
   setMode(body: unknown) {
-    if (!this.managed || !this.gateway) throw new InputError('请先上线官方机器人。');
+    if (!this.managed || (!this.gateway && !this.revocationOnly)) throw new InputError('请先上线官方机器人。');
     const input = peerKey.extend(modeSchema.shape).parse(body);
     if (input.appId !== this.qq.appId) throw new InputError('机器人账号已切换。');
-    const { kind, id, read, reply } = input;
+    const { kind, id, read } = input;
+    const reply = this.revocationOnly && !read ? false : input.reply;
     const groupId = ['qq', input.appId, kind, id].join(':');
     const key = hash(groupId);
     const old = this.index.get(groupId);
+    if (this.revocationOnly && (!old || (read && (!old.read || reply)))) {
+      throw new InputError('自动重连期间仅可撤销已有权限。');
+    }
     if (!old && !this.peers.some((p) => p.kind === kind && p.id === id)) throw new InputError('未知会话。');
     if (read && this.privateOnly && kind === 'group') throw new InputError('当前仅授权私聊。');
     if (read && reply && !this.canSend()) throw new InputError('当前进程未授权发送或模型未就绪。');
@@ -261,7 +287,7 @@ export class ConversationAccess {
     const checked = qqPrefs.parse(next);
     atomicText(this.file, JSON.stringify(checked, null, 2) + '\n');
     this.replace(checked);
-    this.blocked.delete(groupId);
+    if (!this.revocationOnly) this.blocked.delete(groupId);
     this.peers = this.peers.filter((p) => p.id !== id || p.kind !== kind);
 
     return { groupId, read, reply, cancel: !!old && (old.requestedReply !== reply || !read) };

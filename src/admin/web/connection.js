@@ -48,7 +48,8 @@ export function connectionPanel({ act, poll }, { peerTitle, scopeTitle }) {
     $('credentials').hidden = active || !manual;
     $('authMethod').hidden = active;
     $('authMethod').textContent = manual ? '改用手机 QQ 扫码' : '使用 AppID 和 AppSecret';
-    $('qqAccess').hidden = !online;
+    const showAccess = online || (qq && state.revocationOnly);
+    $('qqAccess').hidden = !showAccess;
     $('qrPanel').hidden = !active || online;
     $('qrHelp').textContent =
       state.phase === 'retrying'
@@ -73,7 +74,7 @@ export function connectionPanel({ act, poll }, { peerTitle, scopeTitle }) {
         }),
       );
     } else canvas.width = 0;
-    if (online) showDialogues();
+    if (showAccess) showDialogues();
     $('save').hidden = qq;
     $('save').disabled = active;
     $('save').querySelector('span').textContent = '保存配置';
@@ -145,7 +146,7 @@ export function connectionPanel({ act, poll }, { peerTitle, scopeTitle }) {
       : '';
     const rows = state.dialogues ?? [];
     const pending = state.peers.filter((p) => !rows.some((d) => d.kind === p.kind && d.id === p.id));
-    const signature = JSON.stringify([rows, pending, state.allowSend, state.modelReady]);
+    const signature = JSON.stringify([rows, pending, state.allowSend, state.modelReady, state.revocationOnly]);
     if (peerList === signature) return;
     peerList = signature;
     function updatePeer(d, read, reply) {
@@ -175,12 +176,15 @@ export function connectionPanel({ act, poll }, { peerTitle, scopeTitle }) {
         b.setAttribute('aria-label', peerTitle(d) + ' ' + label);
         return b;
       };
-      const read = toggle('允许读取', d.read, () => updatePeer(d, !d.read, d.requestedReply));
+      const read = toggle('允许读取', d.read, () => updatePeer(d, !d.read, !state.revocationOnly && d.requestedReply));
       const reply = toggle('允许回复', d.requestedReply, () => updatePeer(d, d.read, !d.requestedReply));
-      reply.disabled = !d.read || (!state.allowSend && !d.requestedReply);
+      read.disabled = !!state.revocationOnly && !d.read;
+      reply.disabled = !d.read || ((state.revocationOnly || !state.allowSend) && !d.requestedReply);
       choices.append(read, reply);
       box.append(head, choices);
-      if (!d.read || d.requestedReply !== d.reply)
+      if (state.revocationOnly)
+        box.append(element('p', '重连期间仅可撤销已有权限。恢复连接后可重新开启。', 'hint'));
+      else if (!d.read || d.requestedReply !== d.reply)
         box.append(
           element('p', d.read ? '发送未授权或模型未就绪，当前只读。' : '已停止读取和回复。', 'hint'),
         );

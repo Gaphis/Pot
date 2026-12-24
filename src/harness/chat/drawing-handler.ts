@@ -1,4 +1,4 @@
-import type { Config, Segment } from '../contracts.js';
+import type { Config, Delivery, Segment, Message } from '../contracts.js';
 import type { GateHistory } from '../gate-history.js';
 import type { Conversations } from './conversations.js';
 import type { ImagePreparation } from './image-preparation.js';
@@ -17,9 +17,44 @@ export class DrawingHandler {
     private readonly config: Pick<Config, 'drawing'>,
     private readonly ports: DrawingPorts,
     readonly queues: DrawingQueues,
-    private readonly history: Pick<Conversations, 'delivered'>,
+    private readonly history: Pick<Conversations, 'mainFor' | 'delivered'>,
     private readonly images: Pick<ImagePreparation, 'register' | 'describeLater'>,
   ) {}
+  private async indexImage(message: Message, data: Buffer, signal: AbortSignal) {
+    const cache = this.ports.drawingImages;
+    if (!cache || signal.aborted) return;
+    const prepare = await cache.bindDrawing(message, data);
+    if (prepare && !signal.aborted && (this.ports.canDraw?.(message.groupId) ?? true)) {
+      this.images.register(message, prepare);
+      this.images.describeLater(message);
+    }
+  }
+
+  async retrieve(request: Message, access: DrawAccess | undefined, signal: AbortSignal): Promise<Outcome> {
+    const { groupId, id } = request;
+    if (this.ports.canDraw?.(groupId) === false) return 'skipped';
+    const send = (segments: Segment[]) => this.ports.output.send(
+      { groupId, replyToId: id, sourceIds: [id], segments }, signal,
+    );
+    let delivered: { history: GateHistory; image: Buffer; receipt: Delivery | void; description?: string } | undefined;
+    const found = await this.queues.results.retrieve(request, access?.registered() ?? false, async image => {
+      signal.throwIfAborted();
+      const history = this.history.mainFor(groupId);
+      const description = this.ports.drawingImages?.cachedDrawing(groupId, image);
+      const receipt = await send([{ type: 'image', data: image }]);
+      delivered = { history, image, receipt, description };
+    });
+    // Consume the result upon delivery, even if later history enrichment fails.
+    if (delivered) {
+      const {history, image, receipt, description} = delivered;
+      const message = this.history.delivered(groupId, history, receipt, '〔图片〕', id,
+        [{ id: 'drawing', kind: 'image', description }]);
+      if (message) await this.indexImage(message, image, signal);
+    }
+    if (!found) await send([{ type: 'text', text: '当前会话没有你可领取的成图。' }]);
+    return 'replied';
+  }
+
   async submit(
     request: DrawingRequest,
     access: DrawAccess | undefined,
@@ -66,13 +101,7 @@ export class DrawingHandler {
       const attachments = image ? [{ id: 'drawing', kind: 'image', description }] : [];
       const message = this.history.delivered(groupId, delegation.history, receipt, text, id, attachments);
       if (message) delegation.trackReply(message);
-      if (message && image && this.ports.drawingImages && !abort.aborted && allowed()) {
-        const prepare = await this.ports.drawingImages.bindDrawing(message, image.data);
-        if (prepare && !abort.aborted && allowed()) {
-          this.images.register(message, prepare);
-          this.images.describeLater(message);
-        }
-      }
+      if (message && image && allowed()) await this.indexImage(message, image.data, abort);
     };
     const text = (content: string): Segment => ({ type: 'text', text: content });
     if (

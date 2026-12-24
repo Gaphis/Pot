@@ -290,9 +290,10 @@ export class Controller {
       personality: this.personality?.snapshot(),
       background: live?.delegations.snapshot(gateLabel) ?? [],
       managed: access.managed,
+      revocationOnly: access.revocationOnly,
       dialogues: access
-        .dialogues()
-        .map(({ groupId, ...d }) => ({ ...d, profiles: d.read ? this.profiles.list(groupId) : [] })),
+        .dialogues(true)
+        .map(({ groupId, ...d }) => ({ ...d, profiles: access.canRead(groupId) ? this.profiles.list(groupId) : [] })),
       profileRefresh: access.managed ? this.profiles.snapshot() : undefined,
       config: this.onebot.prefs,
       official: access.official,
@@ -344,7 +345,7 @@ export class Controller {
     if (resume) this.connection.phase = 'retrying';
     this.qq.close();
     this.onebot.close();
-    this.access.disconnect();
+    this.access.disconnect(!!resume);
     const stopped = this.chat.stop(!!resume);
     this.events.record('log', reason ? 'error' : 'system', reason || '已停止连接。');
     try {

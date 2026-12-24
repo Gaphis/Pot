@@ -30,7 +30,6 @@ type OneBotSession = {
   token: string;
   attempt: number;
   user?: string;
-  sending: boolean;
   history?: History;
 };
 
@@ -67,7 +66,7 @@ export class OneBotConnection {
       this.link.state.stop('');
       return;
     }
-    this.onebot = { token, attempt: 0, sending: false };
+    this.onebot = { token, attempt: 0 };
     this.connectOneBot();
   }
 
@@ -120,7 +119,6 @@ export class OneBotConnection {
       const history = this.link.chat.history;
       if (history && this.link.state.identity) {
         session.user = this.link.state.identity.id;
-        session.sending = this.link.access.sending;
 
         session.history = history;
         if (Date.now() - this.link.state.onlineSince >= 60000) session.attempt = 0;
@@ -177,7 +175,7 @@ export class OneBotConnection {
         socket.off('message', read);
 
         this.link.state.online(identity);
-        this.link.access.sending = session.sending;
+        this.link.access.resume();
         this.link.events.record(
           'log',
           'system',

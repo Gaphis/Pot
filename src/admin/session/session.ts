@@ -216,10 +216,14 @@ export class ChatSession {
     this.options.schedules.forget(groupId);
   }
 
+  cancelGroups(matches: (group: string) => boolean) {
+    (this.host ?? this.paused)?.cancelGroups(matches);
+  }
+
   forget(groupId: string) {
     this.forgetSchedules(groupId);
     this.options.contexts?.forget(groupId);
-    this.host?.forget(groupId);
+    (this.host ?? this.paused)?.forget(groupId);
     this.media.quotes.forget(groupId);
   }
 

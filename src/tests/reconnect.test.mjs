@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep, setImmediate as tick } from 'node:timers/promises';
 import { Controller } from '../../bin/admin/controller.js';
+import { ModelContexts } from '../../bin/admin/model-contexts.js';
 import { loadConfig } from '../../bin/harness/config.js';
 import { ModelRouter } from '../../bin/harness/models.js';
 import { QQGateway } from '../../bin/plugin/qq/gateway.js';
@@ -162,4 +163,86 @@ test('forward OneBot retries temporary HTTP failures, then stops on rejected aut
   assert.match(panel.snapshot().detail,/拒绝访问/);
   assert.deepEqual(attempts,['Bearer demo','Bearer demo']);
   assert.equal(panel.accepts('Bearer demo'),false);
+});
+
+for (const keepRead of [false, true]) test(
+  'retrying QQ revocation cancels drawings and ' + (keepRead ? 'retains readable history' : 'purges all room histories'),
+  async t => {
+    const peers = [], sent = [], started = Promise.withResolvers(), finish = Promise.withResolvers();
+    t.mock.method(QQGateway.prototype, 'start', async function () { peers.push(this.hooks); });
+    t.mock.method(QQGateway.prototype, 'groupName', async () => 'fixture');
+    t.mock.method(QQGateway.prototype, 'groupScope', async () => 'all');
+    t.mock.method(QQGateway.prototype, 'send', async reply => {
+      sent.push(reply);
+      return { id:'s' + sent.length };
+    });
+    const folder = mkdtempSync(join(tmpdir(),'pot-retry-contexts-'));
+    const panel = setup(t, {
+      perPeer: true, contexts: new ModelContexts(folder,7),
+      draw: {codex:{async generate(_, signal) {
+        started.resolve(signal);
+        return finish.promise;
+      }}},
+    });
+    t.after(()=>rmSync(folder,{recursive:true,force:true}));
+    t.mock.timers.enable({apis:['setTimeout']});
+    await panel.action('qq-connect', {appId:'123', appSecret:'fixture'});
+    peers[0].online('fixture');
+    const groupId = 'qq:123:group:G';
+    const mode = (read, reply) => panel.action('qq-mode', {appId:'123',kind:'group',id:'G',read,reply});
+    const push = (id,text) => peers.at(-1).receive({kind:'group',id:'G'},
+      {groupId,id,userId:'alice',text,mentionedBot:true,attachments:[],timestamp:Date.now()});
+    push('discover','hello');
+    await mode(true,true);
+    push('first','prior context');
+    const host = panel.live;
+    await host.flush();
+    host.receive({groupId:'other',id:'isolated',userId:'bob',text:'other room'});
+    push('draw','/draw a flower');
+    const signal = await started.promise;
+    await peers[0].failed('network',true);
+    assert.equal(panel.snapshot().phase,'retrying');
+    assert.equal(panel.live,undefined);
+    assert.ok(panel.snapshot().revocationOnly);
+    assert.equal(panel.snapshot().dialogues[0].requestedReply,true);
+    await mode(keepRead,false);
+    assert.ok(signal.aborted);
+    assert.equal(panel.snapshot().dialogues[0].requestedReply,false);
+    assert.equal(panel.snapshot().sending,false);
+    await assert.rejects(mode(true,true),/撤销/);
+    if (!keepRead) await assert.rejects(mode(true,false),/撤销/);
+    assert.equal(host.messages.get(groupId,'first')!==undefined,keepRead);
+    assert.ok(host.messages.get('other','isolated'));
+    for (const map of [host.gateHistories,host.mainHistories,host.mentions.histories])
+      assert.equal(map.has(groupId),keepRead);
+    const disk = new ModelContexts(folder,7);
+    for (const role of ['interest','main','mention'])
+      assert.equal(disk.open(groupId,role).stats().retained>0,keepRead);
+    t.mock.timers.tick(2000);
+    await peers[1].failed('again',true);
+    t.mock.timers.tick(5000);
+    peers[2].online('fixture');
+    assert.equal(panel.snapshot().dialogues[0].reply,false);
+    assert.equal(panel.snapshot().dialogues[0].read,keepRead);
+    await mode(true,true);
+    finish.resolve(Buffer.from('89504e470d0a1a0a00000000','hex'));
+    await panel.live.flush();
+    assert.deepEqual(sent.map(r=>r.replyToId),['first','draw']);
+    assert.equal(panel.live.messages.get(groupId,'first')!==undefined,keepRead);
+  });
+
+test('legacy send mode disabled while retrying cannot be restored by a saved retry callback',async t=>{
+  const peers=[];
+  t.mock.method(QQGateway.prototype,'start',async function(){peers.push(this.hooks);});
+  const panel=setup(t);
+  t.mock.timers.enable({apis:['setTimeout']});
+  await panel.action('qq-connect',{appId:'123',appSecret:'fixture'});
+  peers[0].online('test');
+  await panel.action('qq-access',{groups:['G'],gateGroups:[],friends:[]});
+  await panel.action('send-mode',{enabled:true});
+  await peers[0].failed('offline',true);
+  await panel.action('send-mode',{enabled:false});
+  t.mock.timers.tick(2000);
+  peers[1].online('test');
+  assert.equal(panel.snapshot().sending,false);
 });

@@ -8,6 +8,7 @@ import { AdminEvents } from '../../bin/admin/events.js';
 import { BridgeError } from '../../bin/bridge/protocol.js';
 import { loadConfig } from '../../bin/harness/config.js';
 import { Harness } from '../../bin/harness/harness.js';
+import { MentionAgent } from '../../bin/harness/mention.js';
 import { DrawingQueues } from '../../bin/harness/drawings.js';
 import { directRouter } from './role-fixtures.mjs';
 
@@ -26,9 +27,19 @@ test('long QQ drawings are collected only by the same user in the same group, wi
     t.mock.timers.tick(300000);
     return png;
   }}},events.changed,events.drawingIssue);
-  const host=new Harness(config,{drawings,models:directRouter(config),output:{async send(r){
+  const models=directRouter(config), mentions=new MentionAgent(models,config);
+  let bindings=0;
+  const host=new Harness(config,{drawings,models,mentions,drawingImages:{
+    cachedDrawing:()=> '戴草帽的猫',
+    async bindDrawing(message, image){
+      ++bindings;
+      assert.equal(message.id,'returned');
+      assert.equal(image,png);
+    },
+  },output:{async send(r){
     if(fail)throw new BridgeError('QQ_SEND_502','server secret');
     sent.push(r);
+    return {id:r.replyToId==='mine'?'returned':'msg'+sent.length};
   }}});
   const send=async(id,text='/draw result',patch={})=>{
     host.receive({id,text,groupId,userId,timestamp:Date.now(),...patch});
@@ -44,6 +55,9 @@ test('long QQ drawings are collected only by the same user in the same group, wi
   assert.ok(sent.slice(1).every(r=>r.segments[0].type==='text'));
   fail=true;
   await send('retry');
+  assert.equal(host.gateHistories.size,0);
+  assert.equal(host.mainHistories.get(groupId)?.stats().retained ?? 0,0);
+  assert.equal(bindings,0);
   assert.match(events.entries.log.at(-1).text,/QQ_SEND_502/);
   assert.doesNotMatch(JSON.stringify(events.entries),/server secret/);
   fail=false;
@@ -53,7 +67,18 @@ test('long QQ drawings are collected only by the same user in the same group, wi
   await send('again');
   assert.equal(sent.at(-1).segments[0].type,'text');
   assert.equal(jobs,1);
-  assert.equal(host.mainHistories.size,0);
+  assert.equal(bindings,1);
+  for (const map of [host.mainHistories,host.gateHistories,mentions.histories]) {
+    assert.equal(map.size,1);
+    const rows=map.get(groupId).snapshot().rows;
+    assert.equal(rows.length,1);
+    const reply=JSON.parse(rows[0]);
+    assert.ok(reply.isSelf);
+    assert.equal(reply.id,'returned');
+    assert.equal(reply.replyToId,'mine');
+    assert.equal(reply.attachments[0].description,'戴草帽的猫');
+    assert.doesNotMatch(rows[0],/private-prompt|\/draw|base64/);
+  }
 });
 
 test('ambiguous deliveries are never retried automatically and retained images expire or are cleared on revocation',async t=>{

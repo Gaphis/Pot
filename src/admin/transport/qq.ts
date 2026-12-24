@@ -6,8 +6,6 @@ import type { QQLoginStore } from '../qq-login.js';
 
 interface Resume {
   attempt?: number;
-  sending?: boolean;
-  monitoring?: boolean;
   history?: History;
   session?: QQSession;
 }
@@ -142,8 +140,6 @@ export class QQConnection {
       attempt = 0,
       session = {},
       history,
-      sending: resumeSending = false,
-      monitoring: resumeMonitoring = false,
     } = resume;
     const { access, chat, state, events } = this.link;
     state.phase = 'checking';
@@ -172,9 +168,8 @@ export class QQConnection {
 
         access.connect(gateway, login.appId);
         state.online({ name, id: login.appId });
-        access.monitoring = resumeMonitoring && !!access.qq.gateGroups.length;
+        access.resume();
         if (access.monitoring && !access.managed) void access.checkScopes();
-        access.sending = resumeSending && !!(access.qq.groups.length || access.qq.friends.length);
         chat.start(gateway, history);
         events.record('log', 'system', '腾讯网关已就绪。只有白名单消息会进入模型。');
       },
@@ -217,8 +212,6 @@ export class QQConnection {
           session,
           attempt: index + 1,
           history: chat.history ?? history,
-          sending: onlineAt ? access.sending : resumeSending,
-          monitoring: onlineAt ? access.monitoring : resumeMonitoring,
         };
         const resume = () =>
           state.scheduleRetry(
