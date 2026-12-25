@@ -1,6 +1,6 @@
 import { channelFor } from '../shared/channel.js';
 import { ruleFor,repeatSettings,type RepeatSettings } from './repeat-settings.js';
-import { imageType } from '../shared/media.js';
+import { imageType, qqImageLimit } from '../shared/media.js';
 import type { Message, Reply, Segment } from './contracts.js';
 import { isImage } from './image-query.js';
 import { sameRepeatImage } from './repeat-image.js';
@@ -9,7 +9,7 @@ export type Original = (message: Message, signal: AbortSignal) => Promise<Buffer
 export interface Pending { message: Message; previous?: Message }
 
 function caption(m: Message) {
-  return m.attachments.length && m.text === '〔表情包〕' ? '' : m.text;
+  return m.attachments.length && (m.sticker || m.text === '〔表情包〕') ? '' : m.text;
 }
 
 // Capture adjacency at receive time, independent of batching, task priority and
@@ -93,9 +93,9 @@ export class GroupRepeater {
       if (!this.original) return;
       try {
         const first = await this.original(previous, signal);
-        if (!first || first.length >= 5 * 1024 * 1024 || !imageType(first)) return;
+        if (!first || first.length >= qqImageLimit || !imageType(first)) return;
         const second = await this.original(message, signal);
-        if (!second || second.length >= 5 * 1024 * 1024 || !imageType(second) ||
+        if (!second || second.length >= qqImageLimit || !imageType(second) ||
             !await sameRepeatImage(first, second, signal)) return;
         segments.push({ type: 'image', data: second });
       } catch {

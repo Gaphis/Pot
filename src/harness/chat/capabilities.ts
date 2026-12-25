@@ -48,7 +48,10 @@ export function prepareReply(
   const { userId } = last;
   context.tools = ports.tools;
   context.shareEnabled = !!ports.readCard && ports.researchAvailable?.(true)!==false;
-  context.stickerEnabled = ports.stickers?.available(last.groupId) ?? false;
+  const sticker = ports.stickers?.status?.(last.groupId) ??
+    (ports.stickers?.available(last.groupId) ? 'ready' : 'off');
+  context.stickerEnabled = sticker!=='off';
+  context.stickerCooling = sticker==='cooldown';
   context.voiceEnabled = !!ports.voice && ports.voice.available?.() !== false && channelFor(last.groupId).voice;
   context.scheduleEnabled =
     context.scheduleEnabled &&

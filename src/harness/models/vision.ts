@@ -2,7 +2,7 @@ import type { ModelTarget } from '../contracts.js';
 import { z } from 'zod';
 import { BridgeError } from '../../shared/errors.js';
 import { structured } from '../agents.js';
-import { RecognitionContext } from '../recognition.js';
+import { parseRecognition, RecognitionContext } from '../recognition.js';
 import type { DetailQuery, Finding } from '../image-query.js';
 import type { ModelExecutor } from './executor.js';
 
@@ -41,7 +41,7 @@ export function createVisionModel(engine: Pick<ModelExecutor, 'config' | 'assign
         ...recognition.request(),
       },
       (result) => ({
-        summary: result.text.trim().replace(/\s+/g, ' ').slice(0, 480),
+        ...parseRecognition(result.text),
         samples: result.samples ?? 1,
       }),
       { gateGroup },

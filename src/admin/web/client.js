@@ -18,7 +18,9 @@ export function createClient(render) {
   async function request(action, body, force=false) {
     const n = ++requestNo;
     const full = wantsMembers();
-    const options = { headers: { 'X-Pot': 'admin' }, signal: AbortSignal.timeout(10000) };
+    // Include both the HTTP upload and worker budgets for large imports.
+    const timeout = action === 'sticker-import' ? 70_000 : action === 'sticker-clear-retained' ? 35_000 : 10_000;
+    const options = { headers: { 'X-Pot': 'admin' }, signal: AbortSignal.timeout(timeout) };
     if (!full) options.headers['X-Pot-View'] = 'compact';
     if (body) {
       options.method = 'POST';
@@ -33,6 +35,8 @@ export function createClient(render) {
     try {
       response = await fetch('/api/' + action, options);
     } catch {
+      if (action==='sticker-import' && options.signal.aborted)
+        throw new Error('等待导入结果超时，请先刷新图库核对。');
       if (n === requestNo) {
         health(false);
         $('phase').textContent = '服务离线';

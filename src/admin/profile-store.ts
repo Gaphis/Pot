@@ -1,3 +1,4 @@
+import { communicationGuide } from '../harness/profile-read.js';
 import { ProfileSchedule } from './profile-schedule.js';
 import { openDatabase } from '../harness/sqlite.js';
 import {randomUUID} from 'node:crypto';
@@ -183,6 +184,21 @@ export class GroupProfiles {
     return s ? lookupProfile(this.active(s.profile),topic) : [];
   }
 
+  progress(key:string) {
+    const s=this.load(key);
+    return s && {seq:s.seq,done:s.done};
+  }
+
+  guidance(key:string) {
+    const s=this.load(key);
+    if (!s?.revision) return;
+    const {generation}=s;
+    return {
+      guidance:communicationGuide(this.active(s.profile)),
+      isCurrent:()=>this.load(key)?.generation===generation,
+    };
+  }
+
   observeRole(user:string,role?:string) {
     const key=memberKey(this.group,user);
     if(role)this.db.prepare(`INSERT INTO actors VALUES(?,?)
@@ -212,21 +228,31 @@ export class GroupProfiles {
   }
   // Store one receipt per admitted @ command in this room. Model calls,
   // including retries and subsequent slices, never access the counter.
+  private claimMention(now:number,actor:string,source:string,limit:number) {
+    const day=shanghaiDay.format(now);
+    this.db.prepare('DELETE FROM mention_refreshes WHERE day<?').run(day);
+    if (this.db.prepare('SELECT 1 FROM mention_refreshes WHERE source=?').get(source)) return 'duplicate' as const;
+    const used=this.db.prepare('SELECT count(*) n FROM mention_refreshes WHERE day=? AND actor=?').get(day,actor);
+    if (Number(used?.n)>=limit) return 'limited' as const;
+    this.db.prepare('INSERT INTO mention_refreshes VALUES(?,?,?)').run(source,actor,day);
+    return true as const;
+  }
+
+  claimRead(now:number,actor:string,source:string,limit:number) {
+    return this.transaction(()=>this.claimMention(now,actor,source,limit));
+  }
+
   requestMention(key:string,now:number,actor:string,source:string,limit:number) {
     return this.transaction(()=>{
       if(!this.authorized(actor))return false;
-      const day=shanghaiDay.format(now);
-      this.db.prepare('DELETE FROM mention_refreshes WHERE day<?').run(day);
       if(this.db.prepare('SELECT 1 FROM mention_refreshes WHERE source=?').get(source))return 'duplicate' as const;
       const s=this.load(key);
       if(!s || s.seq<=s.done)return false;
       if(!s.error && ((s.requests.admin?.seq??0)>=s.seq || (s.requests.manual?.seq??0)>=s.seq))
         return 'duplicate' as const;
-      const used=this.db.prepare('SELECT count(*) n FROM mention_refreshes WHERE day=? AND actor=?').get(day,actor);
-      if(Number(used?.n)>=limit)return 'limited' as const;
-      if(!this.request(key,'admin',now,actor,source))return false;
-      this.db.prepare('INSERT INTO mention_refreshes VALUES(?,?,?)').run(source,actor,day);
-      return true;
+      const claim=this.claimMention(now,actor,source,limit);
+      if (claim!==true) return claim;
+      return this.request(key,'admin',now,actor,source);
     });
   }
 
@@ -293,17 +319,20 @@ export class GroupProfiles {
     });
   }
   // Freeze the upper bound only when the low-priority worker actually starts.
-  prepare(key:string,now:number):Work|undefined {
+  prepare(key:string,now:number,through?:number):Work|undefined {
+    if (through!==undefined) this.cleanup(now);
     const s=this.load(key);
-    if(!s||s.done>=s.seq||s.retry>now)return;
-    const actor=independentRefresh(s,now) ? undefined : s.requests.admin?.actor;
+    if (!s || (through===undefined && s.retry>now)) return;
+    const hi=Math.min(s.seq,through ?? s.seq);
+    if (s.done>=hi || (s.draft && s.draft.hi>hi)) return;
+    const actor=through!==undefined || independentRefresh(s,now) ? undefined : s.requests.admin?.actor;
     if(!this.authorized(actor))return;
     let draft=s.draft;
     if(!draft) {
       const stats=this.db.prepare(`SELECT count(*) messages, sum(body<>'') original,
         sum(forwarded) forwardOnly,sum(image) images,sum(mentioned) mentionsBot
-        FROM events WHERE member=? AND seq>? AND seq<=?`).get(key,s.done,s.seq) as unknown as Stats;
-      draft={hi:s.seq,next:s.done+1,offset:0,profile:s.profile,stats};
+        FROM events WHERE member=? AND seq>? AND seq<=?`).get(key,s.done,hi) as unknown as Stats;
+      draft={hi,next:s.done+1,offset:0,profile:s.profile,stats};
     }
     draft.profile=this.active(draft.profile,now);
     const rows=this.db.prepare(`SELECT seq,source,at,body,image,forwarded,mentioned FROM events

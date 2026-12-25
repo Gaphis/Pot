@@ -1,12 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { profileConfig, profileDir } from './profile-fixtures.mjs';
 import { GroupProfiles } from '../../bin/admin/profile-store.js';
 import { ProfileManager } from '../../bin/admin/profiles.js';
 import { memberKey } from '../../bin/harness/member-id.js';
-import { configSchema } from '../../bin/harness/contracts.js';
 import { Harness } from '../../bin/harness/harness.js';
 import { ModelRouter } from '../../bin/harness/models.js';
 import { mainTools } from '../../bin/harness/main-tools.js';
@@ -33,13 +30,11 @@ function seed(root,groupId,userId,value) {
 }
 
 test('a scoped profile tool reads SQLite only on demand and returns just the focused member’s matching facts',async t=>{
-  const root=mkdtempSync(join(tmpdir(),'pot-tool-profile-'));
-  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const root=profileDir();
   seed(root,group,user,'喜欢浅烘');
   seed(root,group,'synthetic-member-b','其他成员');
   seed(root,other,user,'另一个群');
-  const {personaFile,...defaults}=JSON.parse(readFileSync(new URL('../../config/harness.defaults.json',import.meta.url),'utf8'));
-  const config=configSchema.parse({...defaults,persona:'测试',directWindowMs:0});
+  const config=profileConfig();
   const calls=[],sent=[];
   const models=new ModelRouter(config,'deepseek',{deepseek:{async complete(request){
     const data=JSON.parse(request.content);
@@ -62,9 +57,9 @@ test('a scoped profile tool reads SQLite only on demand and returns just the foc
   }
   const mains=calls.filter(c=>c.role==='main');
   assert.equal(mains.length,3);
-  assert.equal(mains[0].tools,undefined);
+  assert.deepEqual(mains[0].tools.map(t=>t.name),['profile_read']);
   assert.deepEqual(JSON.parse(mains[0].data.profile),{summary:'喜欢研究饮品'});
-  assert.deepEqual(mains[1].tools.map(t=>t.name),['profile_lookup']);
+  assert.deepEqual(mains[1].tools.map(t=>t.name),['profile_read','profile_lookup']);
   assert.deepEqual(mains[2].data.toolFeedback,{name:'profile_lookup',data:['喜欢浅烘']});
   assert.equal(mains[2].tools,undefined);
   assert.deepEqual(sent.map(s=>s.sequence),[undefined,1,2]);
@@ -93,4 +88,38 @@ test('profile tools reject foreign identity, SQL, invalid phases and policy chan
   delete policy.byGroup[group];
   policy.byModel.model={deny:['profile_lookup']};
   assert.ok(!resolve().has('profile_lookup'));
+});
+
+test('acknowledged self re-read reuses its worker and drops an answer if evidence is withdrawn during writing',async t=>{
+  const root=profileDir();
+  seed(root,group,user,'喜欢浅烘');
+  const config=profileConfig();
+  const sent=[],turns=[];
+  const models=new ModelRouter(config,'deepseek',{deepseek:{async complete(request){
+    if(request.role==='interest')return {text:'{"reply":true,"reason":"直接请求","needRag":true}'};
+    const data=JSON.parse(request.content);
+    turns.push({data,tools:request.tools?.map(t=>t.name)});
+    if (!data.toolFeedback) return tool('profile_read',{target:'me'});
+    profiles.withdraw(group,'event-'+user);
+    return {text:'{"text":"过时的答复"}'};
+  }}});
+  const profiles=new ProfileManager(root,config.profileRefresh,models,{
+    host:()=>bot,groups:()=>[group],changed:()=>{},report:()=>{},
+  });
+  const bot=new Harness(config,{models,profiles,profileEnabled:()=>true,
+    output:{async send(reply){sent.push(reply);}}});
+  t.after(async()=>{await bot.stop();profiles.stop();});
+  bot.receive({...message('read','重新读取我的画像'),mentionedBot:true});
+  await bot.flush();
+  assert.equal(turns.length,2);
+  assert.equal(turns[0].data.followUp,true);
+  assert.ok(turns[0].tools.includes('profile_read'));
+  assert.equal(turns[1].tools,undefined);
+  assert.equal(turns[1].data.profile,undefined);
+  assert.deepEqual(turns[1].data.toolFeedback,{name:'profile_read',data:{
+    status:'current',subject:'self',guidance:{traits:['喜欢研究饮品','喜欢浅烘']},
+  }});
+  assert.deepEqual(sent.map(r=>r.sequence),[1,2]);
+  assert.match(sent[1].segments[0].text,/没能确认/);
+  assert.doesNotMatch(JSON.stringify(sent),/过时的答复|饮品|浅烘/);
 });

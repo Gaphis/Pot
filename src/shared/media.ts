@@ -4,6 +4,8 @@ export const maxVoiceBytes = 6 * 1024 * 1024;
 export const mediaMaxHours = 7 * 24;
 export const mediaMaxAge = mediaMaxHours * 3600000;
 
+// QQ rejects a payload exactly at this boundary.
+export const qqImageLimit = 5 * 1024 * 1024;
 export const imageLimit = 32 * 1024 * 1024;
 export const fingerprint = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 
@@ -14,4 +16,19 @@ export function imageType(bytes: Buffer) {
   if (bytes.subarray(0, 3).toString('hex') === 'ffd8ff') return 'image/jpeg';
   if (/^GIF8[79]a$/.test(bytes.toString('latin1', 0, 6))) return 'image/gif';
   if (bytes.toString('latin1', 0, 4) === 'RIFF' && bytes.toString('latin1', 8, 12) === 'WEBP') return 'image/webp';
+}
+
+// APNG declares its animation control chunk before the first IDAT. Jump
+// over each payload (including metadata) and CRC, never search compressed data.
+export function animatedPng(bytes:Buffer) {
+  if (imageType(bytes)!=='image/png') return false;
+  for (let at=8;at+12<=bytes.length;) {
+    const size=bytes.readUInt32BE(at);
+    if (size>bytes.length-at-12) return false;
+    const tag=bytes.toString('latin1',at+4,at+8);
+    if (tag==='acTL') return true;
+    if (tag==='IDAT' || tag==='IEND') return false;
+    at+=size+12;
+  }
+  return false;
 }

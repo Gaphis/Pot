@@ -6,7 +6,7 @@ import { mediaMaxHours } from '../shared/media.js';
 import { type TokenUsage } from '../shared/errors.js';
 import { type WebFetchTask, type WebFetchResult, type WebLink, type WebResult } from '../shared/web-contract.js';
 
-import { channelId as id } from '../shared/channel.js';
+import { channelId as id, type Message } from '../shared/channel.js';
 export { messageSchema } from '../shared/channel.js';
 export type { EmbeddedMessage, AssetRef, Message, Segment, Reply, Delivery, OutputAdapter } from '../shared/channel.js';
 
@@ -137,6 +137,8 @@ export interface SearchBackend {
 export interface EmbeddingProvider { embed(text: string): Promise<number[]> }
 export interface TopicOption {ref:string;topic:string}
 export interface ProfileStore {
+  prepareRead?(messages:readonly Message[],target:string):import('./profile-read.js').ProfileReadPlan;
+  hasMention?(messages:readonly Message[]):boolean;
   available?(groupId:string,userId:string):boolean;
   topics?(groupId:string,userId:string):TopicOption[] | undefined;
   get(groupId: string, userId: string, level: 0 | 1 | 2, query?: string, recentRefs?:string[], identify?:boolean): Promise<string | undefined>;

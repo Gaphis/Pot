@@ -387,6 +387,10 @@ test('the live QQ sticker wrapper becomes readable without dropping images or le
   const normal=translate('123','GROUP_MESSAGE_CREATE',{...incoming('s'),content:tag('')});
   assert.equal(normal.message.text,'〔表情包〕');
   assert.equal(normal.message.sticker,true);
+  const named=translate('123','GROUP_MESSAGE_CREATE',{...incoming('named'),content:tag('[大哭]','44')});
+  assert.equal(named.message.text,'〔表情：大哭〕');
+  assert.equal(named.message.sticker,true);
+  assert.equal(named.message.noRepeat,undefined);
   assert.equal(normal.images.length,1);
   assert.equal(normal.images[0].id,normal.message.attachments[0].id);
   const mixed=translate('123','GROUP_MESSAGE_CREATE',{...incoming('f','gate',[]),

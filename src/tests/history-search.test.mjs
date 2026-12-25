@@ -91,12 +91,16 @@ test('history_exact anchors short clocks to the original question day, including
   archive.receive(msg('past','past',{timestamp:at-86400000}));
   archive.receive(msg('today','today'));
   archive.receive(msg('late','late',{timestamp:at+60000}));
-  const anchor=msg('end','question',{timestamp:at+600000});
+  const beforeMidnight=Date.parse('2026-12-01T23:59:59+08:00');
+  t.mock.timers.enable({apis:['Date'],now:beforeMidnight});
+  const anchor=msg('end','question',{timestamp:Date.now()});
   archive.receive(anchor);
   const choice={name:'history_exact',args:{from:'12:00',to:'12:01'}};
   const turn={historyEnabled:true,triggers:[anchor],kind:'direct'};
   const declared=mainTools.resolve(turn,config.tools,'m');
   assert.doesNotThrow(()=>declared.bind({name:choice.name,arguments:choice.args}));
+  t.mock.timers.tick(2000);
+  assert.equal(Date.now(),Date.parse('2026-12-02T00:00:01+08:00'));
   const items=await archive.withHistory(anchor,anchor.id,choice,AbortSignal.timeout(2000),async r=>r.items);
   assert.deepEqual(items.map(m=>m.text),['today']);
 });

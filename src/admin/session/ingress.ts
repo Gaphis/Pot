@@ -89,10 +89,16 @@ export class MessageIngress {
         return;
       }
       redactPrivateCommands(message);
+      const profileCommand = policy.managed && isProfileCommand(message.text);
+      if (policy.managed && !profileCommand && sender?.targets?.length) {
+        const targets=new Set(sender.targets);
+        message.text=message.text.replace(/<@!?([a-zA-Z0-9_-]+)>/g,
+          (raw,id)=>targets.has(id) ? '〔@群成员〕' : raw);
+      }
       // Persist before the gate, profile extraction and overload checks. A
       // replay after reconnect or restart must not trigger a second answer.
-      if (draining && policy.managed && isProfileCommand(message.text)) return;
-      if (!(policy.managed && isProfileCommand(message.text)) &&
+      if (draining && profileCommand) return;
+      if (!profileCommand &&
           !this.options.archive.receive(message, sender?.refs, sender?.audioCount)) return;
       const member = policy.official
         ? members.observe(message.groupId, message.userId, message.timestamp ?? Date.now(), sender)

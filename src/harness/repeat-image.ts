@@ -1,12 +1,12 @@
 import { execFile } from 'node:child_process';
-import { imageType } from '../shared/media.js';
+import { animatedPng, imageType } from '../shared/media.js';
 
 // A sticker can arrive as PNG via Favorites and as a recompressed JPEG via
 // Photos. Decode only adjacent candidates, never media URLs or model captions.
 function stillDecoder(bytes: Buffer) {
   switch (imageType(bytes)) {
     case 'image/jpeg': return 'mjpeg';
-    case 'image/png': return bytes.includes('acTL') ? undefined : 'png';
+    case 'image/png': return animatedPng(bytes) ? undefined : 'png';
     case 'image/webp': return bytes.includes('ANIM') ? undefined : 'webp';
     default: return undefined; // Never compare animations by just their first frame.
   }

@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { port, values } from './launch.js';
 import { PiSession } from './pi-session.js';
 import { BotSupervisor } from './runtime/supervisor.js';
-import { Unavailable, type Result } from './runtime/ipc.js';
+import { importTransferMs, mutationTimeoutMs, Unavailable, type Result } from './runtime/ipc.js';
 
 // Keep the launch environment out of snapshots and all browser requests.
 const launchEnv={...process.env};
@@ -22,7 +22,7 @@ const runtime=new BotSupervisor(launchEnv,process.argv.slice(2),()=>{
   console.log('Pot http://'+authority+'/');
 },()=>build.refresh());
 
-const server = createServer({ requestTimeout: 10000, headersTimeout: 8000 }, async (req, res) => {
+const server = createServer({ requestTimeout: importTransferMs, headersTimeout: 8000 }, async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' blob:; frame-src http://127.0.0.1:*; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
@@ -86,14 +86,18 @@ const server = createServer({ requestTimeout: 10000, headersTimeout: 8000 }, asy
     // A body uploaded across a restart cannot mutate the replacement.
     const generation=runtime.instanceId;
     const admitted=runtime.ready;
-    const limit=path==='/api/sticker-import' ? 12*1024*1024 : 16384;
+    const importing=path==='/api/sticker-import';
+    const limit=importing ? 12*1024*1024 : 16384;
     const chunks = [];
     let bytes = 0;
-    for await (const chunk of req) {
-      bytes += chunk.length;
-      if (bytes > limit) return json(413, { error: '请求过大。' });
-      chunks.push(chunk);
-    }
+    const timer=setTimeout(()=>req.destroy(),importing ? importTransferMs : 10_000);
+    try {
+      for await (const chunk of req) {
+        bytes += chunk.length;
+        if (bytes > limit) return json(413, { error: '请求过大。' });
+        chunks.push(chunk);
+      }
+    } finally { clearTimeout(timer); }
     const body=JSON.parse(Buffer.concat(chunks).toString('utf8'));
     if (stopping) return json(503,{error:'管理服务正在关闭。'});
     if(path==='/api/pi-session'){
@@ -120,7 +124,8 @@ const server = createServer({ requestTimeout: 10000, headersTimeout: 8000 }, asy
       return json(202,{restarting:true,instanceId});
     }
     if (!admitted) throw new Unavailable();
-    const result=await runtime.request({kind:'post',action:path.slice(5),body,full});
+    const deadline=importing ? Date.now()+mutationTimeoutMs-2000 : undefined;
+    const result=await runtime.request({kind:'post',action:path.slice(5),body,full,deadline});
     if (result.kind==='state' && path==='/api/clear' && body?.channel==='log') runtime.clearLog();
     return respond(result);
   } catch (err) {

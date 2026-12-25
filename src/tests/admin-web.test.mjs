@@ -765,3 +765,89 @@ test('the web client reloads the page only for a new control asset version',asyn
   assert.equal(reloads,1);
   assert.equal(renders,2);
 });
+
+test('sticker upload validates size, handles read failures and gives slow uploads a separate deadline',async t=>{
+  page(t);
+  const original=Object.getOwnPropertyDescriptor(globalThis,'FileReader');
+  let reading;
+  globalThis.FileReader=class {
+    readAsDataURL(file) { this.file=file;reading=this; }
+  };
+  t.after(()=>{
+    if (original) Object.defineProperty(globalThis,'FileReader',original);
+    else delete globalThis.FileReader;
+  });
+  const timeouts=[];
+  t.mock.method(AbortSignal,'timeout',ms=>{timeouts.push(ms);return new AbortController().signal;});
+  const requests=[];
+  const state={archiveGroups:[],instanceId:'one',stickerRevision:1,version:123};
+  t.mock.method(globalThis,'fetch',async(path,options)=>{
+    if(path==='/api/sticker-list')return Response.json({items:[],more:false});
+    if(path==='/api/sticker-import')requests.push(JSON.parse(options.body));
+    return Response.json(state);
+  });
+  const client=createClient(()=>{});
+  await client.poll();
+  const render=stickerPanel(client,createLabels());
+  render(state,'stickers');
+  const file=$('stickerFile'),form=$('stickerImport'),button=$('stickerUpload');
+  const input={size:8*1024*1024+1};
+  Object.defineProperty(file,'files',{value:[input]});
+  let resets=0;
+  form.reset=()=>resets++;
+  const submit=()=>form.onsubmit({preventDefault(){}});
+  $('stickerTags').value='  开心  ';
+  await submit();
+  assert.equal(reading,undefined);
+  assert.match($('toast').textContent,/8 MiB/);
+  input.size=3;
+  const failed=submit();
+  reading.onerror();
+  await failed;
+  assert.match($('toast').textContent,/无法读取/);
+  assert.equal(button.disabled,false);
+  const uploading=submit();
+  assert.equal(button.disabled,true);
+  const active=reading;
+  await submit();
+  assert.equal(active,reading);
+  reading.result='data:image/png;base64,YWJj';
+  reading.onload();
+  await uploading;
+  assert.equal(button.disabled,false);
+  assert.deepEqual(requests,[{tags:'开心',data:'YWJj'}]);
+  assert.equal(resets,1);
+  assert.equal(timeouts[0],10000);
+  assert.equal(timeouts.at(-1),70000);
+  assert.equal($('stickerScope').value,'global');
+  render(state,'overview');
+});
+
+test('retained sticker controls only clear a confirmed scope and drop the listing on navigation',async t=>{
+  page(t);
+  const entry={scope:'a'.repeat(64),count:3,token:'one-use'};
+  const calls=[];
+  t.mock.method(globalThis,'fetch',async path=>{
+    if (path==='/api/sticker-retained') return Response.json({entries:[entry]});
+    assert.equal(path,'/api/sticker-list');
+    return Response.json({items:[],more:false});
+  });
+  const render=stickerPanel({async act(...args){calls.push(args);return true;}},createLabels());
+  const state={archiveGroups:[],instanceId:'one'};
+  render(state,'stickers');
+  await $('stickerOffline').onclick();
+  const rows=$('stickerOfflineRows');
+  assert.match(rows.textContent,/3 张/);
+  const button=rows.querySelector('button');
+  let confirmed=false;
+  Object.defineProperty(globalThis,'confirm',{value:()=>confirmed,configurable:true});
+  await button.onclick();
+  assert.deepEqual(calls,[]);
+  confirmed=true;
+  await button.onclick();
+  assert.deepEqual(calls[0].slice(0,2),['sticker-clear-retained',{scope:entry.scope,token:entry.token,confirmed:true}]);
+  assert.equal(rows.children.length,0);
+  await $('stickerOffline').onclick();
+  render(state,'overview');
+  assert.equal(rows.children.length,0);
+});

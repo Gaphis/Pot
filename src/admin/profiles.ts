@@ -1,3 +1,5 @@
+import { ProfileTargets, type ResolveMember } from './profile-targets.js';
+import { readsProfile, type ProfileReadPlan } from '../harness/profile-read.js';
 import type { Config,Message } from '../harness/contracts.js';
 import type { Harness } from '../harness/harness.js';
 import type { ModelRouter } from '../harness/models.js';
@@ -11,7 +13,8 @@ import { GroupProfiles,type Work } from './profile-store.js';
 export function isProfileCommand(text:string) {
   const clean=text.replace(/<@!?[a-zA-Z0-9_-]+>/g,' ').trim();
   if (/^\/?profile\b/iu.test(clean)) return true;
-  if (/(?:刷新|更新|重建|重新生成|修改|纠正|删除|清除|查看|生成).{0,20}(?:画像|个人档案)|画像.{0,10}(?:刷新|更新|重建|删除|纠正)/u.test(clean)) return true;
+  if (readsProfile(clean) && !/删除|清除|纠正|修改/u.test(clean)) return false;
+  if (/(?:刷新|更新|重建|重新生成|修改|纠正|删除|清除|生成).{0,20}(?:画像|个人档案)|画像.{0,10}(?:刷新|更新|重建|删除|纠正)/u.test(clean)) return true;
   const request=clean.replace(/^(?:请帮我|请|麻烦|帮我)\s*/u,'');
   return /^(?:记住|记一下|忘掉|忘记)\s*(?:我的?)?(?:个人档案|画像)|^忘记我[。！!]*$/u.test(request);
 }
@@ -30,11 +33,13 @@ interface Dependencies {
   host:()=>Harness|undefined;
   groups:()=>string[];
   canRead?:(group:string)=>boolean;
+  resolveMember?:ResolveMember;
   report:(text:string)=>void;
   changed:()=>void;
 }
 
 export class ProfileManager {
+  private readonly targets=new ProfileTargets();
   private readonly stores=new Map<string,GroupProfiles>();
   private readonly roleSeen=new Map<string,string>();
   private scheduled?:{id:string;group:string;key:string;host:Harness};
@@ -88,6 +93,7 @@ export class ProfileManager {
     for(const store of this.stores.values())store.close();
     this.stores.clear();
     this.roleSeen.clear();
+    this.targets.clear();
   }
 
   private warn(){
@@ -134,14 +140,15 @@ export class ProfileManager {
         }else this.hooks.report('目标暂无待处理的画像增量。');
         return true;
       }
-      store.append(m,sender?.role,now);
+      this.targets.observe(m,sender);
+      if (!readsProfile(m.text)) store.append(m,sender?.role,now);
     } catch{this.warn();}
     return command;
   }
 
   suggest(m:Message,now=Date.now()) {
     // Gate/Main select potential feedback. Publication still requires cited speaker evidence.
-    if(m.isSelf||m.clipped||isProfileCommand(m.text)||m.embedded?.length||!m.text.trim())return;
+    if(m.isSelf||m.clipped||isProfileCommand(m.text)||readsProfile(m.text)||m.embedded?.length||!m.text.trim())return;
     try {if(this.store(m.groupId)?.hint(m,now))this.kick();}
     catch {this.warn();}
   }
@@ -157,6 +164,96 @@ export class ProfileManager {
   lookup(group:string,user:string,topic:string) {
     try {return this.store(group)?.lookup(user,topic);}catch {this.warn();return;}
   }
+  hasMention(messages:readonly Message[]) {
+    return this.targets.hasMention(messages);
+  }
+
+  // The caller already occupies this room's background slot. Run the same
+  // validated slices here instead of queueing a job behind our own reply.
+  prepareRead(messages:readonly Message[],target:string):ProfileReadPlan {
+    const last=messages.at(-1)!;
+    const group=last.groupId;
+    const selected=this.targets.select(messages,target,this.hooks.resolveMember);
+    if ('status' in selected) return async()=>selected;
+    const {key,mentioned}=selected;
+    const actor=memberKey(group,last.userId);
+    const host=this.hooks.host();
+    let store:GroupProfiles|undefined, initial;
+    try {
+      store=this.store(group);
+      initial=store?.progress(key);
+    } catch {
+      this.warn();
+      return async()=>({status:'unavailable'});
+    }
+    if (!host || !store) return async()=>({status:'unavailable'});
+    if (!initial) return async()=>({status:'empty'});
+    const through=initial.seq;
+    return async(signal,allowed)=>{
+      const valid=()=>!signal.aborted && allowed() && this.hooks.host()===host &&
+        this.active(group) && this.stores.get(group)===store;
+      let charged=false;
+      try {
+        for (;;) {
+          if (!valid()) throw new BridgeError('PROFILE_STALE','Profile access revoked.');
+          const current=store.progress(key);
+          if (!current) return {status:'empty'};
+          if (current.done>through) return {status:'unavailable'};
+          if (current.done===through) break;
+          const work=store.prepare(key,Date.now(),through);
+          if (!work) return {status:'unavailable'};
+          if (work.input && mentioned && !charged) {
+            if (!this.models.ready || !this.models.roleReady('memory')) return {status:'unavailable'};
+            const receipt=store.claimRead(Date.now(),actor,sourceKey(group,last.id),this.config.mentionDailyRequests);
+            if (receipt!==true) return {status:receipt==='limited'?'limited':'unavailable'};
+            charged=true;
+          }
+          const outcome=await this.refreshSlice(group,store,work,signal,valid);
+          signal.throwIfAborted();
+          if (outcome==='stale') return {status:'unavailable'};
+        }
+        const snapshot=store.guidance(key);
+        if (!snapshot || !Object.keys(snapshot.guidance).length) return {status:'empty'};
+        return {
+          status:initial.done<through?'updated':'current',subject:actor===key?'self':'member',
+          guidance:snapshot.guidance,isCurrent:()=>valid() && snapshot.isCurrent(),
+        };
+      } catch (error) {
+        signal.throwIfAborted();
+        if (!valid()) throw error;
+        this.hooks.report('本次画像重读未完成，未将旧版作为更新结果。');
+        return {status:'unavailable'};
+      } finally { this.hooks.changed(); }
+    };
+  }
+
+  private async refreshSlice(group:string,store:GroupProfiles,work:Work,signal:AbortSignal,valid:()=>boolean) {
+    const {actor,key}=work;
+    const trusted=()=>!actor || !this.roleSeen.has(actor) || ['owner','admin'].includes(this.roleSeen.get(actor)!);
+    if (!valid() || !trusted()) return 'stale';
+    let raw:string|undefined;
+    if (work.input) {
+      if (!this.models.ready || !this.models.roleReady('memory')) return 'stale';
+      raw=await this.models.refreshProfile(work.input,signal,store.scope,{
+        member:key,
+        beforeAttempt:()=>{
+          if (!valid() || !trusted()) throw new BridgeError('PROFILE_STALE','Profile request no longer active.');
+          if (!this.models.ready || !this.models.roleReady('memory'))
+            throw new BridgeError('DISABLED','Profile model unavailable.');
+        },
+        validate:text=>applyProfile(work.draft.profile,work.events,text),
+      });
+    }
+    if (!valid() || !trusted()) return 'stale';
+    const outcome=store.commit(work,raw,Date.now());
+    if (outcome!=='stale') {
+      this.lastRun.set(group,Date.now());
+      this.error='';
+      if(outcome==='published') this.hooks.report('画像已更新 · '+store.scope+' · 成员 '+key.slice(0,8));
+    }
+    return outcome;
+  }
+
   private running(group:string,key:string) {
     return this.scheduled?.group===group && this.scheduled.key===key;
   }
@@ -176,7 +273,10 @@ export class ProfileManager {
     if(ok && this.scheduled?.group===group && this.scheduled.key===key)this.scheduled.host.background.cancel(this.scheduled.id);
     return ok;
   }
-  withdraw(group:string,messageId:string) {try{this.store(group)?.withdraw(messageId);}catch{this.warn();}}
+  withdraw(group:string,messageId:string) {
+    this.targets.withdraw(group,messageId);
+    try{this.store(group)?.withdraw(messageId);}catch{this.warn();}
+  }
 
   private kick(){setImmediate(()=>this.tick()).unref();}
   tick(now=Date.now()) {
@@ -205,29 +305,8 @@ export class ProfileManager {
           if(!valid())return 'skipped';
           work=store.prepare(key,Date.now());
           if(!work)return 'skipped';
-          const actor=work.actor;
-          const trusted=()=>!actor || !this.roleSeen.has(actor) || ['owner','admin'].includes(this.roleSeen.get(actor)!);
-          if(!trusted())return 'skipped';
-          let raw:string|undefined;
-          if(work.input){
-            if(!modelReady())return 'skipped';
-            const batch=work;
-            raw=await this.models.refreshProfile(work.input,signal,store.scope,{
-              member:key,
-              beforeAttempt:()=>{
-                if(!valid()||!trusted()) throw new BridgeError('PROFILE_STALE','Profile request no longer active.');
-                if(!modelReady()) throw new BridgeError('DISABLED','Profile model unavailable.');
-              },
-              // Pure check against the frozen batch. Only commit() writes the result.
-              validate:text=>applyProfile(batch.draft.profile,batch.events,text),
-            });
-          }
-          if(!valid()||!trusted())return 'skipped';
-          const outcome=store.commit(work,raw,Date.now());
+          const outcome=await this.refreshSlice(group,store,work,signal,valid);
           if(outcome==='stale')return 'skipped';
-          this.lastRun.set(group,Date.now());
-          this.error='';
-          if(outcome==='published')this.hooks.report('画像已更新 · '+store.scope+' · 成员 '+key.slice(0,8));
           more=true;
           return 'proposed';
         }catch(err){

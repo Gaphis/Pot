@@ -52,6 +52,18 @@ export class MemberDirectory {
     return matches.length===1 ? matches[0]!.key : undefined;
   }
 
+  resolveProfile(groupId:string,target:string) {
+    if (/^#[\w-]{12}$/.test(target)) return this.resolve(groupId,target);
+    const scope=recognitionScope(groupId);
+    let found:string|undefined;
+    for (const row of this.members.values()) {
+      if (row.scope!==scope || (row.card!==target && row.username!==target)) continue;
+      if (found) return 'ambiguous';
+      found=row.key;
+    }
+    return found;
+  }
+
   private lastView?: { groups: string; rows: ReturnType<MemberDirectory['visible']> };
 
   private trim() {

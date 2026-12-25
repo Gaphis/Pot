@@ -33,11 +33,12 @@ async function handle(query:Query):Promise<Result> {
       if (manager.meter.rollDay()) manager.version++;
       if (query.version===String(manager.version)) return {kind:'unchanged'};
     } else {
+      if (query.action==='sticker-retained') return {kind:'data',data:manager.stickers.retained(query.body)};
       if (query.action==='sticker-list') return {kind:'data',data:manager.stickers.list(query.body)};
       if (query.action==='archive-retained') return {kind:'data',data:await manager.retainedArchives(query.body)};
       if (query.action==='group-messages') return {kind:'data',data:manager.groupMessages(query.body)};
       if (query.action==='profile-read') return {kind:'data',data:manager.profileDetail(query.body)};
-      await manager.action(query.action,query.body);
+      await manager.action(query.action,query.body,query.deadline);
     }
     return {kind:'state',data:bot.snapshot(query.full,query.kind==='state' ? query.cursor : undefined)};
   } catch (error) {

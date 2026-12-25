@@ -28,6 +28,8 @@ export interface TurnData {
   detail?: Detail;
   profileEnabled?: boolean;
   profileLookup?: boolean;
+  profileRead?: boolean;
+  profileMention?: boolean;
   ragEnabled?: boolean;
   recentTopics?: TopicOption[];
   detailEnabled?: boolean;
@@ -45,6 +47,8 @@ export interface TurnData {
   web?: WebEvidence;
   voiceEnabled?: boolean;
   stickerEnabled?: boolean;
+  stickerCooling?: boolean;
+  voiceConfigured?: boolean;
   drawEnabled?: boolean;
   unsupportedEdits?: number[];
   drawOptions?: { source: number; reference: DrawAccess['referenceKind'] | 'none' }[];

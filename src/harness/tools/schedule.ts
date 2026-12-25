@@ -17,9 +17,9 @@ export function registerSchedule(tools:MainToolRegistry) {
     const {action:_,...fields}=schema.shape;
     const initial=action==='create' || action==='list';
     tools.register({
-      name:'schedule_'+action, title:titles[action], description:scheduleDescriptions[action],
+      name:'schedule_'+action, title:titles[action],
+      description:action==='create' ? scheduleCreateHint : action==='list' ? scheduleListHint : scheduleDescriptions[action],
       schema:z.strictObject(fields), phases:initial ? ['initial'] : ['schedule'],
-      promptHint:action==='create' ? scheduleCreateHint : action==='list' ? scheduleListHint : undefined,
       isAvailable:turn=>!!turn.scheduleEnabled && (initial || turn.scheduleFeedback?.purpose===action),
       validate:(args,turn)=>{
         const sender=turn.triggers[args.source];

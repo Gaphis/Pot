@@ -160,3 +160,48 @@ test('the real Pi JSONL and Codex transport preserve history blocks and isolate 
   assert.equal(second.at(-1).linkedHistory[0].id,'0');
   assert.equal(meter.snapshot().recent[0].historyPrefix.matched,first.length-1);
 });
+
+test('native Main tools preserve the prompt across cooldown and narrow the grant for follow-up and feedback',
+  {timeout:20000},async t=>{
+  const {provider,selection,requests}=await offlineCodex(t);
+  const h=history('main'), meter=new UsageMeter();
+  const router=new ModelRouter(cfg,'deepseek',{'openai-codex':provider},e=>meter.record(e),selection);
+  const main=async (id,extra={})=>{
+    const m=row(id,'请确认情况',{explicit:true});
+    h.append(m);
+    await router.ask('main',{
+      kind:'direct',triggers:[m],mainHistory:h,voiceEnabled:true,researchEnabled:true,scheduleEnabled:true,
+      drawEnabled:true,drawOptions:[{source:0,reference:'none'}],stickerEnabled:true,...extra,
+    },AbortSignal.timeout(5000));
+  };
+  await main('start');
+  await main('cooling',{stickerCooling:true});
+  await main('ready');
+  const [a,b,c]=requests().map(r=>({...r,parts:r.messages.map(m=>JSON.parse(m))}));
+  assert.ok(a.system);
+  assert.equal(a.declarations,b.declarations);
+  assert.equal(b.declarations,c.declarations);
+  assert.ok(a.parts.length>1);
+  const names=call=>call.tools;
+  for(const name of ['reply_sticker','schedule_create','schedule_list','web_research','draw','reply_voice'])
+    assert.ok(names(a).includes(name),name);
+  assert.deepEqual(a.tools,b.tools);
+  assert.deepEqual(b.tools,c.tools);
+  assert.equal(a.parts.at(-1).stickerCooling,undefined);
+  assert.equal(b.parts.at(-1).stickerCooling,true);
+  assert.equal(c.parts.at(-1).stickerCooling,undefined);
+  assert.equal(meter.snapshot().recent[0].historyPrefix.matched,b.parts.length-1);
+  assert.equal(meter.snapshot().recent[1].historyPrefix.matched,a.parts.length-1);
+  const followUp={followUp:true,scheduleEnabled:false,drawEnabled:false,drawOptions:undefined};
+  await main('follow',followUp);
+  await main('feedback',{...followUp,toolFeedback:{name:'history_exact',data:{items:[]}}});
+  const calls=requests().map(r=>({...r,parts:r.messages.map(m=>JSON.parse(m))}));
+  assert.equal(calls.length,5);
+  for(const call of calls) assert.equal(call.system,a.system);
+  assert.deepEqual(names(calls[3]),['web_research']);
+  assert.deepEqual(names(calls[4]),[]);
+  assert.equal(calls[3].parts.at(-1).voiceReply,undefined);
+  assert.equal(calls[4].parts.at(-1).toolFeedback.name,'history_exact');
+  // Losing permissions is a genuine change to the prefix, never count it as a cache hit.
+  assert.ok(meter.snapshot().recent[0].historyPrefix.settingsChanged);
+});

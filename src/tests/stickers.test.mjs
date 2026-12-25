@@ -1,15 +1,19 @@
 import test from 'node:test';
+import { randomBytes } from 'node:crypto';
+import { crc32 } from 'node:zlib';
+import { QQGateway } from '../../bin/plugin/qq/gateway.js';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { ImageCache } from '../../bin/admin/images.js';
+import { StickerControl } from '../../bin/admin/stickers/control.js';
 import { StickerLibrary } from '../../bin/harness/stickers/library.js';
-import { forDelivery, normalizeSticker } from '../../bin/harness/stickers/files.js';
+import { forDelivery, inspectSticker } from '../../bin/harness/stickers/files.js';
 import { unusedMs } from '../../bin/harness/stickers/index-store.js';
 import { hash } from '../../bin/shared/storage.js';
-import { fingerprint } from '../../bin/shared/media.js';
+import { fingerprint, animatedPng, qqImageLimit } from '../../bin/shared/media.js';
 import { Harness } from '../../bin/harness/harness.js';
 import { ModelRouter } from '../../bin/harness/models.js';
 import { configSchema } from '../../bin/harness/contracts.js';
@@ -40,39 +44,48 @@ function setup(t,cooldown=60000) {
   });
   return {library,root,open,warnings,advance:ms=>{time+=ms;},files:()=>readdirSync(join(root,'stickers'))};
 }
+const approved=(mood,scene='回应朋友发来的消息',summary='猫咪反应图')=>({
+  summary,sticker:{reusable:true,mood,scene},
+});
 const yes=()=>true;
 const signal=()=>AbortSignal.timeout(5000);
 
 test('canonical static pixels deduplicate across lossless containers, animation keeps every frame',async()=>{
   const bytes=await png();
   const webp=await sharp(bytes).webp({lossless:true}).toBuffer();
-  const a=await normalizeSticker(bytes),b=await normalizeSticker(webp);
-  assert.equal(a.digest,b.digest);
+  const a=await inspectSticker(bytes),b=await inspectSticker(webp);
+  assert.notEqual(a.digest,b.digest);
+  assert.equal(a.pixels,b.pixels);
+  assert.equal(b.format,'webp');
+  assert.deepEqual(await forDelivery(b),webp);
   assert.equal(a.format,'png');
   assert.equal(a.digest,fingerprint(a.data));
   const gif=await sharp(Buffer.concat([Buffer.alloc(96),Buffer.alloc(96,255)]),
     {raw:{width:8,height:8,channels:3,pageHeight:4}}).gif({delay:[100,200]}).toBuffer();
-  const anim=await normalizeSticker(gif);
-  assert.equal(anim.format,'webp');
+  const anim=await inspectSticker(gif);
+  assert.equal(anim.format,'gif');
+  assert.equal(anim.digest,fingerprint(gif));
+  assert.deepEqual(anim.data,gif);
   assert.equal((await sharp(anim.data).metadata()).pages,2);
   const sent=await forDelivery(anim);
+  assert.deepEqual(sent,gif);
   assert.equal(sent.subarray(0,3).toString(),'GIF');
   assert.equal((await sharp(sent).metadata()).pages,2);
-  await assert.rejects(normalizeSticker(Buffer.from('not a picture')));
+  await assert.rejects(inspectSticker(Buffer.from('not a picture')));
 });
 
 test('one file survives restart and unrelated cache removal, usage expires independently per grant',async t=>{
   const {library,root,open,files,advance}=setup(t);
   const bytes=await png();
   const cache=new ImageCache(join(root,'qq-images'),{hours:168,maxFiles:10,maxMiB:32},
-    {ready:true,async describeImage(){return {summary:'白猫捂脸 无语'};}},async()=>bytes);
+    {ready:true,async describeImage(){return approved('无语','朋友又一次迟到','白猫捂脸');}},async()=>bytes);
   const incoming=message('one');
   await cache.enrich(incoming,[{id:'one',url:'synthetic'}],signal(),undefined,()=>{},
     (original,summary)=>library.learn(incoming,original,summary,yes));
   assert.equal(readdirSync(join(root,'qq-images')).some(f=>f.endsWith('.bin')),true);
   cache.close();
-  library.learn(message('two'),bytes,'白猫捂脸 无语',yes);
-  library.learn(message('three',other),bytes,'生气',yes);
+  library.learn(message('two'),bytes,approved('白猫捂脸 无语'),yes);
+  library.learn(message('three',other),bytes,approved('生气'),yes);
   await library.idle();
   const row=library.list(hash(group)).items[0];
   assert.equal(row.seen,2);
@@ -94,7 +107,7 @@ test('one file survives restart and unrelated cache removal, usage expires indep
   advance(10*day-1);
   assert.equal(live.list(hash(group)).items[0].week,0);
   await live.preview(hash(other),row.digest);
-  live.learn(message('four',other),bytes,'生气',yes);
+  live.learn(message('four',other),bytes,approved('生气'),yes);
   await live.idle();
   assert.equal(live.list(hash(other)).items[0].seen,2);
   advance(1);
@@ -109,19 +122,19 @@ test('one file survives restart and unrelated cache removal, usage expires indep
   assert.deepEqual(files(),[]);
 });
 
-test('a repeat confirmed before ingestion completes counts once and a later caption keeps its usage',async t=>{
+test('a repeat with an approved caption counts once even if the original is still being saved',async t=>{
   const {library}=setup(t);
   const bytes=await png();
-  library.learn(message('native'),bytes,'',yes);
+  library.learn(message('native'),bytes,approved('大笑'),yes);
   library.repeated(group,'native');
   library.repeated(group,'unknown');
   await library.idle();
-  library.learn(message('native'),bytes,'表情包 大笑',yes);
+  library.learn(message('native'),bytes,approved('表情包 大笑'),yes);
   await library.idle();
   const [row]=library.list(hash(group)).items;
   assert.equal(row.uses,1);
   assert.equal(row.seen,1);
-  assert.equal(row.tags,'表情包 大笑');
+  assert.match(row.tags,/大笑/);
   assert.ok(row.lastUsed);
 });
 
@@ -129,7 +142,7 @@ test('imports share storage without inheriting group tags, edits and disabled st
   const {library,files,advance}=setup(t);
   const bytes=await png();
   await Promise.all([library.upload(bytes,'开心'),library.upload(bytes,'开心')]);
-  library.learn(message('a'),bytes,'嫌弃',yes);
+  library.learn(message('a'),bytes,approved('嫌弃'),yes);
   await library.idle();
   assert.equal(files().length,1);
   const [row]=library.list('global').items;
@@ -138,7 +151,7 @@ test('imports share storage without inheriting group tags, edits and disabled st
   assert.equal(await library.pick(other,'嫌弃',signal()),undefined);
   library.update('global',row.digest,'鼓掌',true,false);
   assert.equal(library.available(other),false);
-  assert.equal((await library.pick(group,'无语',signal())).description,'嫌弃');
+  assert.match((await library.pick(group,'无语',signal())).description,/嫌弃/);
   library.delete(hash(group),row.digest);
   assert.equal(files().length,1);
   advance(unusedMs);
@@ -149,16 +162,16 @@ test('imports share storage without inheriting group tags, edits and disabled st
 test('learning excludes ordinary photos, private chats and quoted content; a withdrawn source loses its grant',async t=>{
   const {library}=setup(t);
   const bytes=await png();
-  for(const m of [{...message('1'),sticker:false},message('2','qq:123:friend:F'),
+  for(const m of [{...message('1'),embedded:[{text:'转发'}]},message('2','qq:123:friend:F'),
     {...message('3'),replyToId:'other'}, {...message('4'),isSelf:true}])
-    library.learn(m,bytes,'白猫',yes);
-  library.learn(message('5'),bytes,'二维码截图',yes);
-  library.learn(message('6'),bytes,'鼓掌',()=>false);
-  library.learn(message('7'),bytes,'鼓掌',yes);
+    library.learn(m,bytes,approved('白猫'),yes);
+  library.learn(message('5'),bytes,approved('二维码截图'),yes);
+  library.learn(message('6'),bytes,approved('鼓掌'),()=>false);
+  library.learn(message('7'),bytes,approved('鼓掌'),yes);
   library.withdraw(group,'7');
   await library.idle();
   assert.equal(library.available(group),false);
-  for (const id of ['a','b']) library.learn({...message(id),sticker:false},bytes,'表情包：猫咪鼓掌',yes);
+  for (const id of ['a','b']) library.learn({...message(id),sticker:false},bytes,approved('表情包：猫咪鼓掌'),yes);
   await library.idle();
   library.withdraw(group,'a');
   assert.equal(library.available(group),true);
@@ -229,4 +242,431 @@ test('sticker schema has no route, arbitrary file, URL or provider parameter and
   const bound=resolve().bind({name:'reply_sticker',arguments:{mood:'开心'}});
   policy.byGroup[group]={deny:['reply_sticker']};
   assert.equal(bound.active(),false);
+});
+
+test('PNG animation detection follows chunk boundaries and ignores acTL inside metadata and IDAT',async()=>{
+  const bytes=await png();
+  function withChunk(type,payload) {
+    const chunk=Buffer.alloc(12+payload.length);
+    chunk.writeUInt32BE(payload.length);
+    chunk.write(type,4);
+    payload.copy(chunk,8);
+    chunk.writeUInt32BE(crc32(chunk.subarray(4,-4)),chunk.length-4);
+    return Buffer.concat([bytes.subarray(0,33),chunk,bytes.subarray(33)]);
+  }
+  const still=withChunk('tEXt',Buffer.from('Comment\0acTL'));
+  assert.equal(animatedPng(still),false);
+  assert.equal((await inspectSticker(still)).format,'png');
+  assert.equal(animatedPng(withChunk('IDAT',Buffer.from('acTL'))),false);
+  const control=Buffer.alloc(8);
+  control.writeUInt32BE(2);
+  const animated=withChunk('acTL',control);
+  assert.equal(animatedPng(animated),true);
+  await assert.rejects(inspectSticker(animated));
+});
+
+test('large PNG uploads, old PNGs and oversized animated conversions reach the QQ upload path under 5 MiB',
+  {timeout:30000},async t=>{
+  const {library}=setup(t,0);
+  const uploads=[];
+  const gateway=new QQGateway({appId:'123',appSecret:'fixture'},{allowReply:yes},{
+    async api(path,token,body){
+      if(path==='/app/getAppAccessToken') return {access_token:'test',expires_in:7200};
+      if(path.endsWith('/files')){
+        uploads.push(Buffer.from(body.file_data,'base64'));
+        return {file_info:'ok'};
+      }
+      if(path.endsWith('/messages')) return {id:'sent'};
+      throw new Error('unexpected path');
+    },
+  });
+  t.after(()=>gateway.close());
+  const send=data=>gateway.send({groupId:group,replyToId:'test',sourceIds:['test'],
+    segments:[{type:'image',data,sticker:{digest:fingerprint(data),description:'sample'}}]},signal());
+  const big=await sharp(randomBytes(1400*1200*4),{raw:{width:1400,height:1200,channels:4}}).png().toBuffer();
+  assert.ok(big.length>qqImageLimit && big.length<8*1024*1024);
+  await assert.rejects(send(big),{code:'QQ_IMAGE_SIZE'});
+  await assert.rejects(send(big.subarray(0,qqImageLimit)),{code:'QQ_IMAGE_SIZE'});
+  await library.upload(big,'开心');
+  const choice=await library.pick(group,'开心',signal());
+  await send(choice.data);
+  choice.delivered();
+  assert.equal(library.list('global').items[0].uses,1);
+  await send(await forDelivery({data:big,format:'png',digest:fingerprint(big)}));
+  const w=832;
+  const webp=await sharp(randomBytes(w*w*8),{raw:{width:w,height:w*8,channels:1,pageHeight:w}})
+    .webp({lossless:true,effort:1}).toBuffer();
+  assert.ok(webp.length<8*1024*1024);
+  assert.ok((await sharp(webp,{animated:true}).gif({effort:2}).toBuffer()).length>=qqImageLimit);
+  await send(await forDelivery({data:webp,format:'webp',digest:fingerprint(webp)}));
+  assert.equal(uploads.length,3);
+  for(const data of uploads){
+    assert.ok(data.length<qqImageLimit);
+    const meta=await sharp(data).metadata();
+    assert.equal(meta.format,'png');
+    assert.ok(meta.width<=1024 && meta.height<=1024);
+  }
+});
+
+test('shutdown stops admission, drains earlier uploads and repeat receipts, and never reopens SQLite',async t=>{
+  const {library,open,warnings}=setup(t);
+  const bytes=await png();
+  const release=Promise.withResolvers();
+  const write=library.files.publish.bind(library.files);
+  library.files.publish=async(...args)=>{await release.promise;return write(...args);};
+  library.learn(message('accepted'),bytes,approved('开心'),yes);
+  library.repeated(group,'accepted');
+  const uploading=library.upload(bytes,'全局');
+  const close=library.close();
+  assert.equal(library.close(),close);
+  assert.throws(()=>library.update('global','a'.repeat(64),'late',true,true),/关闭/);
+  library.learn(message('late',other),bytes,approved('开心'),yes);
+  library.repeated(group,'accepted');
+  await assert.rejects(library.upload(bytes,'late'));
+  let finished=false;
+  close.then(()=>{finished=true;});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(finished,false);
+  release.resolve();
+  await close;
+  await uploading;
+  const reopened=open();
+  const [row]=reopened.list(hash(group)).items;
+  assert.equal(row.uses,1);
+  assert.equal(row.seen,1);
+  assert.equal(reopened.list('global').items[0].tags,'全局');
+  assert.deepEqual(reopened.list(hash(other)).items,[]);
+  assert.deepEqual(library.list(hash(group)).items,[]);
+  assert.equal(await library.preview(hash(group),row.digest),undefined);
+  assert.throws(()=>library.update(hash(group),row.digest,'late',true,true));
+  assert.equal(library.index.handle,undefined);
+  assert.deepEqual(warnings,[]);
+});
+
+test('expired stickers disappear from search and preview before hourly file cleanup',async t=>{
+  const {library,advance,files}=setup(t);
+  await library.upload(await png(),'开心');
+  const [row]=library.list('global').items;
+  advance(unusedMs);
+  assert.deepEqual(library.list('global','开心').items,[]);
+  assert.equal(await library.preview('global',row.digest),undefined);
+  assert.equal(files().length,1);
+  await library.prune();
+  assert.deepEqual(files(),[]);
+});
+
+test('missing sticker keeps the provided caption, allows silence in chat or answers a required request',async()=>{
+  const policy=toolPolicy.parse({});
+  for(const [explicit,text,expected] of [
+    [false,'接个梗','接个梗'],[false,undefined,null],[true,undefined,'没翻到合适的表情包呀'],
+  ]) {
+    const triggers=[{...message('x'),explicit}],context={kind:'batch',triggers,stickerEnabled:true};
+    const choice=mainTools.resolve(context,policy,'m').bind(tool('reply_sticker',{mood:'没找到',text}).toolCall);
+    const result=await choice.invoke({groupId:group,triggers,signal:signal(),allowed:yes,host:{
+      phase:'initial',turn:{context},stickers:{pick:async()=>undefined},send:()=>assert.fail('no sticker'),
+    }});
+    assert.deepEqual(result,expected===null ? {kind:'handled',outcome:'skipped'} :
+      {kind:'deliver',segments:[{type:'text',text:expected}]});
+  }
+});
+
+test('cooldown changes only the final turn data and prevents dispatch even when inference outlasts cooldown',async t=>{
+  const {library,advance}=setup(t);
+  const {personaFile,...defaults}=JSON.parse(readFileSync(new URL('../../config/harness.defaults.json',import.meta.url)));
+  const config=configSchema.parse({...defaults,persona:'测试',directWindowMs:0});
+  const sent=[],requests=[];
+  await library.upload(await png(),'开心');
+  const models=new ModelRouter(config,'deepseek',{deepseek:{async complete(req){
+    if(req.role==='interest')return {text:'{"reply":true,"reason":"直接请求"}'};
+    requests.push(req);
+    if (requests.length===2) advance(61000);
+    return tool('reply_sticker',{mood:'开心',text:'好耶'});
+  }}});
+  const bot=new Harness(config,{models,stickers:library,output:{async send(r){
+    sent.push(r.segments.map(s=>s.type));return {id:'bot'+sent.length};
+  }}});
+  t.after(()=>bot.stop());
+  for(const id of ['a','b','c']) {
+    bot.receive({...message(id),text:'怎么样',sticker:undefined,attachments:[],mentionedBot:true});
+    await bot.flush();
+  }
+  assert.deepEqual(sent,[['text','image'],['text'],['text','image']]);
+  assert.deepEqual(requests.map(r=>JSON.parse(r.content).stickerCooling),[undefined,true,undefined]);
+  assert.deepEqual(requests[0].tools,requests[1].tools);
+  assert.deepEqual(requests[1].tools,requests[2].tools);
+  assert.equal(library.list('global').items[0].uses,2);
+});
+
+test('offline cleanup confirms just one inactive scope, rechecks access and preserves shared bytes',async t=>{
+  const {library,files}=setup(t);
+  const active=new Set([hash(group)]);
+  const panel=new StickerControl(library,()=>Array.from(active,key=>({key})));
+  const bytes=await png();
+  library.learn(message('same'),bytes,approved('开心'),yes);
+  library.learn(message('same',other),bytes,approved('秘密描述'),yes);
+  await library.idle();
+  const [entry]=panel.retained({}).entries;
+  assert.equal(entry.scope,hash(other));
+  assert.equal(entry.count,1);
+  assert.deepEqual(Object.keys(entry).sort(),['count','scope','token']);
+  assert.throws(()=>panel.list({scope:entry.scope}));
+  const clear=panel.actions['sticker-clear-retained'];
+  const body={scope:entry.scope,token:entry.token,confirmed:true};
+  await assert.rejects(clear({...body,scope:'global'}));
+  await assert.rejects(clear({...body,confirmed:false}));
+  active.add(hash(other));
+  await assert.rejects(clear(body));
+  active.delete(hash(other));
+  const stale=panel.retained({}).entries[0];
+  library.learn(message('new',other),await png('#ffaa00'),approved('新标签'),yes);
+  await library.idle();
+  await assert.rejects(clear({...body,token:stale.token}));
+  const latest=panel.retained({}).entries[0];
+  assert.equal(latest.count,2);
+  await clear({...body,token:latest.token});
+  assert.deepEqual(panel.retained({}).entries,[]);
+  assert.equal(files().length,1);
+  assert.equal(library.list(hash(group)).items.length,1);
+  await assert.rejects(clear({...body,token:latest.token}));
+});
+
+test('an import that reaches its deadline during transcoding cannot publish its result later',async t=>{
+  const {library}=setup(t);
+  const bytes=await png();
+  const real=library.files.publish.bind(library.files);
+  t.mock.timers.enable({apis:['Date'],now:1000});
+  library.files.publish=(...args)=>{t.mock.timers.tick(1100);return real(...args);};
+  await assert.rejects(library.upload(bytes,'test',2000),/导入超时/);
+  assert.deepEqual(library.list('global').items,[]);
+});
+
+test('a group that regains read access interrupts the next retained cleanup batch',async t=>{
+  const {library,files}=setup(t);
+  const scope=hash(group);
+  let active=false;
+  const panel=new StickerControl(library,()=>active ? [{key:scope}] : []);
+  for(let i=0;i<65;i++) {
+    const bytes=await png({r:i,g:50,b:200,alpha:1});
+    library.learn(message(String(i)),bytes,approved('惊讶'),yes);
+    await library.idle();
+  }
+  const [entry]=panel.retained({}).entries;
+  assert.equal(entry.count,65);
+  const deleting=panel.actions['sticker-clear-retained']({scope,token:entry.token,confirmed:true});
+  assert.deepEqual(panel.retained({}).entries,[]);
+  active=true;
+  await assert.rejects(deleting,/重新列出/);
+  assert.equal(panel.list({scope}).items.length,1);
+  assert.equal(files().length,1);
+});
+
+test('automatic intake requires a positive model decision and a usable scene, even for native stickers',async t=>{
+  const {library,warnings}=setup(t);
+  const bytes=await png();
+  const {parseRecognition}=await import('../../bin/harness/recognition.js');
+  const raw=[
+    '〔表情包〕','表情包 无语 白猫捂脸',
+    '{"summary":"表情包","sticker":null}',
+    '{"summary":"小猫","sticker":{"reusable":true,"mood":"开心"}}',
+    '{"summary":"普通照片","sticker":{"reusable":false,"mood":"开心","scene":"祝贺朋友拿奖"}}',
+    '{"summary":"小猫","sticker":{"reusable":true,"mood":"开心","scene":"日常聊天"}}',
+    '{"summary":"小猫","sticker":{"reusable":true,"mood":"开心","scene":"  "}}',
+    '{"summary":"二维码截图","sticker":{"reusable":true,"mood":"开心","scene":"祝贺朋友拿奖"}}',
+    '{"summary":"猫","sticker":{"reusable":true,"mood":"开心","scene":"祝贺朋友拿奖"}',
+  ];
+  for(const text of raw) {
+    library.learn(message('same'),bytes,parseRecognition(text),yes);
+    await library.idle();
+    assert.equal(library.list(hash(group)).items.length,0);
+  }
+  library.learn(message('bad-file'),Buffer.from('invalid'),approved('开心'),yes);
+  await library.idle();
+  assert.deepEqual(warnings,[]);
+  const result=parseRecognition(JSON.stringify(approved('开心','庆祝朋友通过考试','小猫撒花')));
+  library.learn({...message('same'),sticker:undefined},bytes,result,yes);
+  await library.idle();
+  const [row]=library.list(hash(group)).items;
+  assert.equal(row.seen,1);
+  assert.equal(row.tags,'开心 · 庆祝朋友通过考试 · 小猫撒花');
+  assert.equal((await library.pick(group,'庆祝',signal())).digest,row.digest);
+});
+
+test('one vision result supplies the caption and optional reuse decision, including after cache reload',async t=>{
+  const {root,library}=setup(t);
+  const bytes=await png();
+  const {personaFile,...defaults}=JSON.parse(readFileSync(new URL('../../config/harness.defaults.json',import.meta.url)));
+  const config=configSchema.parse({...defaults,persona:'offline'});
+  const calls=[];
+  const models=new ModelRouter(config,'deepseek',{deepseek:{async complete(req){
+    calls.push(req.role);
+    assert.match(req.content,/reusable/);
+    assert.match(req.content,/scene/);
+    return {text:JSON.stringify(approved('大笑','遇到意外的笑话','猫咪笑得打滚'))};
+  }}});
+  const open=()=>new ImageCache(join(root,'vision'),config.imageCache,models,async()=>bytes);
+  for(const id of ['first','later']) {
+    const cache=open(),m=message(id);
+    try {
+      await cache.enrich(m,[{id:'one',url:'synthetic'}],signal(),undefined,()=>{},
+        (data,result)=>library.learn(m,data,result,yes));
+      assert.equal(m.attachments[0].description,'猫咪笑得打滚');
+      assert.equal(cache.cachedSticker(group,bytes).sticker.scene,'遇到意外的笑话');
+    } finally {cache.close();}
+    await library.idle();
+  }
+  assert.deepEqual(calls,['vision']);
+  assert.equal(library.list(hash(group)).items[0].seen,2);
+});
+
+test('identical pixels share the first original across grants, restarts and alternate raw hashes',async t=>{
+  const {root,library,open,files}=setup(t,0);
+  const bytes=await png();
+  const webp=await sharp(bytes).webp({lossless:true}).toBuffer();
+  const original=fingerprint(webp);
+  library.learn(message('first'),webp,approved('开心'),yes);
+  await library.idle();
+  library.learn(message('variant',other),bytes,approved('大笑'),yes);
+  await library.idle();
+  assert.deepEqual(files(),[original+'.webp']);
+  assert.deepEqual(readFileSync(join(root,'stickers',original+'.webp')),webp);
+  assert.equal(await library.pick(group,'大笑',signal()),undefined);
+  await library.close();
+  const again=open();
+  await again.upload(bytes,'庆祝');
+  assert.equal(again.list('global').items[0].digest,original);
+  assert.equal((await again.preview('global',original)).mime,'image/webp');
+  assert.deepEqual((await again.pick(other,'大笑',signal())).data,webp);
+  again.repeated(other,'unseen',bytes);
+  assert.equal(again.list(hash(other)).items[0].uses,1);
+  assert.equal(again.list(hash(group)).items[0].uses,0);
+  again.delete(hash(group),original);
+  again.delete('global',original);
+  assert.deepEqual(files(),[original+'.webp']);
+  again.delete(hash(other),original);
+  assert.deepEqual(files(),[]);
+  await again.upload(bytes,'开心');
+  assert.deepEqual(files(),[fingerprint(bytes)+'.png']);
+});
+
+test('concurrent source variants deduplicate, different pixels of the same size stay separate',async t=>{
+  const {library,files}=setup(t);
+  const bytes=await png(),webp=await sharp(bytes).webp({lossless:true}).toBuffer();
+  await Promise.all([library.upload(webp,'开心'),library.upload(bytes,'开心')]);
+  assert.equal(files().length,1);
+  const [row]=library.list('global').items;
+  assert.deepEqual((await library.preview('global',row.digest)).bytes,row.format==='png'?bytes:webp);
+  await library.upload(await png('#0044ab'),'开心');
+  assert.equal(files().length,2);
+});
+
+test('animations compare every rendered frame and delay and pass through unchanged',async t=>{
+  const {library,files}=setup(t);
+  const gif=async (end,delay)=>sharp(Buffer.concat([Buffer.alloc(96),Buffer.alloc(96,end)]),
+    {raw:{width:8,height:8,channels:3,pageHeight:4}}).gif({delay}).toBuffer();
+  const first=await gif(255,[100,200]);
+  const alternate=await sharp(first,{animated:true}).webp({lossless:true}).toBuffer();
+  await library.upload(first,'大笑');
+  await library.upload(alternate,'大笑');
+  assert.deepEqual(files(),[fingerprint(first)+'.gif']);
+  assert.deepEqual((await library.pick(group,'大笑',signal())).data,first);
+  await library.upload(await gif(255,[200,100]),'大笑');
+  await library.upload(await gif(0x88,[100,200]),'大笑');
+  assert.equal(files().length,3);
+});
+
+test('a previous-format library is indexed in place and keeps counts, favorites and original bytes',async t=>{
+  const {root,library,open,files}=setup(t,0);
+  const bytes=await png(),digest=fingerprint(bytes);
+  await library.upload(bytes,'开心');
+  library.update('global',digest,'开心',true,true);
+  (await library.pick(group,'开心',signal())).delivered();
+  await library.close();
+  const {openDatabase}=await import('../../bin/harness/sqlite.js');
+  const db=openDatabase(join(root,'stickers.sqlite'));
+  try {db.exec('DROP TABLE sticker_aliases; DROP TABLE sticker_files;');}
+  finally {db.close();}
+  const again=open();
+  again.start();
+  await again.upload(await sharp(bytes).webp({lossless:true}).toBuffer(),'新标签');
+  const [row]=again.list('global').items;
+  assert.deepEqual([row.favorite,row.uses,row.tags],[1,1,'开心']);
+  assert.deepEqual(files(),[digest+'.png']);
+  assert.deepEqual(readFileSync(join(root,'stickers',digest+'.png')),bytes);
+});
+
+test('named QQ labels cannot force saving, and repeats reuse an approved caption without a second vision call',async t=>{
+  const {Controller}=await import('../../bin/admin/controller.js');
+  const {translate}=await import('../../bin/plugin/qq/gateway.js');
+  const root=mkdtempSync(join(tmpdir(),'pot-sticker-session-'));
+  const {personaFile,...defaults}=JSON.parse(readFileSync(new URL('../../config/harness.defaults.json',import.meta.url)));
+  const config=configSchema.parse({...defaults,persona:'offline',directWindowMs:0});
+  const ordinary=await png('#110000'),reaction=await png('#005500');
+  const vision=[],gates=[],sent=[];
+  const models=new ModelRouter(config,'deepseek',{deepseek:{async complete(req){
+    if(req.role==='vision'){
+      vision.push(req.imageSha256);
+      const value=req.imageSha256===fingerprint(reaction)
+        ? approved('捂脸','朋友又讲了冷笑话','小猫捂脸') : {summary:'普通装饰图片'};
+      return {text:JSON.stringify(value)};
+    }
+    assert.equal(req.role,'interest');
+    gates.push(JSON.parse(req.content));
+    return {text:'{"reply":false,"reason":"普通闲聊","interestScore":0}'};
+  }}});
+  const cache=new ImageCache(join(root,'images'),config.imageCache,models,
+    async source=>source.id.startsWith('plain.') ? ordinary : reaction);
+  let hooks;
+  t.mock.method(QQGateway.prototype,'start',async function(){hooks=this.hooks;hooks.online('offline');});
+  t.mock.method(QQGateway.prototype,'send',async reply=>{sent.push(reply);return {id:'repeat'};});
+  const panel=new Controller(config,join(root,'admin.local.json'),models,true,'ws://127.0.0.1:6700',false,cache);
+  t.after(async()=>{await panel.shutdown();cache.close();rmSync(root,{recursive:true,force:true});});
+  await panel.action('qq-connect',{appId:'123',appSecret:'local-test-only'});
+  await panel.action('qq-access',{groups:['G'],friends:[],gateGroups:[]});
+  await panel.action('send-mode',{enabled:true});
+  const push=(id,user)=>{
+    const ext=Buffer.from(JSON.stringify({text:'[捂脸]'})).toString('base64');
+    const event=translate('123','GROUP_MESSAGE_CREATE',{id,group_openid:'G',author:{member_openid:user},
+      timestamp:new Date().toISOString(),content:'<faceType=3,faceId="44",ext="'+ext+'">',
+      attachments:[{content_type:'image/png',url:'https://multimedia.nt.qq.com.cn/download?rkey='+id}]});
+    hooks.receive(event.peer,event.message,event.images,event.sender);
+  };
+  const flush=async()=>{await panel.live.flush();await panel.chat.stickers.idle();};
+  const rows=()=>panel.stickers.list({scope:hash(group)}).items;
+  push('plain','a');
+  await flush();
+  assert.deepEqual(rows(),[]);
+  assert.equal(gates[0].messages.at(-1).attachments[0].description,'普通装饰图片');
+  push('first','a');
+  await flush();
+  assert.equal(rows().length,1);
+  assert.equal(rows()[0].digest,fingerprint(reaction));
+  push('again','b');
+  push('more','c');
+  await flush();
+  assert.deepEqual(vision,[fingerprint(ordinary),fingerprint(reaction)]);
+  assert.equal(sent.length,1);
+  assert.deepEqual(sent[0].segments,[{type:'image',data:reaction}]);
+  assert.equal(rows()[0].seen,3);
+  assert.equal(rows()[0].uses,1);
+});
+
+test('original JPEG, GIF and WebP are kept byte-for-byte and served with the correct media type',async t=>{
+  const {library,root}=setup(t);
+  const source=await png();
+  for (const [format,bytes] of [
+    ['jpeg',await sharp(source).jpeg().withExif({IFD0:{ImageDescription:'test'}}).toBuffer()],
+    ['gif',await sharp(await png('#aa3322')).gif().toBuffer()],
+    ['webp',await sharp(await png('#113344')).webp().toBuffer()],
+  ]){
+    const tags='fixture'+format;
+    await library.upload(bytes,tags);
+    const [row]=library.list('global',tags).items;
+    assert.equal(row.format,format);
+    assert.equal(row.digest,fingerprint(bytes));
+    assert.deepEqual(readFileSync(join(root,'stickers',row.digest+'.'+format)),bytes);
+    const preview=await library.preview('global',row.digest);
+    assert.equal(preview.mime,'image/'+format);
+    assert.deepEqual(preview.bytes,bytes);
+    assert.deepEqual(await forDelivery(await inspectSticker(bytes)),bytes);
+  }
 });

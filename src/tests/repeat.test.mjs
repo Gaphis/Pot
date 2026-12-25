@@ -259,9 +259,8 @@ test('QQ controller repeats the original sticker despite different CDN tokens, w
   await panel.live.flush();
   await panel.chat.stickers.idle();
   const {items}=panel.stickers.list({scope:hash(groupId)});
-  assert.equal(items.length,1);
-  assert.equal(items[0].seen,3);
-  assert.equal(items[0].uses,1);
+  // A platform wrapper and a successful repeat alone cannot authorize collection.
+  assert.deepEqual(items,[]);
   assert.deepEqual(downloads,['A.0','B.0','C.0']);
   assert.equal(calls.length,0);
   assert.equal(sent.length,1);

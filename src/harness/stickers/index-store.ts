@@ -4,7 +4,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { openDatabase } from '../sqlite.js';
 import { InputError } from '../../shared/errors.js';
 import { keywords } from './matching.js';
-import type { Format, StoredImage } from './files.js';
+import type { Format, InspectedImage } from './files.js';
 
 export const unusedMs=30*86400000;
 const dayNumber=(at:number)=>Math.floor((at+8*3600000)/86400000);
@@ -25,12 +25,14 @@ export interface StickerRow {
 // grant cascades only to that scope's search terms and source references.
 export class StickerIndex {
   private handle?:DatabaseSync;
+  private closed=false;
   constructor(private readonly file:string) {}
 
-  get exists() {return !!this.handle || existsSync(this.file);}
-  close() {this.handle?.close();this.handle=undefined;}
+  get exists() {return !this.closed && (!!this.handle || existsSync(this.file));}
+  close() {this.closed=true;this.handle?.close();this.handle=undefined;}
 
   private get db() {
+    if (this.closed) throw new InputError('图库已关闭。');
     if (this.handle) return this.handle;
     mkdirSync(dirname(this.file),{recursive:true,mode:0o700});
     const existing=lstatSync(this.file,{throwIfNoEntry:false});
@@ -45,6 +47,11 @@ export class StickerIndex {
           created INTEGER NOT NULL,lastUsed INTEGER,PRIMARY KEY(scope,digest));
         CREATE INDEX IF NOT EXISTS unused ON stickers(coalesce(lastUsed,created));
         CREATE INDEX IF NOT EXISTS files ON stickers(digest);
+        CREATE TABLE IF NOT EXISTS sticker_files(
+          pixels TEXT PRIMARY KEY,digest TEXT UNIQUE NOT NULL,format TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS sticker_aliases(
+          original TEXT PRIMARY KEY,digest TEXT NOT NULL REFERENCES sticker_files(digest) ON DELETE CASCADE);
+        CREATE INDEX IF NOT EXISTS variant_file ON sticker_aliases(digest);
         CREATE TABLE IF NOT EXISTS terms(
           scope TEXT NOT NULL,term TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(scope,term,digest),
           FOREIGN KEY(scope,digest) REFERENCES stickers(scope,digest) ON DELETE CASCADE);
@@ -76,12 +83,43 @@ export class StickerIndex {
     for (const term of keywords(tags)) insert.run(scope,term,digest);
   }
 
-  register(scope:string,image:StoredImage,tags:string,now:number,source?:string) {
-    const {digest,format}=image;
+  // Existing v1 files were already converted. Index their actual pixels
+  // in place without rewriting files, tags, counters or retention timestamps.
+  legacy() {
+    if (!this.exists) return [];
+    return this.db.prepare(`SELECT DISTINCT digest,format FROM stickers s
+      WHERE NOT EXISTS(SELECT 1 FROM sticker_aliases a WHERE a.original=s.digest)`)
+      .all() as unknown as {digest:string;format:Format}[];
+  }
+
+  rememberExisting(image:InspectedImage) {
     this.change(()=>{
+      if (!this.db.prepare('SELECT 1 FROM stickers WHERE digest=?').get(image.digest)) return;
+      this.db.prepare('INSERT OR IGNORE INTO sticker_files VALUES(?,?,?)')
+        .run(image.pixels,image.digest,image.format);
+      this.db.prepare('INSERT OR IGNORE INTO sticker_aliases SELECT ?,digest FROM sticker_files WHERE pixels=?')
+        .run(image.digest,image.pixels);
+    });
+  }
+
+  known(original:string) {
+    if (!this.exists) return;
+    return this.db.prepare(`SELECT f.pixels,f.digest,f.format FROM sticker_aliases a
+      JOIN sticker_files f ON f.digest=a.digest WHERE a.original=?`)
+      .get(original) as unknown as {pixels:string;digest:string;format:Format}|undefined;
+  }
+
+  register(scope:string,image:InspectedImage,tags:string,now:number,source:string|undefined,install:()=>void) {
+    this.change(()=>{
+      const stored=this.db.prepare('SELECT digest,format FROM sticker_files WHERE pixels=?')
+        .get(image.pixels) as {digest:string;format:Format}|undefined;
+      const {digest,format}=stored ?? image;
+      if (!stored || digest===image.digest) install();
+      if (!stored) this.db.prepare('INSERT INTO sticker_files VALUES(?,?,?)').run(image.pixels,digest,format);
+      this.db.prepare('INSERT OR IGNORE INTO sticker_aliases VALUES(?,?)').run(image.digest,digest);
       const added=this.db.prepare('INSERT OR IGNORE INTO stickers(scope,digest,format,tags,created) VALUES(?,?,?,?,?)')
         .run(scope,digest,format,tags,now);
-      // A repeat may have saved the bytes before the caption finished.
+      // A positive decision may fill a legacy placeholder, never overwrite a curated label.
       const enriched=!added.changes && source && tags!=='表情包' &&
         this.db.prepare("UPDATE stickers SET tags=? WHERE scope=? AND digest=? AND tags='表情包'")
           .run(tags,scope,digest).changes;
@@ -103,9 +141,9 @@ export class StickerIndex {
     const day=dayNumber(now);
     return this.db.prepare(`SELECT s.*,coalesce((SELECT sum(sends) FROM usage_days d
       WHERE d.scope=s.scope AND d.digest=s.digest AND d.day BETWEEN ? AND ?),0) AS week
-      FROM (SELECT * FROM stickers WHERE scope=? AND instr(lower(tags),lower(?))>0
+      FROM (SELECT * FROM stickers WHERE scope=? AND coalesce(lastUsed,created)>? AND instr(lower(tags),lower(?))>0
         ORDER BY favorite DESC,created DESC,digest LIMIT 25 OFFSET ?) s`)
-      .all(day-6,day,scope,query,offset) as unknown as (StickerRow & {week:number})[];
+      .all(day-6,day,scope,now-unusedMs,query,offset) as unknown as (StickerRow & {week:number})[];
   }
 
   update(scope:string,digest:string,tags:string,favorite:boolean,enabled:boolean) {
@@ -164,16 +202,31 @@ export class StickerIndex {
     if (this.exists) this.db.prepare('DELETE FROM usage_days WHERE day<?').run(dayNumber(now)-6);
   }
 
+  groups() {
+    if (!this.exists) return [];
+    return this.db.prepare("SELECT scope,count(*) AS count FROM stickers WHERE scope<>'global' GROUP BY scope")
+      .all() as unknown as {scope:string;count:number}[];
+  }
+
+  removalBatch(scope:string) {
+    if (!this.exists || scope==='global') return [];
+    return this.db.prepare('SELECT scope,digest,format FROM stickers WHERE scope=? LIMIT 64')
+      .all(scope) as unknown as Pick<StickerRow,'scope'|'digest'|'format'>[];
+  }
+
   expired(now:number) {
     if (!this.exists) return [];
     return this.db.prepare('SELECT * FROM stickers WHERE coalesce(lastUsed,created)<=? LIMIT 64')
       .all(now-unusedMs) as unknown as StickerRow[];
   }
 
-  remove(row:StickerRow,unlink:()=>void) {
+  remove(row:Pick<StickerRow,'scope'|'digest'|'format'>,unlink:()=>void) {
     this.change(()=>{
       this.db.prepare('DELETE FROM stickers WHERE scope=? AND digest=?').run(row.scope,row.digest);
-      if (!this.db.prepare('SELECT 1 FROM stickers WHERE digest=?').get(row.digest)) unlink();
+      if (!this.db.prepare('SELECT 1 FROM stickers WHERE digest=?').get(row.digest)) {
+        this.db.prepare('DELETE FROM sticker_files WHERE digest=?').run(row.digest);
+        unlink();
+      }
     });
   }
 }

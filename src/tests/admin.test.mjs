@@ -5,6 +5,7 @@ import { once } from 'node:events';
 import { createServer, request as httpRequest } from 'node:http';
 import { mkdtempSync, readFileSync, rmSync, existsSync, cpSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -985,3 +986,57 @@ test('supervisor kills an unresponsive worker at the 32 second deadline before s
     assert.ok(supervisor.snapshot().events.some(e=>e.text.includes('未按时响应')));
     await supervisor.stop();
   });
+
+test('sticker import accepts a slow multi-MiB body and keeps the extra budget scoped to import',
+  {timeout:35000},async t=>{
+    const {api,raw,url}=await instance(t,[],false,false,{timeout:32000});
+    const sharp=createRequire(root+'bin/package.json')('sharp');
+    const {randomBytes}=await import('node:crypto');
+    const png=await sharp(randomBytes(1400*1200*4),{raw:{width:1400,height:1200,channels:4}}).png().toBuffer();
+    const input=JSON.stringify({tags:'slow import',data:png.toString('base64')});
+    assert.ok(input.length>8*1024*1024 && input.length<12*1024*1024);
+    const req=httpRequest(new URL('/api/sticker-import',url),{
+      method:'POST',agent:false,
+      headers:{Origin:new URL(url).origin,'X-Pot':'admin','Content-Type':'application/json','Content-Length':input.length},
+    });
+    t.after(()=>req.destroy());
+    const response=once(req,'response');
+    req.write(input.slice(0,16384));
+    await Promise.race([delay(10500),response.then(()=>assert.fail('upload ended early'))]);
+    req.end(input.slice(16384));
+    const [res]=await response;
+    res.resume();
+    assert.equal(res.statusCode,200);
+    const {items}=await api('sticker-list',{scope:'global'});
+    assert.equal(items.length,1);
+    assert.equal(items[0].tags,'slow import');
+    assert.equal((await raw('sticker-update',{data:'A'.repeat(17000)})).status,413);
+  });
+
+test('Web Control can confirm removal of a retained group without browsing any of its stickers',async t=>{
+  const {StickerLibrary}=await import('../../bin/harness/stickers/library.js');
+  const {hash}=await import('../../bin/shared/storage.js');
+  const {api,cwd,raw}=await instance(t);
+  const library=new StickerLibrary(join(cwd,'memory'),()=>{},()=>assert.fail('invalid storage'));
+  const sharp=createRequire(root+'bin/package.json')('sharp');
+  const data=await sharp({create:{width:12,height:16,channels:3,background:'#7219fa'}}).png().toBuffer();
+  const groupId='qq:1:group:offline';
+  library.learn({id:'sample',groupId,userId:'fake',sticker:true,attachments:[{id:'id',kind:'image'}]},
+    data,{summary:'secret tags',sticker:{reusable:true,mood:'开心',scene:'庆祝朋友获奖'}},()=>true);
+  await library.idle();
+  const scope=hash(groupId);
+  const [row]=library.list(scope).items;
+  await library.close();
+  const {entries}=await api('sticker-retained',{});
+  assert.equal(entries.length,1);
+  assert.equal(entries[0].scope,scope);
+  assert.doesNotMatch(JSON.stringify(entries),/secret tags|offline|digest/);
+  assert.equal((await raw('sticker-list',{scope})).status,400);
+  assert.equal((await raw('stickers/'+scope+'/'+row.digest)).status,400);
+  const body={scope,token:entries[0].token,confirmed:true};
+  assert.equal((await raw('sticker-clear-retained',{...body,confirmed:false})).status,400);
+  await api('sticker-clear-retained',body);
+  assert.deepEqual((await api('sticker-retained',{})).entries,[]);
+  assert.equal((await raw('sticker-clear-retained',body)).status,400);
+  assert.ok(!existsSync(join(cwd,'memory/stickers',row.digest+'.png')));
+});

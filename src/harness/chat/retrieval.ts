@@ -1,3 +1,4 @@
+import { isGroup } from '../../shared/channel.js';
 import type { LookupHost } from '../tools/host.js';
 import { backgroundTool, setFeedback } from './tool-results.js';
 import { mainTools } from '../main-tools.js';
@@ -42,6 +43,9 @@ export class Retrieval {
     const { history, ask: askMain, send } = continuation;
     const assignment = { message: last, sourceIds: context.triggers.map((m) => m.id), send, allowed };
     const internal=(context.tools ?? mainTools).resolve(context,this.policy,()=>models.mainModelKey,true);
+    context.profileRead=!!profiles?.prepareRead && !!context.profileEnabled && isGroup(groupId) &&
+      !last.isSelf && !last.clipped && internal.has('recall_memory');
+    context.profileMention=context.profileRead && profiles?.hasMention?.(context.triggers);
     const plan = context.detailEnabled && internal.has('inspect_image')
       ? planImages(sources, decision.imageQuery, context.triggers)
       : undefined;
@@ -120,6 +124,7 @@ export class Retrieval {
         turn,view,check,
         ports:{
           archive:this.ports.archive,readCard:this.ports.readCard,
+          prepareProfileRead:profiles?.prepareRead && (target=>profiles.prepareRead!(context.triggers,target)),
           lookupProfile:profiles?.lookup && (topic=>profiles.lookup!(groupId,userId,topic)),
           rankHistory:(...args)=>models.rankHistory(...args),
         },

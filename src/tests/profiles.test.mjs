@@ -1,23 +1,21 @@
 import {modelReply} from './tool-fixtures.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {existsSync,mkdtempSync,readFileSync,rmSync,statSync,writeFileSync} from 'node:fs';
+import {existsSync,readFileSync,rmSync,statSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import { profileConfig, profileDir } from './profile-fixtures.mjs';
 import {setImmediate as tick} from 'node:timers/promises';
 import {GroupProfiles,sourceKey,hash} from '../../bin/admin/profile-store.js';
 import {BridgeError} from '../../bin/bridge/protocol.js';
 import {refreshTarget} from '../../bin/admin/profiles.js';
 import {memberKey} from '../../bin/admin/members.js';
-import {loadConfig} from '../../bin/harness/config.js';
 import {configSchema} from '../../bin/harness/contracts.js';
 import {applyProfile,emptyProfile} from '../../bin/harness/profile.js';
 import {ModelRouter} from '../../bin/harness/models.js';
 import {Controller} from '../../bin/admin/controller.js';
 import {ModelContexts} from '../../bin/admin/model-contexts.js';
 import {translate,QQGateway} from '../../bin/plugin/qq/gateway.js';
-const root=fileURLToPath(new URL('../../',import.meta.url));
-const config={ ...loadConfig(root+'config/harness.json'), directWindowMs: 0 };
+const config=profileConfig();
 const group='qq:123:group:G';
 const now=Date.now(), six=6*3600000;
 const uid='member-A';
@@ -25,11 +23,6 @@ const key=memberKey(group,uid);
 const input=(id,text='我喜欢手冲咖啡',userId=uid,groupId=group)=>({id:String(id),text,groupId,userId,attachments:[],timestamp:now});
 const fact=(source='s1',excerpt='我喜欢手冲咖啡')=>({kind:'interest',topic:'咖啡',text:'喜欢手冲咖啡',evidence:[{source,excerpt}]});
 const result=(facts=[fact()],summary=[0],retired=[])=>JSON.stringify({schemaVersion:1,facts,summary,retired});
-function dir(t) {
-  const d=mkdtempSync(root+'tmp/profile-test-');
-  t.after(()=>rmSync(d,{recursive:true,force:true}));
-  return d;
-}
 
 test('legacy profile settings migrate only the group mention limit, with no global budget or cooldown',()=>{
   const parse=raw=>configSchema.shape.profileRefresh.parse(raw);
@@ -40,7 +33,7 @@ test('legacy profile settings migrate only the group mention limit, with no glob
 });
 
 test('a delayed legacy hint wakes on reopen, independent of a revoked group command',t=>{
-  const base=dir(t);
+  const base=profileDir();
   let store=new GroupProfiles(base,group,6,7);
   t.after(()=>store.close());
   const msg=input('old');
@@ -62,7 +55,7 @@ test('a delayed legacy hint wakes on reopen, independent of a revoked group comm
 });
 
 test('profile schedule uses a lightweight index and rebuilds it from old member records after restart',t=>{
-  const base=dir(t);
+  const base=profileDir();
   let store=new GroupProfiles(base,group,6,7);
   t.after(()=>store.close());
   assert.equal(store.db.prepare('PRAGMA busy_timeout').get().timeout,2000);
@@ -84,7 +77,7 @@ test('profile schedule uses a lightweight index and rebuilds it from old member 
 });
 
 test('6 hour cursors and evidence are scoped by account, group and member, survive restart and handle correction',t=>{
-  const base=dir(t), b='qq:123:group:B';
+  const base=profileDir(), b='qq:123:group:B';
   let store=new GroupProfiles(base,group,6,7);
   const other=new GroupProfiles(base,b,6,7);
   t.after(()=>{store.close();other.close();});
@@ -133,7 +126,7 @@ test('6 hour cursors and evidence are scoped by account, group and member, survi
 });
 
 test('a multi-part refresh is resumable and atomic, excludes forwards, rejects fabricated or cross-batch citations',t=>{
-  const base=dir(t);
+  const base=profileDir();
   let s=new GroupProfiles(base,group,6,7);
   t.after(()=>s.close());
   for(let i=0;i<31;i++)s.append(input(i),undefined,now);
@@ -161,7 +154,7 @@ test('a multi-part refresh is resumable and atomic, excludes forwards, rejects f
 });
 
 test('ready profile requests outrank old periodic work and take turns between draft slices',t=>{
-  const store=new GroupProfiles(dir(t),group,6,7);
+  const store=new GroupProfiles(profileDir(),group,6,7);
   t.after(()=>store.close());
   const user=id=>memberKey(group,id);
   const due=now+six;
@@ -185,7 +178,7 @@ test('ready profile requests outrank old periodic work and take turns between dr
 });
 
 test('late profile hints cover only their source and a newer suggestion is ready immediately after publication',t=>{
-  const store=new GroupProfiles(dir(t),group,6,7);
+  const store=new GroupProfiles(profileDir(),group,6,7);
   t.after(()=>store.close());
   const a=input('a'),b=input('b'),c=input('c');
   store.append(a,undefined,now);
@@ -220,7 +213,7 @@ test('only current trusted outer owner/admin role can issue a refresh command fo
 
 const inspectSet={source:1, images:'all', intent:'character'};
 async function instance(t,opts={}) {
-  const base=dir(t),requests=[],sent=[];
+  const base=profileDir(),requests=[],sent=[];
   const provider={async complete(req){
     const data=req.role==='vision'?req.content:JSON.parse(req.content);
     requests.push({role:req.role,data,image:req.imageSha256});
@@ -250,7 +243,7 @@ async function instance(t,opts={}) {
   if(configFile)writeFileSync(configFile,JSON.stringify({profileRefresh:conf.profileRefresh}));
   const panel=new Controller({config:conf,configFile,file:join(base,'admin.local.json'),models,
     allowSend:true,initialUrl:'ws://127.0.0.1:6700',images:cache,perPeer:true,web:opts.web,draw:opts.draw,contexts,webAgent:opts.webAgent});
-  t.after(async()=>{await panel.disconnect();cache?.close();});
+  t.after(async()=>{await panel.shutdown();cache?.close();});
   await panel.action('qq-connect',{appId:'123',appSecret:'test-only-fixture'});
   function push(id,content,extra={},kind='GROUP_AT_MESSAGE_CREATE',room='G'){
     const frame=translate('123',kind,{id:String(id),timestamp:new Date().toISOString(),author:{member_openid:uid,member_role:'member'},
@@ -365,7 +358,7 @@ test('a foreground turn cannot starve a manual profile update in another room',a
 });
 
 test('only accepted group mention refreshes count, separately per requester and room, through restart until Shanghai midnight',t=>{
-  const base=dir(t),other='qq:123:group:B';
+  const base=profileDir(),other='qq:123:group:B';
   let store=new GroupProfiles(base,group,6,7);
   const second=new GroupProfiles(base,other,6,7);
   t.after(()=>{store.close();second.close();});
@@ -1227,7 +1220,7 @@ test('removed local settings return an actionable input error for both edit pane
 });
 
 test('historical profile hints flag a self-described bot for review without auto-exclusion or publishing evidence',t=>{
-  const base=dir(t);
+  const base=profileDir();
   let store=new GroupProfiles(base,group,6,7);
   t.after(()=>store.close());
   const evidence='我是自动回复机器人';
@@ -1244,4 +1237,53 @@ test('historical profile hints flag a self-described bot for review without auto
   store.withdraw('bot');
   assert.ok(!store.list()[0]?.botCandidate);
   assert.equal(store.available(uid),false);
+});
+
+test('a regular member can re-read another member by real QQ mention or unique card, with private feedback only',async t=>{
+  const target='member-B-synthetic-openid';
+  const order=[],feedback=[],declarations=[];
+  let choice='mentioned';
+  const {panel,push,mode,sent,requests}=await instance(t,{
+    receipt:reply=>{order.push('send'+reply.sequence);},
+    respond(req,data){
+      if(req.role==='interest' && data.triggerIds?.includes('source'))
+        return modelReply({reply:false,reason:'普通闲聊',interestScore:0});
+      if(req.role==='memory'){
+        order.push('memory');
+        return {text:result([{kind:'interest',topic:'咖啡',text:'偏好浅烘',evidence:[{source:'s1',excerpt:'浅烘'}]}])};
+      }
+      if(req.role==='main'){
+        if(data.toolFeedback){
+          feedback.push({tools:req.tools,profile:data.profile,...data.toolFeedback});
+          return modelReply({text:'画像内容是偏好浅烘'});
+        }
+        declarations.push({names:req.tools?.map(t=>t.name),target:data.profileTarget});
+        return {text:'',toolCall:{name:'profile_read',arguments:{target:choice}}};
+      }
+    },
+  });
+  await mode(true,true);
+  const author={member_openid:target,member_nickname:'小林',member_role:'member'};
+  push('source','最近我最喜欢喝浅烘的咖啡啦',{author},'GROUP_MESSAGE_CREATE');
+  await panel.live.flush();
+  push('asked','重新读取 <@member-B-synthetic-openid> 的画像',{mentions:[{member_openid:target,is_you:false}]});
+  await panel.live.flush();
+  assert.deepEqual(order,['send1','memory','send2']);
+  assert.deepEqual(requests.filter(r=>r.role==='memory').map(r=>r.data.utterances),
+    [[{source:'s1',text:'最近我最喜欢喝浅烘的咖啡啦'}]]);
+  assert.equal(panel.profiles.detail(group,memberKey(group,target)).pending,0);
+  assert.equal(panel.profiles.detail(group,key),undefined);
+  choice='小林';
+  push('again','帮我查看小林的画像');
+  await panel.live.flush();
+  assert.deepEqual(order,['send1','memory','send2','send1','send2']);
+  assert.deepEqual(declarations.map(d=>d.target),['mentioned',undefined]);
+  assert.ok(declarations.every(d=>d.names.includes('profile_read')));
+  assert.deepEqual(feedback,['updated','current'].map(status=>({
+    tools:undefined,profile:undefined,name:'profile_read',
+    data:{status,subject:'member',guidance:{traits:['偏好浅烘']}},
+  })));
+  assert.doesNotMatch(JSON.stringify(requests),/member-B/);
+  assert.doesNotMatch(JSON.stringify(sent.map(s=>s.segments)),/偏好浅烘|咖啡|guidance|s1|member-B/);
+  assert.deepEqual(sent.map(s=>s.sequence),[1,2,1,2]);
 });

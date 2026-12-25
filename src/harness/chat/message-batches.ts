@@ -303,7 +303,7 @@ export class MessageBatches {
           this.ports.inspect &&
           permitted(this.config.tools,groupId,'inspect_image',this.ports.models.mainModelKey) && this.ports.models.roleReady('detail') &&
           this.ports.gateOnly?.(groupId) === undefined &&
-          messages.some((m) => m.text.trim() && m.text.trim() !== '@');
+          messages.some((m) => !m.sticker && m.text.trim() && m.text.trim() !== '@');
         if (!earlyGate) {
           const needed = await this.images.prerequisites(messages, signal);
           signal.throwIfAborted();

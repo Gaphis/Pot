@@ -1,3 +1,4 @@
+import { qqImageLimit } from '../shared/media.js';
 import { writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { join } from 'node:path';
@@ -17,7 +18,7 @@ const completedImage=z.object({
 // QQ's upload limit is strictly below 5 MiB. Preserve the alpha channel
 // and leave originals untouched when they already fit.
 export async function fitUpload(image:Buffer,signal:AbortSignal){
-  const limit=5*1024*1024;
+  const limit=qqImageLimit;
   if(image.length<limit)return image;
   signal.throwIfAborted();
   return new Promise<Buffer>((resolve,reject)=>{

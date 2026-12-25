@@ -34,7 +34,7 @@ import { InterestSettings } from './interest-settings.js';
 export { InputError };
 export type { ControllerOptions } from './controller-options.js';
 
-type Action = (body: unknown) => void | Promise<void>;
+type Action = (body: unknown,deadline?:number) => void | Promise<void>;
 
 export class Controller {
   private readonly events = new AdminEvents();
@@ -163,7 +163,7 @@ export class Controller {
       ()=>registry.providerChoices({voice,drawings:this.drawings,webAgent}),registry);
     this.archives=new ArchiveControl(config,configFile,this.chat,events,()=>this.closing);
     this.chat.archive.maintain();
-    this.stickers=new StickerControl(this.chat.stickers,()=>this.chat.archiveKeys());
+    this.stickers=new StickerControl(this.chat.stickers,()=>this.chat.archiveKeys(),()=>this.closing);
     this.chat.stickers.start();
     this.handlers = new Map<string, Action>(
       Object.entries({
@@ -217,7 +217,7 @@ export class Controller {
     );
   }
 
-  async action(name: string, body: unknown) {
+  async action(name: string, body: unknown, deadline?:number) {
     const handler = this.handlers.get(name);
     if (!handler) throw new InputError('未知操作。');
     if (this.closing) throw new InputError('服务正在关闭。');
@@ -226,7 +226,7 @@ export class Controller {
     const result = this.mutations.then(async () => {
       while (this.connection.phase === 'disconnecting' && this.cleanups.size) await Promise.all(this.cleanups);
       if (this.closing) throw new InputError('服务正在关闭。');
-      await handler(body);
+      await handler(body,deadline);
     });
     this.mutations = result.catch(() => {});
     await result;

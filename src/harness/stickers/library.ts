@@ -1,23 +1,31 @@
+import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { setImmediate as yieldTurn } from 'node:timers/promises';
 import type { Message, StickerProvider, StickerChoice } from '../contracts.js';
+import { InputError } from '../../shared/errors.js';
 import { hash, sourceKey } from '../../shared/storage.js';
-import { fingerprint } from '../../shared/media.js';
+import { fingerprint, imageType } from '../../shared/media.js';
 import { isGroup } from '../../shared/channel.js';
-import { StickerFiles, normalizeSticker, forDelivery, type StoredImage } from './files.js';
+import { StickerFiles, inspectSticker, forDelivery, type InspectedImage } from './files.js';
 import { StickerIndex, unusedMs, type StickerRow } from './index-store.js';
-import { learnable } from './matching.js';
+import type { Recognition } from '../recognition.js';
+import { learnedTags } from './matching.js';
 
 export class StickerLibrary implements StickerProvider {
   private readonly files:StickerFiles;
   private readonly index:StickerIndex;
-  private readonly pending=new Map<string,Promise<StoredImage>>();
+  private readonly pending=new Map<string,Promise<InspectedImage>>();
+  private backfill?:Promise<void>;
+  private decoding=Promise.resolve();
   private readonly jobs=new Map<string,Promise<void>>();
+  private readonly writes=new Set<Promise<void>>();
+  private readonly confirmations=new Map<string,string|symbol>();
   private readonly cancelled=new Set<string>();
   private readonly recent=new Map<string,{at:number;ids:string[]}>();
   private timer?:NodeJS.Timeout;
   private cleaning?:Promise<void>;
   private closed=false;
+  private closing?:Promise<void>;
   private warned=false;
   revision=0;
 
@@ -27,15 +35,21 @@ export class StickerLibrary implements StickerProvider {
     this.index=new StickerIndex(join(root,'stickers.sqlite'));
   }
 
-  private notify() {this.revision++;this.changed();}
+  private notify(scope:string) {
+    this.confirmations.delete(scope);
+    this.revision++;
+    this.changed();
+  }
   private warn() {if (!this.warned) this.warning();this.warned=true;}
 
   start() {
+    if (this.closed || this.timer) return;
     const sweep=()=>{
       if (this.closed || this.cleaning) return;
       this.cleaning=this.prune().catch(()=>this.warn()).finally(()=>{this.cleaning=undefined;});
     };
     sweep();
+    this.ensurePixels();
     this.timer=setInterval(sweep,3600000).unref();
   }
 
@@ -49,53 +63,104 @@ export class StickerLibrary implements StickerProvider {
     }
   }
 
-  async idle() { await Promise.all([...this.jobs.values(),this.cleaning]); }
-
-  async close() {
-    clearInterval(this.timer);
-    await this.idle();
-    this.closed=true;
-    this.index.close();
+  private track(work:Promise<void>) {
+    this.writes.add(work);
+    const done=()=>this.writes.delete(work);
+    work.then(done,done);
+    return work;
   }
 
-  private normalize(bytes:Buffer) {
+  async idle() {
+    while (this.writes.size || this.cleaning)
+      await Promise.allSettled([...this.writes,this.cleaning]);
+  }
+
+  close() {
+    if (this.closing) return this.closing;
+    // Stop admission synchronously. Previously accepted writes and repeat
+    // receipts may finish, but still observe withdrawal and permission checks.
+    this.closed=true;
+    clearInterval(this.timer);
+    this.closing=this.idle().finally(()=>this.index.close());
+    return this.closing;
+  }
+
+  private ensurePixels() {
+    return this.backfill ??= this.track(this.indexExisting().catch(()=>this.warn()));
+  }
+
+  private async indexExisting() {
+    for (const {digest,format} of this.index.legacy()) {
+      await yieldTurn();
+      if (this.closed) return;
+      try {
+        const file=await this.files.read(digest,format);
+        this.index.rememberExisting(await inspectSticker(file.data));
+      } catch { this.warn(); }
+    }
+  }
+
+  private inspect(bytes:Buffer) {
     const key=fingerprint(bytes);
     const current=this.pending.get(key);
     if (current) return current;
-    const job=normalizeSticker(bytes).finally(()=>this.pending.delete(key));
+    // Limit peak memory to one multi-frame decode. A previously validated
+    // byte hash can reuse its pixel fingerprint without decoding again.
+    const job=this.decoding.then(async()=>{
+      const known=this.index.known(key);
+      if (known) {
+        const format=imageType(bytes)?.slice('image/'.length);
+        if (format==='jpeg' || format==='png' || format==='webp' || format==='gif')
+          return {pixels:known.pixels,digest:key,format,data:bytes} as InspectedImage;
+      }
+      return inspectSticker(bytes,key);
+    }).finally(()=>this.pending.delete(key));
+    this.decoding=job.then(()=>{},()=>{});
     this.pending.set(key,job);
     return job;
   }
 
   // Auto-collected images never gain a global grant, even on a hash hit.
-  learn(message:Message,bytes:Buffer,description:string,allowed:()=>boolean) {
+  learn(message:Message,bytes:Buffer,result:Recognition,allowed:()=>boolean) {
     const {groupId,id,attachments}=message;
     if (this.closed || !isGroup(groupId) || message.isSelf || message.embedded?.length ||
         message.replyToId || message.unresolvedQuote || message.clipped || attachments.length!==1 ||
-        attachments[0]?.quoted || attachments[0]?.path || !learnable(description,!!message.sticker) || !allowed()) return;
+        attachments[0]?.quoted || attachments[0]?.path) return;
+    const tags=learnedTags(result);
+    if (!tags || !allowed()) return;
     const source=sourceKey(groupId,id);
     if (this.jobs.has(source) || this.jobs.size>=8) return;
-    const valid=()=>!this.closed && !this.cancelled.has(source) && allowed();
-    const tags=description.trim().slice(0,240) || '表情包';
-    const job=this.save(hash(groupId),bytes,tags,valid,source).catch(()=>this.warn())
+    const valid=()=>!this.cancelled.has(source) && allowed();
+    const job=this.save(hash(groupId),bytes,tags,valid,source).catch(error=>{
+      if (!(error instanceof InputError)) this.warn();
+    })
       .finally(()=>{this.jobs.delete(source);this.cancelled.delete(source);});
-    this.jobs.set(source,job);
+    this.jobs.set(source,this.track(job));
   }
 
   private async save(scope:string,bytes:Buffer,tags:string,allowed:()=>boolean,source?:string) {
-    const image=await this.normalize(bytes);
+    await this.ensurePixels();
     if (!allowed()) return;
-    await this.files.publish(image,allowed,()=>{
-      this.index.register(scope,image,tags,this.now(),source);
-      this.notify();
+    const image=await this.inspect(bytes);
+    if (!allowed()) return;
+    await this.files.publish(image,allowed,install=>{
+      this.index.register(scope,image,tags,this.now(),source,install);
+      this.notify(scope);
     });
   }
 
-  upload(bytes:Buffer,tags:string) {
-    return this.save('global',bytes,tags,()=>!this.closed);
+  async upload(bytes:Buffer,tags:string,deadline=Infinity) {
+    if (this.closed) throw new InputError('图库正在关闭。');
+    const valid=()=>{
+      if (Date.now()>=deadline) throw new InputError('导入超时，图片未写入图库。');
+      return true;
+    };
+    valid();
+    await this.track(this.save('global',bytes,tags,valid));
   }
 
   withdraw(group:string,id:string) {
+    if (this.closed) return;
     const source=sourceKey(group,id);
     if (this.jobs.has(source)) this.cancelled.add(source);
     try {
@@ -104,19 +169,59 @@ export class StickerLibrary implements StickerProvider {
     } catch {this.warn();}
   }
 
-  private remove(row:StickerRow) {
+  private remove(row:Pick<StickerRow,'scope'|'digest'|'format'>) {
     this.index.remove(row,()=>this.files.remove(row.digest,row.format));
-    this.notify();
+    this.notify(row.scope);
+  }
+
+  // Expose only opaque scope IDs, counts and a one-use confirmation token.
+  // A second listing does not revoke a previous tab's unchanged selection.
+  retained(hidden:(scope:string)=>boolean) {
+    if (this.closed) return [];
+    return this.index.groups().filter(row=>hidden(row.scope)).flatMap(row=>{
+      const token=this.confirmations.get(row.scope) ?? randomUUID();
+      if (typeof token!=='string') return [];
+      this.confirmations.set(row.scope,token);
+      return {...row,token};
+    });
+  }
+
+  clearRetained(scope:string,token:string,allowed:()=>boolean) {
+    return this.track(this.clearGroup(scope,token,allowed));
+  }
+
+  private async clearGroup(scope:string,token:string,allowed:()=>boolean) {
+    const conflict=()=>new InputError('图库或读取权限已变化，请重新列出未开放群。');
+    if (this.closed || scope==='global' || !token || this.confirmations.get(scope)!==token) throw conflict();
+    // Keep a private generation during removal. Any new grant or permission
+    // change invalidates the next batch, even if the group goes offline again.
+    const generation=Symbol();
+    this.confirmations.set(scope,generation);
+    try {
+      for (;;) {
+        if (this.closed || !allowed() || this.confirmations.get(scope)!==generation) throw conflict();
+        const rows=this.index.removalBatch(scope);
+        for (const row of rows)
+          this.index.remove(row,()=>this.files.remove(row.digest,row.format));
+        if (rows.length) {this.revision++;this.changed();}
+        if (rows.length<64) return;
+        await yieldTurn();
+      }
+    } finally {
+      if (this.confirmations.get(scope)===generation) this.confirmations.delete(scope);
+    }
   }
 
   delete(scope:string,digest:string) {
+    if (this.closed) throw new InputError('图库正在关闭。');
     const row=this.index.find(scope,digest);
     if (row) this.remove(row);
   }
 
   update(scope:string,digest:string,tags:string,favorite:boolean,enabled:boolean) {
+    if (this.closed) throw new InputError('图库正在关闭。');
     this.index.update(scope,digest,tags,favorite,enabled);
-    this.notify();
+    this.notify(scope);
   }
 
   list(scope:string,query='',offset=0) {
@@ -127,10 +232,15 @@ export class StickerLibrary implements StickerProvider {
   }
 
   async preview(scope:string,digest:string) {
-    const row=this.index.find(scope,digest);
+    const current=()=>{
+      if (this.closed) return;
+      const row=this.index.find(scope,digest);
+      if (row && (row.lastUsed ?? row.created)>this.now()-unusedMs) return row;
+    };
+    const row=current();
     if (!row) return;
     const image=await this.files.read(row.digest,row.format);
-    if (this.index.find(scope,digest)) return {mime:'image/'+image.format,bytes:image.data};
+    if (current()) return {mime:'image/'+image.format,bytes:image.data};
   }
 
   private used(scope:string,row:StickerRow) {
@@ -138,32 +248,40 @@ export class StickerLibrary implements StickerProvider {
     const history=this.recent.get(scope)?.ids ?? [];
     this.recent.set(scope,{at,ids:[row.digest,...history].slice(0,3)});
     this.index.used(row,at);
-    this.notify();
+    this.notify(row.scope);
   }
 
-  repeated(group:string,id:string) {
+  repeated(group:string,id:string,bytes?:Buffer) {
+    if (this.closed) return;
     const source=sourceKey(group,id);
     const record=()=>{
-      if (this.closed) return;
       try {
-        const row=this.index.bySource(source);
-        if (row && row.scope===hash(group)) this.used(row.scope,row);
+        const scope=hash(group);
+        let row=this.index.bySource(source);
+        if (!row && bytes) {
+          const raw=fingerprint(bytes);
+          row=this.index.find(scope,this.index.known(raw)?.digest ?? raw);
+        }
+        if (row && row.scope===scope && (row.lastUsed ?? row.created)>this.now()-unusedMs) this.used(scope,row);
       } catch {this.warn();}
     };
-    // A successful repeat can precede background normalization. Do not hold
+    // A successful repeat can precede background image validation. Do not hold
     // up the chat queue or count unrelated photos as sticker activity.
     const pending=this.jobs.get(source);
-    if (pending) void pending.then(record);
+    if (pending) this.track(pending.then(record));
     else record();
   }
 
-  available(group:string) {
-    if (this.closed) return false;
+  status(group:string):'off'|'cooldown'|'ready' {
+    if (this.closed) return 'off';
     const scope=hash(group),now=this.now(),last=this.recent.get(scope);
-    if (last && now-last.at<this.cooldownMs) return false;
-    try {return this.index.available(scope,now);}
-    catch {this.warn();return false;}
+    try {
+      if (!this.index.available(scope,now)) return 'off';
+      return last && now-last.at<this.cooldownMs ? 'cooldown' : 'ready';
+    } catch {this.warn();return 'off';}
   }
+
+  available(group:string) { return this.status(group)==='ready'; }
 
   async pick(group:string,mood:string,signal:AbortSignal):Promise<StickerChoice|undefined> {
     signal.throwIfAborted();
@@ -190,7 +308,7 @@ export class StickerLibrary implements StickerProvider {
         return {
           data,digest:row.digest,description:row.tags,valid,
           delivered:()=>{
-            if (sent) return;
+            if (sent || this.closed) return;
             sent=true;
             try {this.used(scope,row);} catch {this.warn();}
           },

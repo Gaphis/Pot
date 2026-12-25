@@ -4,8 +4,8 @@ import { chat, handled, type MainToolRegistry } from './host.js';
 export function registerVoice(tools:MainToolRegistry) {
   tools.register({
     title:'语音回复',
-    name:'reply_voice',description:'用本机音色回复当前 QQ 会话。text 只填要朗读的自然口语。',
-    schema:voiceArgs,promptHint:voiceHint,isAvailable:voiceTurn,
+    name:'reply_voice',description:voiceHint,
+    schema:voiceArgs,isAvailable:voiceTurn,
     providerIds:({voice})=>voice?.providerIds ?? [],
     execute:({text},ctx)=>{
       const host=chat(ctx.host);

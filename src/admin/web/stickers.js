@@ -102,27 +102,74 @@ export function stickerPanel(client, {scopeTitle}) {
     query=$('stickerSearch').value.trim();
     void load(true);
   };
+  const upload=$('stickerUpload'),fileInput=$('stickerFile'),tagsInput=$('stickerTags');
   $('stickerImport').onsubmit=async e=>{
     e.preventDefault();
-    const file=$('stickerFile').files[0],tags=$('stickerTags').value.trim();
+    if (upload.disabled || client.busy) return;
+    const file=fileInput.files[0],tags=tagsInput.value.trim();
     if (!file || !tags || file.size>8*1024*1024) return notice('请选择不超过 8 MiB 的图片并填写标签。');
-    const reader=new FileReader();
-    reader.onerror=()=>notice('无法读取图片。');
-    reader.onload=async()=>{
-      const data=String(reader.result).split(',')[1];
+    upload.disabled=fileInput.disabled=tagsInput.disabled=true;
+    upload.textContent='正在导入…';
+    try {
+      const data=await new Promise((resolve,reject)=>{
+        const reader=new FileReader();
+        reader.onerror=reader.onabort=()=>reject(new Error('read'));
+        reader.onload=()=>resolve(String(reader.result).split(',')[1]);
+        reader.readAsDataURL(file);
+      });
       if (await client.act('sticker-import',{tags,data},'已导入全局图库，相同图片只保留一份')) {
         $('stickerImport').reset();
         query=$('stickerSearch').value='';
         scope.value='global';
         void load(true);
       }
-    };
-    reader.readAsDataURL(file);
+    } catch { notice('无法读取图片。'); }
+    finally {
+      upload.disabled=fileInput.disabled=tagsInput.disabled=false;
+      upload.textContent='导入全局图库';
+    }
+  };
+
+  const offline=$('stickerOffline'), info=$('stickerOfflineStatus'), rows=$('stickerOfflineRows');
+  let listing;
+  function clearListing() {
+    listing?.abort();
+    rows.replaceChildren();
+    info.textContent='';
+    offline.disabled=false;
+  }
+  offline.onclick=async()=>{
+    clearListing();
+    const {signal}=listing=new AbortController();
+    offline.disabled=true;
+    try {
+      const response=await fetch('/api/sticker-retained',{
+        method:'POST',headers:{...headers,'Content-Type':'application/json'},body:'{}',signal,
+      });
+      if (!response.ok) throw new Error();
+      const {entries}=await response.json();
+      if (signal.aborted) return;
+      for (const {scope,count,token} of entries) {
+        const row=element('div','','actions');
+        const remove=control('清空此群',async()=>{
+          if (!confirm('确认清空群 '+scope+' 的 '+count+' 张表情包及使用记录？此操作不可撤销。')) return;
+          remove.disabled=true;
+          if (await client.act('sticker-clear-retained',{scope,token,confirmed:true},'已清空该群表情包')) {
+            row.remove();
+            if (!signal.aborted) info.textContent='已清空该群表情包。';
+          } else remove.disabled=false;
+        },'outline');
+        row.append(element('code',scope),element('span',count+' 张'),remove);
+        rows.append(row);
+      }
+      info.textContent=entries.length ? '请核对群标识后再清空。' : '没有可清理的未开放群。';
+    } catch { if (!signal.aborted) info.textContent='读取失败，请稍后重试。'; }
+    finally { if (!signal.aborted) offline.disabled=false; }
   };
 
   return (data,page)=>{
     if (!data || page!=='stickers') {
-      if (active) clear();
+      if (active) { clear();clearListing(); }
       active=false;
       return;
     }
@@ -131,6 +178,7 @@ export function stickerPanel(client, {scopeTitle}) {
     const old=scope.value;
     const changed=key!==signature;
     if (changed) {
+      clearListing();
       signature=key;
       const options=[['global','全局 · 手动导入'],...groups].map(([id,name])=>{
         const option=element('option',name);

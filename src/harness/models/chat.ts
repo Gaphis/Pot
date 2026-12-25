@@ -41,6 +41,9 @@ export function createChatModel(
       : undefined;
     if (tools) input = {
       ...input,toolHints:tools.hints,
+      profileMention:tools.has('profile_read') && input.profileMention,
+      stickerCooling:tools.has('reply_sticker') && input.stickerCooling,
+      voiceConfigured:!!input.voiceEnabled && can('reply_voice') && (input.tools ?? mainTools).names().includes('reply_voice'),
       voiceEnabled:tools.has('reply_voice'),
       drawEnabled:tools.has('draw'),drawOptions:tools.has('draw') ? input.drawOptions : undefined,
       researchEnabled:tools.has('web_research') || (!!input.web && input.researchEnabled),

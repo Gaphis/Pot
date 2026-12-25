@@ -1,4 +1,5 @@
 import { maxImageBatch } from '../../shared/model-contract.js';
+import type { Recognition } from '../../harness/recognition.js';
 import type { DrawAccess } from '../../harness/commands.js';
 import type { Message, Reply, Delivery } from '../../harness/contracts.js';
 import type { Harness } from '../../harness/harness.js';
@@ -22,7 +23,7 @@ export class SessionMedia {
     private readonly events: AdminEvents,
     private readonly current: () => Harness | undefined,
     private readonly allowedReply: (group: string) => boolean,
-    private readonly collect:(host:Harness,message:Message,bytes:Buffer,summary:string)=>void,
+    private readonly collect:(host:Harness,message:Message,bytes:Buffer,result:Recognition)=>void,
   ) {}
 
   prepare(host: Harness, sources: ImageSource[] | undefined, observing: boolean, views: ImageView[]) {
@@ -33,8 +34,8 @@ export class SessionMedia {
         .enrich(m, sources, signal, observing ? gateLabel(m.groupId) : undefined, (view) => {
           if (host !== this.current() || signal.aborted) return;
           this.events.addImage(views,view);
-        },(bytes,summary)=>{
-          if (!observing && !signal.aborted && host===this.current()) this.collect(host,m,bytes,summary);
+        },(bytes,result)=>{
+          if (!observing && !signal.aborted && host===this.current()) this.collect(host,m,bytes,result);
         })
         .finally(() => this.pendingImages.delete(m));
   }
@@ -53,8 +54,9 @@ export class SessionMedia {
     if (bytes) {
       this.pendingImages.delete(message);
       const host=this.current();
-      if (host && message.sticker && !signal.aborted)
-        this.collect(host,message,bytes,this.images?.cachedDrawing(message.groupId,bytes) ?? '');
+      // Comparing originals must never promote an unclassified image.
+      const result=this.images?.cachedSticker(message.groupId,bytes);
+      if (host && result && !signal.aborted) this.collect(host,message,bytes,result);
     }
     return bytes;
   }

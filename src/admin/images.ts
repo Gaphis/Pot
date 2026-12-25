@@ -10,12 +10,12 @@ import type { Detail, ImagePlan, Finding } from '../harness/image-query.js';
 import type { Config, Message } from '../harness/contracts.js';
 import type { Prepare } from '../harness/ports.js';
 import { mediaDeadline } from '../harness/media-retention.js';
-import { RecognitionContext, recognitionScope } from '../harness/recognition.js';
+import { RecognitionContext, recognitionScope, stickerDecision, type StickerDecision, type Recognition } from '../harness/recognition.js';
 import type { ModelRouter } from '../harness/models.js';
 import { SingleFlight } from '../network/single-flight.js';
 import { downloadImage, type QQImage } from '../plugin/qq/images.js';
 
-type Item = { samples?: number; scope?: string; size: number; created: number; summary?: string; retryAt?: number };
+type Item = { sticker?:StickerDecision; samples?: number; scope?: string; size: number; created: number; summary?: string; retryAt?: number };
 type VisionModels = Pick<ModelRouter, 'ready' | 'roleReady' | 'visionCacheVersion' | 'visionSession'
   | 'describeImage' | 'inspectImage' | 'inspectAlbum'>;
 export type ImageView = { path?:string; frames?: number; samples?: number; digest?: string; summary: string; reused?: boolean };
@@ -82,6 +82,7 @@ export class ImageCache {
             if (data.version === this.version && data.digest === digest && typeof data.summary === 'string' &&
                 data.summary.length <= 480 && data.summary.trim()) {
               item.summary = data.summary;
+              item.sticker = stickerDecision.safeParse(data.sticker).data;
               if (Number.isInteger(data.samples) && data.samples >= 1 && data.samples <= 5) item.samples = data.samples;
               if (typeof data.scope === 'string' && /^[a-f0-9]{12}$/.test(data.scope)) item.scope = data.scope;
             }
@@ -134,6 +135,7 @@ export class ImageCache {
       for (const item of this.items.values()) {
         delete item.scope;
         delete item.summary;
+        delete item.sticker;
         delete item.samples;
         delete item.retryAt;
       }
@@ -245,6 +247,13 @@ export class ImageCache {
     return this.contexts.get(recognitionScope(groupId))?.recall('image', digest) ?? item.summary;
   }
 
+  cachedSticker(groupId:string, bytes:Buffer):Recognition|undefined {
+    const digest=fingerprint(bytes);
+    const summary=this.cachedSummary(groupId,digest);
+    const item=this.items.get(digest);
+    if (summary && item?.sticker && item.summary===summary) return {summary,sticker:item.sticker};
+  }
+
   cachedDrawing(groupId: string, bytes: Buffer) {
     return this.cachedSummary(groupId, fingerprint(bytes));
   }
@@ -346,8 +355,9 @@ export class ImageCache {
       item.samples = samples;
       item.scope = scope;
       item.summary = summary;
+      item.sticker = result.sticker;
       this.counters.recognized++;
-      try { await atomic(join(this.root,digest+'.json'), JSON.stringify({version:this.version,digest,summary,scope,samples})); }
+      try { await atomic(join(this.root,digest+'.json'), JSON.stringify({version:this.version,digest,summary,scope,samples,sticker:item.sticker})); }
       catch { this.warning = '图片摘要无法写入，本次运行仍可复用。'; }
       if (!this.items.has(digest)) await rm(join(this.root,digest+'.json'),{force:true});
       if (this.items.get(digest) !== item || item.created <= Date.now() - this.lifetime)
@@ -417,7 +427,7 @@ export class ImageCache {
   }
 
   async enrich(message: Message, sources: QQImage[], signal: AbortSignal, group: string | undefined,
-      report: (view: ImageView) => void, recognized?:(bytes:Buffer,summary:string)=>void) {
+      report: (view: ImageView) => void, recognized?:(bytes:Buffer,result:Recognition)=>void) {
     mediaDeadline(message);
     // Different groups can run concurrently after permission checks and deduplication.
     for (const source of sources) {
@@ -440,11 +450,11 @@ export class ImageCache {
         if (frames && frames > 1 && old?.summary && !old.samples) {
           if (old.scope) this.contexts.get(old.scope)?.forget('image',digest);
           old.summary = undefined;
+          old.sticker = undefined;
         }
         const cached = this.cachedSummary(message.groupId, digest);
         const reused = !!cached || !!this.pending.get(digest)?.has(message.groupId);
         if (!reused && this.models.roleReady?.('vision') === false) {
-          recognized?.(bytes,'');
           report({digest,summary:'原图已缓存，识别模型未就绪。',frames,path:asset.path});
           continue;
         }
@@ -452,7 +462,8 @@ export class ImageCache {
         signal.throwIfAborted();
         asset.description = summary;
         if (reused) this.counters.reused++;
-        recognized?.(bytes,summary);
+        const item=this.items.get(digest);
+        if (item?.sticker && item.summary===summary) recognized?.(bytes,{summary,sticker:item.sticker});
         report({digest,summary,reused,frames,samples:this.items.get(digest)?.samples,...(asset.path && {path:asset.path})});
       } catch (err) {
         signal.throwIfAborted();

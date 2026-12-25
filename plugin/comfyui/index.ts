@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {request} from 'node:http';
 import {setTimeout as delay} from 'node:timers/promises';
 import {z} from 'zod';
-import {imageType} from '../../shared/media.js';
+import {imageType,qqImageLimit} from '../../shared/media.js';
 import type {DrawingProvider} from '../../shared/drawing.js';
 import type {DrawingRequest} from '../../shared/drawing.js';
 import {parsePrompt,settings,workflow,type Profile,type Settings} from './workflow.js';
@@ -132,7 +132,7 @@ export class ComfyEndpoint implements DrawingProvider {
             if(quality)params.set('preview','jpeg;'+quality);
             const image=await this.call('/view?'+params.toString(),abort);
             const mime=imageType(image);
-            if(image.length<5*1024*1024 && (mime==='image/png'||mime==='image/jpeg'))return image;
+            if(image.length<qqImageLimit && (mime==='image/png'||mime==='image/jpeg'))return image;
           }
           throw new Error('Drawing does not fit direct upload');
         }

@@ -70,7 +70,7 @@ export class ChatSession {
       events,
       () => this.host,
       (group) => access.allowedReply(group),
-      (host,message,bytes,summary)=>this.stickers.learn(message,bytes,summary,()=>
+      (host,message,bytes,result)=>this.stickers.learn(message,bytes,result,()=>
         this.host===host && access.allowedReply(message.groupId) &&
         permitted(config.tools,message.groupId,'reply_sticker',models.mainModelKey) &&
         !this.archive.recalled(message.groupId,message.id)),
@@ -79,6 +79,7 @@ export class ChatSession {
       host: () => this.host,
       groups: () => access.activeGroups(),
       canRead: (group) => access.canRead(group),
+      resolveMember:(group,name)=>members.resolveProfile(group,name),
       report: (text) => events.record('log', 'system', text),
       changed: events.changed,
     });
@@ -257,7 +258,7 @@ export class ChatSession {
       output: sessionDelivery({
         adapter:()=>this.host===host ? this.adapter : undefined,
         canReply,archive:this.archive,media:this.media,events,official,managed,
-        repeated:(group,id)=>this.stickers.repeated(group,id),
+        repeated:(group,id,bytes)=>this.stickers.repeated(group,id,bytes),
       }),
     });
     this.host = host;

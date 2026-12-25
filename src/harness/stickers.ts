@@ -7,6 +7,8 @@ export interface StickerChoice {
 }
 
 export interface StickerProvider {
+  // Presence drives the tool schema. Cooldown only changes per-turn data.
+  status?(group:string):'off'|'cooldown'|'ready';
   available(group:string):boolean;
   pick(group:string,mood:string,signal:AbortSignal):Promise<StickerChoice|undefined>;
 }

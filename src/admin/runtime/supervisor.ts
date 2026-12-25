@@ -2,7 +2,7 @@ import { fork, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import type { IncomingHttpHeaders } from 'node:http';
 import type { Socket } from 'node:net';
-import { shutdownBudget, workerLimit, Unavailable, type ControlMessage, type Health, type Query, type Result, type RuntimeMessage } from './ipc.js';
+import { mutationTimeoutMs, shutdownBudget, workerLimit, Unavailable, type ControlMessage, type Health, type Query, type Result, type RuntimeMessage } from './ipc.js';
 
 type Phase='starting'|'ready'|'draining'|'saving'|'backoff'|'stopping';
 type Pending={resolve:(r:Result)=>void; reject:(e:Error)=>void; timer:NodeJS.Timeout};
@@ -230,7 +230,7 @@ export class BotSupervisor {
         clearTimeout(call.timer);
         reject(new Unavailable());
       };
-      const timer=setTimeout(fail,query.kind==='post' ? 30000 : 9000);
+      const timer=setTimeout(fail,query.kind==='post' ? mutationTimeoutMs : 9000);
       this.pending.set(id,{resolve,reject,timer});
       const message:ControlMessage={type:'request',id,query};
       try { child.send(message,err=>{ if (err) fail(); }); }

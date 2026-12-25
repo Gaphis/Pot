@@ -66,6 +66,8 @@ export class ChatReplies {
         'main',
         {
           ...context,
+          // A targeted read returns its own fresh, scoped communication guide.
+          ...(context.toolFeedback?.name==='profile_read' && {profile:undefined}),
           recent: [],
           mainHistory: timeline,
           followUp,
@@ -81,7 +83,7 @@ export class ChatReplies {
       );
       const answer = result.answer ?? readMainAnswer(result.text,{...context,followUp});
       abort.throwIfAborted();
-      if (allowed()) suggest(answer.profileHints, result.sourceIds);
+      if (allowed() && context.toolFeedback?.name!=='profile_read') suggest(answer.profileHints, result.sourceIds);
       return answer;
     };
 

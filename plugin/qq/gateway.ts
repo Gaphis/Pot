@@ -11,7 +11,7 @@ import { SingleFlight } from '../../network/single-flight.js';
 import { qqAgent } from '../../network/qq.js';
 import { BridgeError } from '../../shared/errors.js';
 import { qqVoice } from './voice.js';
-import { imageType } from '../../shared/media.js';
+import { imageType, qqImageLimit } from '../../shared/media.js';
 import type { EmbeddedMessage, Message, OutputAdapter, Reply } from '../../shared/channel.js';
 
 const openid = z.string().regex(/^[A-Za-z0-9_-]{1,80}$/);
@@ -203,7 +203,8 @@ export function translate(appId: string, type: string, payload: unknown, voice?:
   const refs = references(m.message_scene?.ext ?? [],m.message_type===103 ? first?.msg_idx : undefined);
   if (m.message_type===103 && !refs?.parent) message.unresolvedQuote = true;
   // A mention, voice transcript or native face label cannot be sent back as plain text.
-  const sticker = images.length === 1 && text === '〔表情包〕' && /^<faceType\s*=[^<>]+>$/i.test(m.content.trim());
+  const sticker = images.length===1 && /^<faceType\s*=[^<>]+>$/i.test(m.content.trim()) &&
+    (text==='〔表情包〕' || /^〔表情：[^〕]+〕$/u.test(text));
   if (sticker && !refs?.parent && !m.ark) message.sticker=true;
   if (m.ark || refs?.parent || m.mentions?.length || m.message_type || m.msg_elements?.length ||
       (m.attachments?.length ?? 0) !== images.length || (!sticker && text !== m.content.trim())) {
@@ -471,8 +472,8 @@ export class QQGateway implements OutputAdapter {
         if(image){
           const mime=imageType(image);
           const sticker=images[0]?.sticker;
-          if(image.length>=5*1024*1024 || !mime ||
-              (!reply.repeat && !(sticker && mime==='image/gif') && !['image/png','image/jpeg'].includes(mime))) {
+          if(image.length>=qqImageLimit || !mime ||
+              (!reply.repeat && !sticker && !['image/png','image/jpeg'].includes(mime))) {
             throw new BridgeError('QQ_IMAGE_SIZE','Expected a PNG or JPEG under 5 MiB.');
           }
           fileName=(reply.repeat?'repeat.':sticker?'sticker.':'drawing.')+(mime==='image/jpeg'?'jpg':mime.slice('image/'.length));

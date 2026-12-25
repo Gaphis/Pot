@@ -1,3 +1,4 @@
+import { readsProfile } from './profile-read.js';
 import { randomUUID } from 'node:crypto';
 import { constants, closeSync, fstatSync, lstatSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -114,7 +115,7 @@ export class GroupProfile {
     const samples:Sample[]=[];
     for (const row of rows) {
       const text=String(row.body).trim();
-      if (!text || text.length>180 || unsafe.test(text) ||
+      if (!text || text.length>180 || readsProfile(text) || unsafe.test(text) ||
         /^[/／〔]|(?:记住|忘记我|更新画像)/u.test(text)) continue;
       samples.push({seq:Number(row.seq),sender:String(row.sender),text});
     }

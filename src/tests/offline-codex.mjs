@@ -1,5 +1,6 @@
 // Child-process fixture. Keep the real Pi runtime and its Codex SSE adapter,
 // replace only the wire, and refuse any other outbound transport.
+import { createHash } from 'node:crypto';
 import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { zstdDecompressSync } from 'node:zlib';
@@ -11,14 +12,19 @@ Socket.prototype.connect = () => { throw Error('Offline test'); };
 globalThis.fetch = async (url, init) => {
   const request = new Request(url, init);
   if (!request.url.endsWith('/codex/responses')) throw Error('Unexpected test request');
-  const {input, tools, prompt_cache_key:id} = request.headers.get('content-encoding') === 'zstd'
+  const {input, tools, instructions, prompt_cache_key:id} = request.headers.get('content-encoding') === 'zstd'
     ? JSON.parse(zstdDecompressSync(await request.arrayBuffer())) : await request.json();
   const messages = input.filter(item => item.role === 'user')
     .map(item => typeof item.content === 'string' ? item.content : item.content[0].text);
   const names = [...(tools ?? []), ...input.filter(item=>item.type==='additional_tools').flatMap(item=>item.tools)]
     .map(tool=>tool.name);
   const voice = names.includes('reply_voice');
-  appendFileSync(join(process.env.PI_CODING_AGENT_DIR,'requests.jsonl'),JSON.stringify({messages,voice,id,tools:names})+'\n');
+  // Compare actual SDK payloads without storing system prompts or tool instructions.
+  const fingerprint = value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
+  const prompt=[instructions,...input.filter(item=>['developer','system'].includes(item.role) && item.type!=='additional_tools')];
+  const system=JSON.stringify(prompt).includes('自然回复') ? fingerprint(prompt) : undefined;
+  const declarations=fingerprint([tools,...input.filter(item=>item.type==='additional_tools')]);
+  appendFileSync(join(process.env.PI_CODING_AGENT_DIR,'requests.jsonl'),JSON.stringify({messages,voice,id,tools:names,system,declarations})+'\n');
   const last = messages.at(-1);
   if (last === 'stall') return new Promise(()=>{});
   if (last === 'peer') await delay(1200);

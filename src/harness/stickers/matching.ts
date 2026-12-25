@@ -1,3 +1,5 @@
+import { stickerDecision, type Recognition } from '../recognition.js';
+
 // These are local search synonyms, never triggers for sending a reply.
 const moods = [
   ['开心','高兴','快乐','兴奋','雀跃','欢呼'],
@@ -19,10 +21,10 @@ const moods = [
 ];
 
 export function keywords(value:string) {
-  const text=value.normalize('NFKC').toLowerCase().replace(/表情包|梗图|反应图|meme/gu,' ');
+  const text=value.normalize('NFKC').toLowerCase().replace(/表情包|梗图|反应图|\bmeme\b/gu,' ');
   const words=new Set<string>();
-  for (const group of moods) if (group.some(word=>text.includes(word))) words.add('@'+group[0]);
-  for (const part of text.match(/[\p{L}\p{N}]+/gu) ?? []) {
+  for (const group of moods) if (group.some(word=>word==='ok' ? /\bok\b/u.test(text) : text.includes(word))) words.add('@'+group[0]);
+  for (const part of text.match(/[a-z0-9]+|\p{Script=Han}+|\p{Extended_Pictographic}(?:\ufe0f|\p{Emoji_Modifier}|\u200d\p{Extended_Pictographic})*|[\p{L}\p{N}]+/gu) ?? []) {
     if (part.length<=16) words.add(part);
     if (/\p{Script=Han}/u.test(part))
       for (let i=1;i<part.length;i++) words.add(part.slice(i-1,i+1));
@@ -30,7 +32,13 @@ export function keywords(value:string) {
   return [...words].slice(0,128);
 }
 
-export function learnable(description:string,native:boolean) {
-  if (!native && !/^(?:〔动图仅识别静态画面〕)?[「【〔\[]?(?:表情包|梗图|反应图|meme)/iu.test(description.trim())) return false;
-  return !/不是表情包|并非表情包|聊天记录|二维码|证件|验证码|联系方式|手机号|自拍|个人信息|账号|密码|口令|截图|https?:|\d{7,}/iu.test(description);
+export function learnedTags(result:Recognition) {
+  const approval=stickerDecision.safeParse(result?.sticker);
+  if (!approval.success || !result.summary?.trim()) return;
+  const {mood,scene}=approval.data;
+  const full=[mood,scene,result.summary].join(' · ');
+  if (/不是表情包|并非表情包|聊天记录|二维码|证件|验证码|联系方式|手机号|自拍|个人信息|账号|密码|口令|截图|https?:|\d{7,}/iu.test(full)) return;
+  if (!keywords(mood).length || !keywords(scene).length) return;
+  return full.replace(/[\p{Cc}\p{Cf}]/gu,c=>c==='\u200d'?c:' ')
+    .slice(0,240).replace(/[\uD800-\uDBFF]$/,'').trim();
 }
