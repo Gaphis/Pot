@@ -1,7 +1,7 @@
 import {z} from 'zod';
 import {BridgeError,maxMentionRequests} from '../bridge/protocol.js';
 import type {Config,Message} from './contracts.js';
-import {GateHistory} from './gate-history.js';
+import {GateHistory,shortId} from './gate-history.js';
 import {boundedText} from './gate-summary.js';
 import type {ModelRouter} from './models.js';
 import {Scheduler} from './scheduler.js';
@@ -49,11 +49,13 @@ export class MentionAgent {
     history.append(message);
   }
 
-  start(message:Message,allowed:()=>boolean){
+  start(message:Message,allowed:()=>boolean, triggers:Message[]=[message]){
     const group=message.groupId;
     const history=this.histories.get(group);
     if(!history || !allowed())return;
-    const recent=history.preceding(message,this.config.recentMessages);
+    const triggerIds = new Set(triggers.map(m=>shortId(m.id,group)));
+    const recent=history.preceding(message,this.config.recentMessages + triggers.length - 1)
+      .filter(m=>!triggerIds.has(m.id)).slice(-this.config.recentMessages);
     if(!recent.length)return;
     const ids=recent.map(m=>m.id);
     const fallback=():MentionContext=>{
@@ -75,12 +77,12 @@ export class MentionAgent {
       ready(fallback(),this.scheduler.pendingCount>=32?'队列繁忙':'模型未就绪');
       return pending;
     }
-    const id=this.scheduler.enqueue('direct',group,[message.id],async signal=>{
+    const id=this.scheduler.enqueue('direct',group,triggers.map(t=>t.id),async signal=>{
       if(!allowed())return 'skipped';
       let result:MentionContext;
       let reason:string|undefined;
       try {
-        result=await this.models.extractMention(history,message,ids,signal);
+        result=await this.models.extractMention(history,message,ids,signal,triggers);
       } catch (error) {
         signal.throwIfAborted();
         const code = error instanceof BridgeError ? error.code : '';

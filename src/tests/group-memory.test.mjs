@@ -1,0 +1,188 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, writeFileSync, rmSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { loadConfig } from '../../bin/harness/config.js';
+import { Harness } from '../../bin/harness/harness.js';
+import { ModelRouter } from '../../bin/harness/models.js';
+import { GroupArchive } from '../../bin/harness/group-archive.js';
+import { ImageCache } from '../../bin/admin/images.js';
+import { hash } from '../../bin/admin/profile-store.js';
+
+const groupId='qq:123:group:test';
+const msg=(id,text,extra={})=>({groupId,userId:'private-alice',id:String(id),text,timestamp:Date.now(),attachments:[],...extra});
+const member={userId:'private-bob'};
+const note='本群常聊观星和星图';
+const proposal={category:'共同话题',text:note,sources:[0,1]};
+const config=loadConfig(new URL('../../config/harness.json',import.meta.url));
+function setup(t,{respond,ports={},allow=()=>true,days=0}={}) {
+  const dir=mkdtempSync(join(tmpdir(),'pot-room-'));
+  const calls=[], sent=[];
+  const archive=new GroupArchive(dir,allow,()=>assert.fail('archive unavailable'),days);
+  const models=new ModelRouter(config,'deepseek',{deepseek:{async complete(request){
+    const {role,content}=request;
+    const data=JSON.parse(content);
+    calls.push({...request,data});
+    const result=await respond?.(role,data) ?? (role==='interest'?{reply:true,interestScore:10,needRag:false}:
+      role==='memory'?{items:[proposal]}:{text:'测试回复'});
+    return {text:JSON.stringify(result)};
+  }}});
+  const host=new Harness(config,{models,archive,output:{async send(reply){sent.push(reply);}},...ports});
+  const push=(m,refs)=>{assert.equal(archive.receive(m,refs),true);host.receive(m);};
+  t.after(async()=>{await host.stop();archive.close();rmSync(dir,{recursive:true,force:true});});
+  return {host,calls,archive,push,sent,dir,file:join(dir,'groups',hash(groupId),'group.md')};
+}
+
+test('room Markdown survives restart and manual edits during synthesis, only supported shared notes reach gate and main',async t=>{
+  const entered=Promise.withResolvers(), release=Promise.withResolvers();
+  const {host,archive,file,push,calls}=setup(t,{respond:async role=>{
+    if (role==='memory') {entered.resolve(); await release.promise;}
+  }});
+  push(msg(1,'星图适合用来找星座'));
+  await host.flush();
+  assert.ok(existsSync(file));
+  assert.equal(calls.filter(c=>c.role==='memory').length,0);
+  push(msg(2,'手机上的星图看起来也很方便',member));
+  const finish=host.flush();
+  await entered.promise;
+  assert.ok(calls.some(c=>c.role==='interest'));
+  writeFileSync(file,readFileSync(file,'utf8').replace('## 人工编辑','## 人工编辑\n\n本群又叫天文小组'));
+  release.resolve();
+  await finish;
+  const md=readFileSync(file,'utf8');
+  assert.match(md,/天文小组/);
+  assert.ok(md.includes(note));
+  const memory=calls.find(c=>c.role==='memory');
+  assert.doesNotMatch(memory.content,/private-|天文小组|qq:|[a-f0-9]{64}/);
+  assert.equal(new Set(memory.data.messages.map(m=>m.speaker)).size,2);
+  archive.close();
+  calls.length=0;
+  push(msg(3,'介绍一下我们群', {mentionedBot:true}));
+  await host.flush();
+  assert.deepEqual(calls.map(c=>c.role),['interest','main']);
+  for(const {data} of calls) {
+    assert.match(data.groupProfile,/天文小组/);
+    assert.ok(data.groupProfile.includes(note));
+  }
+  assert.equal(archive.groupProfile('qq:123:group:other'),undefined);
+  assert.equal(archive.groupProfile('qq:123:friend:test'),undefined);
+  archive.withdraw(groupId,'1');
+  assert.ok(!readFileSync(file,'utf8').includes(note));
+  assert.match(archive.groupProfile(groupId),/天文小组/);
+});
+
+test('single-speaker claims, invalid indexes, private messages, removed evidence and deauthorized work are excluded',async t=>{
+  let allowed=true;
+  const {archive,file,dir}=setup(t,{allow:()=>allowed});
+  archive.receive(msg(1,'讨论星图'));
+  archive.receive(msg(2,'今天也在聊星图'));
+  archive.receive(msg(3,'这个链接 https://example.org',member));
+  archive.receive(msg(4,'私聊',{...member,groupId:'qq:123:friend:alice'}));
+  assert.equal(archive.prepareGroup(groupId),undefined);
+  archive.receive(msg(5,'观星前先看看星图',member));
+  const work=archive.prepareGroup(groupId);
+  assert.equal(work.samples.length,3);
+  allowed=false;
+  archive.commitGroup(groupId,work,[{...proposal,sources:[0,2]}]);
+  assert.equal(existsSync(file),false);
+  allowed=true;
+  archive.withdraw(groupId,'5');
+  archive.commitGroup(groupId,work,[proposal,{...proposal,sources:[0,3]},{...proposal,sources:[1,2]}]);
+  assert.equal(archive.groupProfile(groupId),undefined);
+  assert.doesNotMatch(readFileSync(file,'utf8'),/本群常聊/);
+  assert.equal(existsSync(join(dir,'groups',hash('qq:123:friend:alice'))),false);
+});
+
+test('QQ quote index miss and OneBot direct reply both resolve from SQLite after restart without forwarding IDs',async t=>{
+  const {archive,host,calls,push}=setup(t);
+  for (const [i,group] of [groupId,'ob11:123:group:other'].entries()) {
+    const ref=hash('opaque-index');
+    archive.receive(msg('old','相约观星'+i,{groupId:group}),{current:ref});
+    archive.close();
+    calls.length=0;
+    push(msg('ask','约了什么',{groupId:group,mentionedBot:true,
+      ...(i?{replyToId:'old'}:{unresolvedQuote:true})}),i?undefined:{parent:ref});
+    await host.flush();
+    assert.deepEqual(calls.map(c=>c.role),['interest','main']);
+    for(const {data} of calls) {
+      assert.equal(data.archivedQuotes[0].text,'相约观星'+i);
+      assert.equal(data.archivedQuotes[0].triggerId,'ask');
+      assert.equal(data.archivedQuotes[0].sameSender,true);
+      assert.doesNotMatch(JSON.stringify(data.archivedQuotes),/private-|[a-f0-9]{64}/);
+      assert.equal(data.messages.some(m=>m.text==='相约观星'+i),false);
+    }
+    archive.withdraw(group,'old');
+    assert.equal(archive.quote(msg('ask','?',{groupId:group,replyToId:'old'})),undefined);
+  }
+});
+
+test('ambiguous, expired, missing and cross-group links cannot select another message',t=>{
+  const {archive}=setup(t,{days:1});
+  const current=hash('collision');
+  archive.receive(msg('a','A'),{current});
+  archive.receive(msg('b','B'),{current});
+  const ask=msg('c','?',{unresolvedQuote:true});
+  archive.receive(ask,{parent:current});
+  assert.equal(archive.quote(ask),undefined);
+  const elsewhere=msg('d','?',{groupId:'qq:123:group:elsewhere',replyToId:'a'});
+  archive.receive(elsewhere);
+  assert.equal(archive.quote(elsewhere),undefined);
+  const direct=msg('e','?',{replyToId:'a'});
+  archive.receive(direct);
+  assert.equal(archive.quote(direct).text,'A');
+  t.mock.timers.enable({apis:['Date'], now:Date.now()+86400001});
+  assert.equal(archive.quote(direct),undefined);
+});
+
+test('archived quoted albums keep image positions, verify cached originals and never expose file digests',async t=>{
+  let cache, captured;
+  const {archive,host,calls,push,dir}=setup(t,{
+    respond:role=>role==='interest'?{reply:true,needRag:false,imageQuery:{source:1,images:[2]}}:undefined,
+    ports:{archivedImages:(source,files)=>cache.archivedImages(source,files),
+      async inspect(_,plan,signal){
+        captured=await cache.original(plan.message,plan.selected[0].asset.id,undefined,signal);
+        return {status:'observed',basis:'星空'};
+      }},
+  });
+  cache=new ImageCache(join(dir,'cache'),config.imageCache,{visionCacheVersion:'fixture'});
+  t.after(()=>cache.close());
+  const bytes=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/w8AAwMCAO+/a/8AAAAASUVORK5CYII=','base64');
+  const digest=await cache.rememberDrawing(bytes);
+  const old=msg('old','图集',{attachments:[{kind:'image',id:'a'},{kind:'image',id:'b'}]});
+  archive.receive(old);
+  archive.image(old,'b',digest);
+  archive.close();
+  push(msg('ask','第二张是什么',{replyToId:'old',mentionedBot:true}));
+  await host.flush();
+  assert.equal(calls[0].data.imageOptions[0].count,2);
+  assert.deepEqual(captured,bytes);
+  assert.ok(calls.every(c=>!c.content.includes(digest)));
+});
+
+test('claims require two distinct speakers and existing source slots, clearing removes only the derived section',async t=>{
+  const {archive,file}=setup(t);
+  archive.receive(msg(1,'喜欢研究星图'));
+  archive.receive(msg(2,'星图的绘制很复杂'));
+  archive.receive(msg(3,'星图用来辨认星座',member));
+  archive.groupProfile(groupId);
+  writeFileSync(file,readFileSync(file,'utf8').replace('## 人工编辑','## 人工编辑\n人工保留'));
+  archive.commitGroup(groupId,archive.prepareGroup(groupId),[
+    {...proposal,text:'单人观点'}, {...proposal,text:'虚假来源',sources:[0,9]}, {...proposal,sources:[0,2]},
+  ]);
+  assert.match(readFileSync(file,'utf8'),/本群常聊/);
+  assert.doesNotMatch(readFileSync(file,'utf8'),/单人观点|虚假来源/);
+  await archive.clear(groupId);
+  assert.match(readFileSync(file,'utf8'),/人工保留/);
+  assert.doesNotMatch(readFileSync(file,'utf8'),/本群常聊/);
+});
+
+test('read-only groups do not generate or inject a shared profile',async t=>{
+  const {host,calls,push,file}=setup(t,{ports:{gateOnly:()=> 'observe'}});
+  push(msg(1,'喜欢研究星图'));
+  push(msg(2,'准备去观星',member));
+  await host.flush();
+  assert.deepEqual(calls.map(c=>c.role),['interest']);
+  assert.equal(calls[0].data.groupProfile,undefined);
+  assert.equal(existsSync(file),false);
+});

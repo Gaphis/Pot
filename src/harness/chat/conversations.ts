@@ -103,6 +103,28 @@ export class Conversations {
     return message;
   }
 
+  withdraw(groupId:string,messageId:string) {
+    const original=this.messages.get(groupId,messageId);
+    const position=original && this.order.get(original);
+    const ids=new Set([messageId,...(this.messages.withdraw?.(groupId,messageId) ?? [])]);
+    const histories=[
+      this.gates.get(groupId) ?? this.storage.openHistory?.(groupId,'interest'),
+      this.main.get(groupId) ?? this.storage.openHistory?.(groupId,'main'),
+      this.storage.mentions?.histories.get(groupId) ?? this.storage.openHistory?.(groupId,'mention'),
+    ];
+    let affected=!!original;
+    for (const history of histories) if (history?.withdraw(groupId,messageId)) affected=true;
+    // Earlier turns could not have seen a later message. If a source
+    // has already left the ring buffer, conservatively discard stale work.
+    const mayContain=(trigger:string)=>{
+      if (!affected) return false;
+      const message=this.messages.get(groupId,trigger);
+      const at=message && this.order.get(message);
+      return !at || !position || at>=position;
+    };
+    return {ids,mayContain};
+  }
+
   forget(groupId: string) {
     this.gates.delete(groupId);
     this.main.delete(groupId);

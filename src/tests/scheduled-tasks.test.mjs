@@ -16,7 +16,7 @@ import {Controller} from '../../bin/admin/controller.js';
 import {QQGateway,translate} from '../../bin/plugin/qq/gateway.js';
 import {encode} from '../../bin/plugin/onebot11/codec.js';
 
-const cfg=loadConfig(new URL('../../config/harness.json',import.meta.url));
+const cfg={ ...loadConfig(new URL('../../config/harness.json',import.meta.url)), directWindowMs: 0 };
 const start=Date.parse('2026-12-25T23:59:00+08:00');
 const room='qq:123:group:G';
 const sender=(id,fields={})=>({id:String(id),groupId:room,userId:'alice',timestamp:Date.now(),...fields});
@@ -494,4 +494,79 @@ test('a timer for an earlier message in a batch records its actual target in bot
     assert.equal(reply.replyToId,'first');
     assert.equal(reply.text,sent[0].segments[0].text);
   }
+});
+
+test('pre-delivery retry survives restart, stops after two retries and keeps the original periodic anchor',async t=>{
+  const {tasks,path}=fixture(t);
+  const attempts=[];
+  const fail=async job=>{attempts.push(job.due);throw new BridgeError('BRIDGE_EXIT','offline');};
+  tasks.bind([room],fail);
+  tasks.invoke(sender(1),create({everyMinutes:10},'agent'));
+  t.mock.timers.tick(600000);
+  await tasks.idle();
+  assert.equal(tasks.snapshot().rows[0].status,'retrying');
+  assert.equal(tasks.snapshot().rows[0].due,start+660000);
+  await tasks.close();
+  const reopened=new ScheduledTasks(path);
+  t.after(()=>reopened.close());
+  reopened.bind([room],fail);
+  for (let i=0;i<2;i++) {t.mock.timers.tick(60000); await reopened.idle();}
+  assert.deepEqual(attempts,Array(3).fill(start+600000));
+  assert.equal(reopened.snapshot().rows[0].status,'BRIDGE_EXIT');
+  assert.equal(reopened.snapshot().rows[0].due,start+1200000);
+});
+
+test('temporary inference failures retry once ready but never after a side effect or an uncertain send',async t=>{
+  const {tasks}=fixture(t);
+  const calls=[];
+  tasks.bind([room],async (job,signal,save,beginEffect)=>{
+    calls.push(job.text);
+    if (job.text==='tool') beginEffect();
+    if (job.text==='send') save('sent?');
+    if (job.text==='model' && calls.filter(s=>s==='model').length===2) return;
+    throw new BridgeError('RATE_LIMITED','temporary');
+  });
+  for (const name of ['tool','send','model']) tasks.invoke(sender(name),create({afterSeconds:2},'agent',name));
+  t.mock.timers.tick(2000);
+  await tasks.idle();
+  tasks.tick();await tasks.idle();
+  tasks.tick();await tasks.idle();
+  t.mock.timers.tick(60000);
+  await tasks.idle();
+  assert.deepEqual(calls.sort(),['model','model','send','tool']);
+  assert.ok(tasks.snapshot().rows.every(r=>r.due===null));
+});
+
+test('an explicit source recall neutralizes the matching scheduled instruction only',async t=>{
+  const {tasks}=fixture(t);
+  const sent=[];
+  tasks.bind([room],async j=>{sent.push(j.text);});
+  tasks.invoke(sender('1'),create({afterSeconds:10},'agent','recalled'));
+  tasks.invoke(sender('2'),create({afterSeconds:10},'agent','kept'));
+  tasks.withdraw(room,'1','alice');
+  tasks.withdraw(room,'2','other');
+  t.mock.timers.tick(10000);
+  await tasks.idle();
+  assert.deepEqual(sent,['kept']);
+});
+
+test('only a temporary disconnect restores a claimed pre-send task',async t=>{
+  const {tasks}=fixture(t);
+  const ready=Promise.withResolvers();
+  tasks.bind([room],async(job,signal)=>{
+    ready.resolve();
+    await new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}));
+  });
+  tasks.invoke(sender('reconnect'),create({afterSeconds:1},'agent'));
+  t.mock.timers.tick(1000);
+  await ready.promise;
+  tasks.bind([],undefined,true);
+  await tasks.idle();
+  const deliveries=[];
+  tasks.bind([room],async job=>{deliveries.push(job.due);});
+  assert.equal(tasks.snapshot().rows[0].status,'retrying');
+  t.mock.timers.tick(60000);
+  await tasks.idle();
+  assert.deepEqual(deliveries,[start+1000]);
+  assert.equal(tasks.snapshot().rows[0].status,'sent');
 });

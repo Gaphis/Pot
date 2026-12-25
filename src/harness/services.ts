@@ -6,6 +6,7 @@ import type {
 // Sequence within a group is defined by arrival order, even for delayed platform events.
 export interface MessageStore {
   forget?(groupId:string):void;
+  withdraw?(groupId:string,messageId:string):string[];
   append(message: Message): boolean;
   get(groupId: string, id: string): Message | undefined;
   recent(groupId: string, throughId: string, limit: number): Message[];
@@ -31,13 +32,32 @@ export class InMemoryMessages implements MessageStore {
     const position = group.next++;
     const slot = position % this.capacity;
     const old = group.rows[slot];
-    if (old) group.index.delete(old.id);
+    if (old && group.index.get(old.id)===position-this.capacity) group.index.delete(old.id);
     group.index.set(message.id, position);
     group.rows[slot] = message;
     return true;
   }
 
   forget(groupId:string) {this.groups.delete(groupId);}
+
+  withdraw(groupId:string,messageId:string) {
+    const group=this.groups.get(groupId);
+    const removed:string[]=[];
+    if (!group) return removed;
+    for (const m of group.rows) {
+      if (m.id!==messageId && m.replyToId!==messageId && m.quoteSourceId!==messageId) continue;
+      removed.push(m.id);
+      // Pending work may hold this object. Neutralize it in place too.
+      m.text='〔消息已撤回〕';
+      m.attachments=[];
+      m.embedded=undefined;
+      m.senderName=undefined;
+      m.clipped=true;
+      m.noRepeat=true;
+      group.index.delete(m.id);
+    }
+    return removed;
+  }
 
   get(groupId: string, id: string) {
     const group = this.groups.get(groupId);
@@ -55,6 +75,7 @@ export class InMemoryMessages implements MessageStore {
     const result: Message[] = [];
     for (let i = start; i < end; ++i) {
       const message = group.rows[i % this.capacity]!;
+      if (group.index.get(message.id)!==i) continue;
       mediaDeadline(message);
       result.push(message);
     }

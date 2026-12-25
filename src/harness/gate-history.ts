@@ -105,8 +105,9 @@ function fit(message: Message, seq: number, budget: number): Row {
 export class GateHistory {
   private nextExpiry = Infinity;
   readonly topics?: TopicInterest;
-  readonly cacheSessionId: string;
-  readonly compactSessionId: string;
+  cacheSessionId: string;
+  compactSessionId: string;
+  private readonly redacted = new WeakSet<Row>();
   readonly restored: number;
   private latestArrival = 0;
   private readonly overtaken = new WeakSet<Message>();
@@ -305,12 +306,38 @@ export class GateHistory {
     return result;
   }
 
+  withdraw(group:string,messageId:string) {
+    const id=shortId(messageId,group);
+    let found=false,changed=false;
+    for (const row of this.rows) {
+      if (row.id!==id && (!row.json.includes('"replyToId"') || JSON.parse(row.json).replyToId!==id)) continue;
+      if (row.id===id) found=true;
+      changed=true;
+      this.redacted.add(row);
+      row.json=JSON.stringify({id:row.id,text:'〔消息已撤回〕',clipped:true,withdrawn:true});
+      row.self=undefined;
+      row.expires=undefined;
+      row.bytes=Buffer.byteLength(row.json)+1;
+      row.wire=escapedBytes(row.json)+1;
+    }
+    // A compacted digest cannot reliably separate one speaker's contribution.
+    if (!changed && !this.summary) return false;
+    if (!found) this.summary=undefined;
+    this.wire=this.rows.reduce((sum,row)=>sum+row.wire,0);
+    this.checkpoint=undefined;
+    this.cacheSessionId=randomUUID();
+    this.compactSessionId=randomUUID();
+    this.followUpSession=undefined;
+    this.changed?.(this);
+    return true;
+  }
+
   // Resolve an attachment at its original arrival position. A priority @ may have
   // already seen the placeholder, so its measured prefix cannot be reused unchanged.
   refresh(message: Message) {
     this.expireMedia();
     const previous = this.records.get(message);
-    if (!previous) return;
+    if (!previous || this.redacted.has(previous)) return;
     const row = encode(message, previous.seq);
     if (row.expires !== undefined) this.nextExpiry = Math.min(this.nextExpiry,row.expires);
     if(row.json===previous.json)return;

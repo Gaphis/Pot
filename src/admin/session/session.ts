@@ -127,6 +127,16 @@ export class ChatSession {
     if (this.host) this.inbox.receive(this.host, message, sources, sender);
   }
 
+  withdraw(group:string,id:string,user:string) {
+    const {access,contexts,events}=this.options;
+    if (!this.host || !(access.official ? access.canRead(group) : this.destinations.includes(group))) return;
+    this.archive.withdraw(group,id);
+    this.host.withdraw(group,id,user);
+    if (access.managed) this.profiles.withdraw(group,id);
+    void contexts?.flush();
+    events.record('log','note',gateLabel(group)+' · 收到撤回通知，已停止关联任务。');
+  }
+
   start(adapter: OutputAdapter, history?: History, destinations: string[] = []) {
     const {
       config,
@@ -158,6 +168,8 @@ export class ChatSession {
     }
     const canReply = (id: string): boolean => this.host === host && access.allowedReply(id);
     const host: Harness = new Harness(config, {
+      archive: this.archive,
+      archivedImages: images?.archivedImages.bind(images),
       messages: history?.messages ?? new InMemoryMessages(256),
       gateHistories: history?.gateHistories,
       mainHistories: history?.mainHistories,
@@ -264,11 +276,12 @@ export class ChatSession {
     const { access, connection, schedules } = this.options;
     access.sync();
     if (access.managed) this.profiles.sync();
-    if (!this.host || !connection.identity || connection.phase !== 'online') return schedules.bind([]);
+    if (!this.host || !connection.identity || connection.phase !== 'online') return schedules.bind([],undefined,connection.phase==='retrying');
     const groups = access.official ? access.knownGroups() : this.destinations;
     schedules.bind(
       groups.filter((g) => !access.isBlocked(g) && access.allowedReply(g)),
       this.host.runScheduled.bind(this.host),
+      this.options.models.recovering,
     );
   }
 
@@ -289,7 +302,7 @@ export class ChatSession {
   }
 
   async stop(reconnecting: boolean) {
-    this.options.schedules.bind([]);
+    this.options.schedules.bind([],undefined,reconnecting);
     this.profiles.stop();
     this.archive.close();
     this.options.drawTokens.close();

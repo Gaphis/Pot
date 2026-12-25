@@ -3,7 +3,29 @@ import { WebSocket } from 'ws';
 import { qqAgent } from '../../network/qq.js';
 import { BridgeError } from '../../bridge/protocol.js';
 import type { Delivery, Message, OutputAdapter, Reply } from '../../harness/contracts.js';
-import { decode, encode, settings, type Settings } from './codec.js';
+import { decode, decodeRecall, encode, settings, type Settings } from './codec.js';
+
+export type Recall = (group:string,messageId:string,userId:string)=>void;
+
+// A quiet room still answers WebSocket ping. A dead peer may never emit
+// either an application heartbeat or a TCP close.
+function watchSocket(socket:WebSocket) {
+  let missed=0;
+  const alive=()=>{missed=0;};
+  socket.on('pong',alive);
+  socket.on('message',alive);
+  const timer=setInterval(()=>{
+    if (socket.readyState!==WebSocket.OPEN) return;
+    if (++missed>=3) return socket.terminate();
+    try { socket.ping(); } catch { socket.terminate(); }
+  },30000);
+  timer.unref();
+  socket.once('close',()=>{
+    clearInterval(timer);
+    socket.off('message',alive);
+    socket.off('pong',alive);
+  });
+}
 
 /** One WebSocket carries events and replies for multiple independent conversations. */
 export class OneBot implements OutputAdapter {
@@ -14,20 +36,26 @@ export class OneBot implements OutputAdapter {
 
   private constructor(config: Settings) { this.config = config; }
 
-  static attach(config: Settings, socket: WebSocket, receive: (m: Message) => void, offline?: () => void) {
+  static attach(config: Settings, socket: WebSocket, receive: (m: Message) => void, offline?: () => void, recall?: Recall) {
     const adapter = new OneBot(config);
-    adapter.bind(socket, receive, offline);
+    adapter.bind(socket, receive, offline, recall);
     return adapter;
   }
 
-  private bind(socket: WebSocket, receive: (m: Message) => void, offline?: () => void) {
+  private bind(socket: WebSocket, receive: (m: Message) => void, offline?: () => void, recall?: Recall) {
     this.socket = socket;
+    watchSocket(socket);
     socket.on('message', (raw, binary) => {
       if (binary || socket.readyState !== WebSocket.OPEN) return;
       let frame;
       try { frame = JSON.parse(raw.toString()); } catch { return; }
       if (frame?.post_type === 'meta_event') {
         if (frame.meta_event_type === 'heartbeat' && frame.status?.online === false) offline?.();
+        return;
+      }
+      if (frame?.post_type==='notice') {
+        const event=decodeRecall(this.config,frame);
+        if (event) recall?.(event.groupId,event.messageId,event.userId);
         return;
       }
       const finish = this.pending.get(frame?.echo);
@@ -59,14 +87,14 @@ export class OneBot implements OutputAdapter {
     }
   }
 
-  listen(receive: (m: Message) => void, ready: () => void, signal: AbortSignal) {
+  listen(receive: (m: Message) => void, ready: () => void, signal: AbortSignal, recall?: Recall) {
     const token = process.env.ONEBOT_ACCESS_TOKEN;
     const socket = new WebSocket(this.config.url, {
       agent: qqAgent(this.config.url),
       headers: token ? { Authorization: 'Bearer ' + token } : {},
       maxPayload: 128 * 1024, handshakeTimeout: 10000, perMessageDeflate: false,
     });
-    this.bind(socket, receive, () => socket.terminate());
+    this.bind(socket, receive, () => socket.terminate(),recall);
     return new Promise<void>((resolve, reject) => {
       const stop = () => socket.terminate();
       let denied = false;

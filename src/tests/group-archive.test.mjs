@@ -170,17 +170,18 @@ test('QQ archive follows read permissions, includes voice and confirmed response
   await panel.live.flush();
   assert.equal(rows().length,5);
   assert.equal(panel.snapshot().counts.sent,1);
+  const through=panel.groupMessages(query).through;
   await mode(false,false);
   push('revoked','no');
   assert.throws(rows);
-  await assert.rejects(panel.action('archive-clear',{...query,confirmed:true}),/授权/);
+  await assert.rejects(panel.action('archive-clear',{...query,through,confirmed:true}),/授权/);
   await mode(true,false);
   assert.equal(rows().length,5);
   assert.throws(()=>panel.groupMessages({group:'../other'}));
   assert.throws(()=>panel.groupMessages({...query,limit:101}));
   await assert.rejects(panel.action('archive-clear',query));
   assert.equal(rows().length,5);
-  await panel.action('archive-clear',{...query,confirmed:true});
+  await panel.action('archive-clear',{...query,through,confirmed:true});
   assert.equal(rows().length,0);
   push('retained','retained after leaving');
   await panel.live.flush();
@@ -260,4 +261,38 @@ test('retention maintenance prunes closed groups without granting read access or
   for(let i=0;i<100 && archive.page(group).items.length>1;i++)await delay(5);
   assert.deepEqual(archive.page(group).items.map(m=>m.text),['keep']);
   assert.equal(readFileSync(profile,'utf8'),'separate');
+});
+
+test('a clear uses the confirmed cursor, cannot erase a later arrival on retry and keeps opaque replay protection',async t=>{
+  const dir=folder(t);
+  const first=open(t,dir);
+  first.receive(message('old','original'));
+  const {through}=first.page(group);
+  first.receive(message('before-handler','arrived after confirmation'));
+  await first.clear(group,through);
+  assert.deepEqual(first.page(group).items.map(m=>m.text),['arrived after confirmation']);
+  const next=first.page(group).through;
+  await first.clear(group,next);
+  first.close();
+  const second=open(t,dir);
+  assert.equal(second.receive(message('old','must not run')),false);
+  assert.equal(second.receive(message('before-handler','must not run')),false);
+  assert.equal(second.receive(message('another','new traffic')),true);
+  await second.clear(group,next);
+  assert.deepEqual(second.page(group).items.map(m=>m.text),['new traffic']);
+  assert.ok(second.page(group).through>next);
+});
+
+test('recalled entries remain visible with a flag, early notices suppress late delivery and expired traffic stays skipped',t=>{
+  const dir=folder(t);
+  const archive=new GroupArchive(dir,()=>true,()=>assert.fail(),2);
+  t.after(()=>archive.close());
+  archive.receive(message(1,'kept for archive'));
+  archive.withdraw(group,'1');
+  archive.withdraw(group,'2');
+  archive.close();
+  assert.equal(archive.receive(message(1,'replay')),false);
+  assert.equal(archive.receive(message(2,'late')),false);
+  assert.equal(archive.receive(message(3,'past cutoff',{timestamp:Date.now()-4*86400000})),false);
+  assert.deepEqual(archive.page(group).items.map(r=>[r.text,r.withdrawn]),[['kept for archive',true]]);
 });

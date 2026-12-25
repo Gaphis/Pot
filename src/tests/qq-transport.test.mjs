@@ -313,7 +313,7 @@ test('a real QQ websocket turn sends local WAV through the SILK worker and TLS f
     initialUrl:'ws://127.0.0.1:6700/',file:join(dir,'admin.local.json')});
   t.after(async()=>{await panel.shutdown();for(const p of ws.clients)p.terminate();ws.close();});
   const wait=async predicate=>{
-    for(let i=0;i<200 && !predicate();i++)await delay(15);
+    for(let i=0;i<400 && !predicate();i++)await delay(15);
     assert.ok(predicate());
   };
   await panel.action('qq-connect',{appId:'123',appSecret:'offline'});

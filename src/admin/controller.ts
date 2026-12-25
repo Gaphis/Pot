@@ -358,7 +358,7 @@ export class Controller {
       contextWarning: this.contexts?.warning || undefined,
       interest: this.interest.snapshot(),
       toolSettings: includeMembers ? this.tools.snapshot() : undefined,
-      aggregation: { windowMs, maxBatch, maxWaitMs },
+      aggregation: { windowMs, maxBatch, maxWaitMs, directWindowMs: this.config.directWindowMs, maxDirectWaitMs: this.config.maxDirectWaitMs },
       usage: this.meter.snapshot(),
       scheduling: this.config.scheduling,
       scheduledTasks: {

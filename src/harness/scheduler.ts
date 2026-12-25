@@ -19,6 +19,7 @@ interface Entry {
   controller: AbortController;
   complete: (task: Task) => void;
   resource?: symbol;
+  captured?: boolean;
   prepared?: Promise<void>;
   failed?: { error: unknown };
 }
@@ -57,11 +58,11 @@ export class Scheduler {
 
   // done always resolves with a terminal state, including cancellation before start.
   schedule(kind: Trigger, groupId: string, sourceIds: string[], run: Run,
-      {prepare,resource}: {prepare?:Prepare; resource?:symbol} = {}) {
+      {prepare,resource,captured}: {prepare?:Prepare; resource?:symbol; captured?:boolean} = {}) {
     const task: Task = { id: String(++this.sequence), kind, groupId, sourceIds, state: 'queued' };
     let complete!: (task: Task) => void;
     const done = new Promise<Task>(resolve => { complete = resolve; });
-    const entry: Entry = { task, run, controller: new AbortController(), complete, resource };
+    const entry: Entry = { task, run, controller: new AbortController(), complete, resource, captured };
     this.queues[kind].push(entry);
     if (prepare) this.prepare(entry, prepare);
     this.notify(task);
@@ -91,6 +92,14 @@ export class Scheduler {
     });
     entry.prepared = done;
     this.preparations.set(groupId, done);
+  }
+
+  cancelSource(group:string,id:string,mayContain?:(trigger:string)=>boolean,prepared=false) {
+    const matches=(task:Task,captured:boolean)=>task.groupId===group &&
+      (task.sourceIds.includes(id) || (captured && task.kind!=='command' && mayContain && task.sourceIds.some(mayContain)));
+    for (const entry of this.active.values()) if (matches(entry.task,true)) entry.controller.abort();
+    for (const queue of Object.values(this.queues))
+      for (const {task,captured} of [...queue]) if (matches(task,prepared || !!captured)) this.cancel(task.id);
   }
 
   cancel(id: string) {

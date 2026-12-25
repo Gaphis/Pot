@@ -69,6 +69,22 @@ export function invalidTool(): never {
   throw new BridgeError('INVALID_MAIN_SCHEMA','Tool not permitted for this turn or invalid arguments.');
 }
 
+// Cancellation must release the host even if an extension ignores its signal.
+// Observe late rejections, discard late results and never replay side effects.
+function bounded<T>(signal:AbortSignal, start:()=>T|Promise<T>):Promise<T> {
+  signal.throwIfAborted();
+  return new Promise<T>((resolve,reject)=>{
+    const stop=()=>reject(signal.reason);
+    signal.addEventListener('abort',stop,{once:true});
+    try {
+      Promise.resolve(start()).then(resolve,reject).finally(()=>signal.removeEventListener('abort',stop));
+    } catch (error) {
+      signal.removeEventListener('abort',stop);
+      reject(error);
+    }
+  });
+}
+
 // Binding is pure and may run inside a model retry. Execution is single-use,
 // outside the retry boundary, and checks the same registration again.
 export class ToolRegistry<A = object> {
@@ -85,6 +101,11 @@ export class ToolRegistry<A = object> {
       spec, hint:promptHint,internal:!!definition.internal, available: (input,provider)=>{
         if (definition.execute instanceof Providers && !definition.execute.has(provider ?? 'default')) return false;
         if (definition.internal) return definition.isAvailable?.(input) ?? true;
+        if (input.scheduleFeedback) {
+          const {action,purpose}=input.scheduleFeedback;
+          if (!input.scheduleEnabled || action!=='list' || !purpose || purpose==='list' ||
+              name!=='schedule_'+purpose) return false;
+        }
         const phase=input.scheduleFeedback ? 'schedule' : input.scheduled ? 'scheduled' : input.followUp ? 'followUp' : 'initial';
         return (definition.phases ?? ['initial']).includes(phase) && (definition.isAvailable?.(input) ?? true);
       },
@@ -108,7 +129,7 @@ export class ToolRegistry<A = object> {
           };
           const signal=deadline(context.signal);
           guard(signal);
-          const result=await execute(args.data,{...context,signal,triggers:input.triggers});
+          const result=await bounded(signal,()=>execute(args.data,{...context,signal,triggers:input.triggers}));
           if (result.kind !== 'handled') guard(signal);
           if (result.kind !== 'defer') return result;
           // The worker owns cancellation once admitted. Waiting for the
@@ -119,7 +140,9 @@ export class ToolRegistry<A = object> {
             started=true;
             const worker=deadline(abort);
             guard(worker);
-            const segments=await result.run(worker,progress);
+            const segments=await bounded(worker,()=>result.run(worker,(stage,web)=>{
+              if (!worker.aborted && active() && context.allowed()) progress(stage,web);
+            }));
             guard(worker);
             return segments;
           }};
@@ -133,10 +156,10 @@ export class ToolRegistry<A = object> {
 
   names() { return [...this.entries.keys()]; }
 
-  resolve(input: ContextInput, policy: ToolPolicy, model: string, internal=false) {
+  resolve(input: ContextInput, policy: ToolPolicy, model: string | (()=>string), internal=false) {
     const group=input.triggers[0]!.groupId;
     const eligible=(entry:Registered<A>)=>entry.internal===internal && (internal || (!input.toolFeedback && !input.web)) &&
-      permitted(policy,group,entry.spec.name,model) && entry.available(input,policy.providers[entry.spec.name]);
+      permitted(policy,group,entry.spec.name,typeof model==='function' ? model() : model) && entry.available(input,policy.providers[entry.spec.name]);
     const entries=[...this.entries.values()].filter(eligible);
     if (!internal && entries.length>maxTurnTools)
       throw new BridgeError('TOOL_LIMIT','Too many tools enabled for this turn.');

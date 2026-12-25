@@ -18,6 +18,7 @@ export class ModelRouter {
   readonly editPersonality;
   readonly extractMention;
   readonly refreshProfile;
+  readonly refreshGroup;
   readonly researchTools;
   readonly drawingProvider;
   readonly drawingText;
@@ -41,6 +42,7 @@ export class ModelRouter {
     this.editPersonality = context.editPersonality;
     this.extractMention = context.extractMention;
     this.refreshProfile = context.refreshProfile;
+    this.refreshGroup = context.refreshGroup;
   }
 
   get mainModelKey() {

@@ -227,7 +227,8 @@ test('message panel renders nested media, visual evidence and only public HTTP l
       {url:'javascript:void(0)',title:'不可点击'},
     ]}},
   ];
-  render({entries:{live},aggregation:{windowMs:3000,maxBatch:25,maxWaitMs:15000},background:[]});
+  render({entries:{live},aggregation:{windowMs:15000,maxBatch:20,maxWaitMs:15000,directWindowMs:3000,maxDirectWaitMs:9000},background:[]});
+  assert.match($('aggregation').textContent,/15 秒.*20 条.*3 秒.*9 秒/);
   assert.match($('messages').textContent,/动图摘要/);
   assert.match($('messages').textContent,/小猫/);
   assert.equal($('messages').querySelector('script'),null);
@@ -411,6 +412,7 @@ test('archive search, older and latest pages, label refresh, stale results and r
   assert.match($('archiveRetention').textContent,/30 天/);
   $('archivePanel').open=true;
   await $('archivePanel').ontoggle();
+  assert.equal($('groupProfilePath').textContent,'memory/groups/A/group.md');
   assert.match(rows.textContent,/A latest<b>test<\/b>音频/);
   assert.ok(!rows.querySelector('b'));
   search.value='关键字';
@@ -548,6 +550,9 @@ test('archive actions require confirmation and clear only the selected room, nev
   render(state);
   $('archiveGroup').value='B';
   $('archiveQuery').value='filtered';
+  t.mock.method(globalThis,'fetch',async()=>Response.json({items:[],through:77}));
+  $('archivePanel').open=true;
+  await $('archivePanel').ontoggle();
   const confirm=t.mock.method(globalThis,'confirm',()=>false);
   $('archiveDays').value='14';
   await $('archiveSettings').onsubmit({preventDefault(){}});
@@ -558,7 +563,7 @@ test('archive actions require confirmation and clear only the selected room, nev
   await $('archiveClear').onclick();
   assert.deepEqual(actions.map(a=>a.slice(0,2)),[
     ['archive-retention',{previous:0,next:14,confirmed:true}],
-    ['archive-clear',{group:'B',confirmed:true}],
+    ['archive-clear',{group:'B',through:77,confirmed:true}],
   ]);
 });
 

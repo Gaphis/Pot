@@ -6,13 +6,24 @@ import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { parseCommand, redactPrivateText } from './commands.js';
 import type { Delivery, Message, Reply } from './contracts.js';
+import { mediaMaxAge } from '../bridge/protocol.js';
 import { openDatabase } from './sqlite.js';
+import { GroupProfile, type GroupWork, type parseGroupNotes } from './group-profile.js';
 import { boundedText } from './gate-summary.js';
 
 const digest = (text: string) => createHash('sha256').update(text).digest('hex');
 const scoped = (...ids: string[]) => digest(JSON.stringify(ids));
 const validHash = /^[a-f0-9]{64}$/;
 export const isGroup = (id: string) => /^(?:qq|ob11):[^:]+:group:[^:]+$/.test(id);
+
+export interface ArchivedQuote {
+  text: string;
+  self: boolean;
+  sameSender: boolean;
+  clipped: boolean;
+  media: string[];
+  images: (string | undefined)[];
+}
 
 interface Media {
   kind: string;
@@ -62,7 +73,13 @@ class RoomLog {
   readonly db: DatabaseSync;
   private nextPrune = 0;
 
-  constructor(folder: string, private readonly retentionDays: number) {
+  private notes?: GroupProfile;
+  get profile() { return this.notes ??= new GroupProfile(this.db, this.folder); }
+  refreshMarkdown(cutoff: number) {
+    if (this.notes || existsSync(join(this.folder,'group.md'))) this.profile.read(cutoff);
+  }
+
+  constructor(private readonly folder: string, private readonly retentionDays: number) {
     mkdirSync(folder, { recursive: true, mode: 0o700 });
     const path = join(folder, 'messages.sqlite');
     if (!lstatSync(folder).isDirectory() || (existsSync(path) && !lstatSync(path).isFile()))
@@ -80,6 +97,18 @@ class RoomLog {
         'message TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE, position INTEGER NOT NULL, ' +
         'kind TEXT NOT NULL, id TEXT NOT NULL, sha256 TEXT, quoted INTEGER NOT NULL, PRIMARY KEY(message,position));' +
         'CREATE INDEX IF NOT EXISTS media_digest ON media(sha256) WHERE sha256 IS NOT NULL;');
+      // Keep a durable sequence high-water mark across empty databases.
+      // Deleted content leaves only a scoped digest for the replay window.
+      db.exec(`CREATE TABLE IF NOT EXISTS archive_cursor (
+          singleton INTEGER PRIMARY KEY CHECK(singleton=1), high INTEGER NOT NULL);
+        INSERT OR IGNORE INTO archive_cursor SELECT 1, coalesce(max(seq),0) FROM messages;
+        CREATE TABLE IF NOT EXISTS archive_receipts (
+          id TEXT PRIMARY KEY, withdrawn INTEGER NOT NULL, expires INTEGER);
+        CREATE INDEX IF NOT EXISTS receipts_expiry ON archive_receipts(expires);
+        CREATE TRIGGER IF NOT EXISTS archive_deleted AFTER DELETE ON messages BEGIN
+          INSERT INTO archive_receipts VALUES(OLD.id,0,unixepoch()+604800)
+          ON CONFLICT(id) DO UPDATE SET expires=excluded.expires;
+        END;`);
     } catch (error) {
       db.close();
       throw error;
@@ -89,24 +118,39 @@ class RoomLog {
   // Prune on access in small batches so enabling retention on an old
   // installation cannot block chat while SQLite deletes the entire backlog.
   prune(cutoff:number) {
-    return this.db.prepare('DELETE FROM messages WHERE seq IN ' +
-      '(SELECT seq FROM messages WHERE at < ? ORDER BY at LIMIT 256)').run(cutoff).changes === 256;
+    const count = this.db.prepare('DELETE FROM messages WHERE seq IN ' +
+      '(SELECT seq FROM messages WHERE at < ? ORDER BY at LIMIT 256)').run(cutoff).changes;
+    if (count) this.refreshMarkdown(cutoff);
+    return count === 256;
   }
 
-  private expire() {
-    if (!this.retentionDays) return 0;
+  get high() {
+    return Number(this.db.prepare('SELECT high FROM archive_cursor WHERE singleton=1').get()!.high);
+  }
+
+  withdraw(id:string) {
+    this.db.prepare('INSERT OR REPLACE INTO archive_receipts VALUES(?,1,'+
+      'CASE WHEN EXISTS(SELECT 1 FROM messages WHERE id=?) THEN NULL ELSE unixepoch()+604800 END)').run(id,id);
+    this.refreshMarkdown(0);
+  }
+
+  expire() {
     const now = Date.now();
     const cutoff = now - this.retentionDays * 86400000;
     if (now >= this.nextPrune) {
-      this.nextPrune = now + (this.prune(cutoff) ? 0 : 3600000);
+      const receipts=this.db.prepare('DELETE FROM archive_receipts WHERE id IN '+
+        '(SELECT id FROM archive_receipts WHERE expires<=unixepoch() LIMIT 256)').run();
+      const more=this.retentionDays && this.prune(cutoff);
+      this.nextPrune = now + (more || receipts.changes===256 ? 0 : 3600000);
     }
-    return cutoff;
+    return this.retentionDays ? cutoff : 0;
   }
 
   append(entry: Entry) {
     const db = this.db;
-    if (entry.at < this.expire()) return true;
+    if (entry.at < this.expire()) return false;
     const id = scoped(entry.group, entry.id);
+    if (db.prepare('SELECT 1 FROM archive_receipts WHERE id=?').get(id)) return false;
     const clean = body(entry.text);
     const text = Buffer.byteLength(clean) <= 16384 ? clean : boundedText(clean, 16384);
     let reply = entry.reply ? scoped(entry.group, entry.reply) : null;
@@ -116,11 +160,12 @@ class RoomLog {
     }
     db.exec('BEGIN IMMEDIATE');
     try {
-      const inserted = db.prepare('INSERT INTO messages(id,sender,at,body,mentioned,clipped,reply,reference) ' +
-        'VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING').run(
-        id, entry.sender, entry.at, text, Number(!!entry.mentioned), Number(!!entry.clipped || text !== clean),
+      const inserted = db.prepare('INSERT INTO messages(seq,id,sender,at,body,mentioned,clipped,reply,reference) ' +
+        'VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING').run(
+        this.high+1,id, entry.sender, entry.at, text, Number(!!entry.mentioned), Number(!!entry.clipped || text !== clean),
         reply, entry.reference && validHash.test(entry.reference) ? entry.reference : null,
       ).changes;
+      if (inserted) db.exec('UPDATE archive_cursor SET high=high+1 WHERE singleton=1');
       if (inserted && entry.media.length) {
         const add = db.prepare('INSERT INTO media(message,position,kind,id,sha256,quoted) VALUES(?,?,?,?,?,?)');
         entry.media.forEach((m,i) => add.run(id, i, kind(m.kind), scoped(id, m.id), m.sha256 ?? null, Number(!!m.quoted)));
@@ -133,6 +178,36 @@ class RoomLog {
     }
   }
 
+  quote(id: string, sender: string, reference?: string): ArchivedQuote | undefined {
+    const cutoff = this.expire();
+    let parent: string;
+    if (reference) {
+      // Commands are deliberately absent from messages. Resolve only their explicit QQ link.
+      if (!validHash.test(reference)) return;
+      const rows = this.db.prepare('SELECT id FROM messages WHERE reference=? LIMIT 2').all(reference);
+      if (rows.length !== 1) return;
+      parent = String(rows[0]!.id);
+    } else {
+      const link = this.db.prepare('SELECT p.id FROM messages c JOIN messages p ON p.id=c.reply ' +
+        'WHERE c.id=? AND c.at>=? AND p.seq<c.seq').get(id, cutoff);
+      if (!link) return;
+      parent = String(link.id);
+    }
+    const row = this.db.prepare('SELECT sender,at,substr(body,1,1024) AS text,clipped FROM messages ' +
+      'WHERE id=? AND at>=? AND NOT EXISTS (SELECT 1 FROM archive_receipts WHERE id IN (?,?) AND withdrawn=1)')
+      .get(parent, cutoff, id, parent);
+    if (!row) return;
+    const files = this.db.prepare('SELECT kind,sha256 FROM media WHERE message=? AND quoted=0 ORDER BY position LIMIT 32')
+      .all(parent);
+    const text = boundedText(String(row.text), 768);
+    return {
+      text, self: row.sender === null, sameSender: row.sender === sender,
+      clipped: !!row.clipped || text !== row.text, media: files.map(f => String(f.kind)),
+      images: files.filter(f => f.kind === 'image').map(f =>
+        Number(row.at) > Date.now() - mediaMaxAge && validHash.test(String(f.sha256)) ? String(f.sha256) : undefined),
+    };
+  }
+
   page({before = Number.MAX_SAFE_INTEGER, limit = 40, query = ''}: ArchiveQuery) {
     const cutoff = this.expire();
     // Limit substring searches even when no row matches. The cursor can
@@ -142,6 +217,7 @@ class RoomLog {
     ).get(before,cutoff);
     const floor = boundary ? Number(boundary.seq) : 0;
     const rows = this.db.prepare('SELECT seq,id,sender,at,substr(body,1,4096) AS text,mentioned,' +
+      'EXISTS(SELECT 1 FROM archive_receipts r WHERE r.id=messages.id AND r.withdrawn=1) AS withdrawn,'+
       '(clipped OR length(body)>4096) AS clipped,reply FROM messages WHERE seq<? AND seq>? AND at>=? ' +
       (query ? 'AND instr(lower(body),lower(?))>0 ' : '') + 'ORDER BY seq DESC LIMIT ?')
       .all(before, floor, cutoff, ...(query ? [query] : []), limit + 1);
@@ -160,9 +236,9 @@ class RoomLog {
     const items = page.map(row => ({
       seq: Number(row.seq), id: String(row.id), at: Number(row.at), text: String(row.text),
       sender: row.sender ? '#' + Buffer.from(String(row.sender),'hex').toString('base64url').slice(0,12) : null,
-      reply: row.reply, mentioned: !!row.mentioned, clipped: !!row.clipped, media: media.get(String(row.id)) ?? [],
+      withdrawn:!!row.withdrawn, reply: row.reply, mentioned: !!row.mentioned, clipped: !!row.clipped, media: media.get(String(row.id)) ?? [],
     }));
-    return { items, before: rows.length > limit ? items.at(-1)?.seq : floor ? floor + 1 : undefined };
+    return { items, through:this.high, before: rows.length > limit ? items.at(-1)?.seq : floor ? floor + 1 : undefined };
   }
 }
 
@@ -221,16 +297,28 @@ export class GroupArchive {
     } catch { this.failure(); }
   }
 
-  async clear(group:string) {
+  withdraw(group:string,messageId:string) {
+    if (!isGroup(group) || !this.allowed(group)) return;
+    try { this.room(group).withdraw(scoped(group,messageId)); }
+    catch { this.failure(); }
+  }
+
+  boundary(group:string) {
+    if (!isGroup(group) || !this.allowed(group)) throw new Error('Group unavailable.');
+    return this.room(group).high;
+  }
+
+  async clear(group:string,through?:number) {
     if (!isGroup(group) || !this.allowed(group)) throw new Error('Group unavailable.');
     const room=this.room(group);
-    const last=room.db.prepare('SELECT max(seq) AS seq FROM messages').get()?.seq;
-    if (last==null) return;
+    const last=through ?? room.high;
+    if (!Number.isSafeInteger(last) || last<0 || last>room.high) throw new Error('Invalid archive boundary.');
     // Delete oldest first and never include traffic arriving during this operation.
     for (;;) {
       if (!this.allowed(group)) throw new Error('Group unavailable.');
       const removed=this.room(group).db.prepare('DELETE FROM messages WHERE seq IN '+
         '(SELECT seq FROM messages WHERE seq<=? ORDER BY seq LIMIT 256)').run(last);
+      if (removed.changes) this.room(group).refreshMarkdown(0);
       if (removed.changes!==256 ||
           !this.room(group).db.prepare('SELECT 1 FROM messages WHERE seq<=? LIMIT 1').get(last)) return;
       await yieldTurn();
@@ -263,8 +351,57 @@ export class GroupArchive {
     this.warned = true;
   }
 
+  recalled(group:string,id:string) {
+    if (!isGroup(group) || !this.allowed(group)) return false;
+    try {
+      return !!this.room(group).db.prepare(
+        'SELECT 1 FROM archive_receipts WHERE id=? AND withdrawn=1',
+      ).get(scoped(group,id));
+    } catch { this.failure(); return true; }
+  }
+
+  groupProfile(group:string) {
+    if (!isGroup(group) || !this.allowed(group)) return;
+    try {
+      const room = this.room(group);
+      return room.profile.read(room.expire());
+    } catch { this.failure(); return; }
+  }
+
+  prepareGroup(group:string) {
+    if (!isGroup(group) || !this.allowed(group)) return;
+    try {
+      const room = this.room(group);
+      return room.profile.prepare(room.expire());
+    } catch { this.failure(); return; }
+  }
+
+  commitGroup(group:string, work:GroupWork, items:ReturnType<typeof parseGroupNotes>) {
+    if (!isGroup(group) || !this.allowed(group)) return;
+    try {
+      const room = this.room(group);
+      room.profile.commit(work, items, room.expire());
+    } catch { this.failure(); }
+  }
+
+  quote(m: Message, reference?: string) {
+    const group = m.groupId;
+    if (!isGroup(group) || !this.allowed(group) || (!m.replyToId && !m.unresolvedQuote && !reference)) return;
+    try { return this.room(group).quote(scoped(group,m.id), scoped(group,m.userId), reference); }
+    catch { this.failure(); return; }
+  }
+
+  references(group: string, id: string, original: string) {
+    if (!isGroup(group) || !this.allowed(group)) return false;
+    try {
+      return !!this.room(group).db.prepare('SELECT 1 FROM messages WHERE id=? AND reply=?')
+        .get(scoped(group,id),scoped(group,original));
+    } catch { this.failure(); return true; }
+  }
+
   receive(m: Message, refs?: {current?: string; parent?: string}, audioCount = 0) {
-    if (m.isSelf || !isGroup(m.groupId) || parseCommand(m)) return true;
+    if (m.isSelf || !isGroup(m.groupId)) return true;
+    if (parseCommand(m)) return !this.recalled(m.groupId,m.id);
     const media: Media[] = (m.attachments ?? []).map(a => ({id:a.id, kind:a.kind, quoted:a.quoted}));
     for (let i = 0; i < audioCount; i++) media.push({id:'audio-'+i, kind:'audio'});
     if (m.embedded?.some(e => e.kind === 'forward')) media.push({id:'forward', kind:'forward'});

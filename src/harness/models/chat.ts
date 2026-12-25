@@ -1,6 +1,7 @@
 import { BridgeError } from '../../bridge/protocol.js';
 import { answerSchema, buildContext, decisionSchema, structured, type ContextInput } from '../agents.js';
 import type { Role } from '../contracts.js';
+import { permitted } from '../tools.js';
 import { mainTools } from '../main-tools.js';
 import type { MainAnswer } from './output.js';
 import { falseVoiceDependency } from '../voice-tool.js';
@@ -10,11 +11,33 @@ import type { ModelExecutor } from './executor.js';
 export function createChatModel(
   engine: Pick<ModelExecutor, 'config' | 'routes' | 'run' | 'ready' | 'session' | 'assigned'>,
 ) {
-  return async function ask(role: Role, input: ContextInput, signal: AbortSignal, gateGroup?: string) {
+  return async function ask(role: Role, original: ContextInput, signal: AbortSignal, gateGroup?: string, rebuilt=false): Promise<{
+    text:string; sourceIds:string[]; answer?:MainAnswer; decision?:ReturnType<typeof decisionSchema.parse>;
+  }> {
+    let input=original;
     signal.throwIfAborted();
     const target = engine.assigned(role,engine.routes[role]);
+    const mainModel=()=>{
+      const main=engine.assigned('main',engine.routes.main);
+      return main.provider+'/'+main.model;
+    };
+    const group=input.triggers[0]?.groupId ?? '';
+    const policy=engine.config.tools;
+    const stamp=()=>JSON.stringify([mainModel(),policy.disabled,policy.byGroup[group],policy.byModel[mainModel()],policy.providers]);
+    const start=stamp();
+    const check=()=>{
+      if (start!==stamp()) throw new BridgeError('TOOL_POLICY_CHANGED','Model or tool policy changed.');
+    };
+    // Evidence may have been gathered before a route change. Recheck access
+    // before serializing the request, including a resumed or scheduled turn.
+    const can=(name:string)=>permitted(policy,group,name,mainModel());
+    if (!can('recall_memory')) input={...input,profileEnabled:false,profile:undefined,groupProfile:undefined,recentTopics:undefined,evidence:undefined};
+    if (!can('inspect_image')) input={...input,detailEnabled:false,detail:undefined,imageOptions:undefined};
+    if (!can('web_research')) input={...input,webEnabled:false,researchEnabled:false,web:undefined};
+    if (input.toolFeedback && !can(input.toolFeedback.name))
+      throw new BridgeError('TOOL_POLICY_CHANGED','Tool feedback no longer permitted.');
     const tools = role === 'main'
-      ? (input.tools ?? mainTools).resolve(input,engine.config.tools,target.provider+'/'+target.model)
+      ? (input.tools ?? mainTools).resolve(input,policy,mainModel)
       : undefined;
     if (tools) input = {
       ...input,toolHints:tools.hints,
@@ -72,6 +95,8 @@ export function createChatModel(
         if (!engine.ready) throw err;
       }
     }
+    if (compaction && !rebuilt && start!==stamp()) return ask(role,original,signal,gateGroup,true);
+    check();
     return engine.run(
       budget,
       {
@@ -85,6 +110,7 @@ export function createChatModel(
         cacheSessionId: timeline?.cacheSessionId ?? engine.session(role, input.triggers[0]?.groupId),
       },
       ({ text, toolCall }, attempt) => {
+        check();
         const decision = role === 'interest' ? structured(text, decisionSchema) : undefined;
         if (
           decision && considersReply(input.kind, decision) &&
@@ -107,7 +133,7 @@ export function createChatModel(
         }
         return { text, sourceIds, answer, decision };
       },
-      { gateGroup, record, task: role === 'main' ? 'chat' : undefined },
+      { gateGroup, record, beforeAttempt:check, task: role === 'main' ? 'chat' : undefined },
     );
   };
 }

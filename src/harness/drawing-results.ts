@@ -53,6 +53,12 @@ export class DrawingResults {
     }
   }
 
+  withdraw(group:string,messageId:string) {
+    const id=digest(group,messageId).slice(0,12);
+    this.entries=this.entries.filter(e=>e.groupId!==group || e.id!==id);
+    this.prune();
+  }
+
   forget(matches: (id: string) => boolean) {
     this.entries = this.entries.filter(e => !matches(e.groupId));
     this.prune();

@@ -17,7 +17,7 @@ import { GroupAssets, InMemoryKnowledge } from '../../bin/harness/services.js';
 import { gate, answer } from './role-fixtures.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
-const defaults = loadConfig(root + 'config/harness.json');
+const defaults = { ...loadConfig(root + 'config/harness.json'), directWindowMs: 0 };
 const message = (id, text, fields = {}) => ({ groupId: 'a', userId: 'alice', id, text, ...fields });
 const direct = (id, text) => message(id, text, { mentionedBot: true });
 
@@ -266,7 +266,7 @@ test('/model shows the enabled Pi catalog with exactly one main model check, wit
 });
 
 test('CLI -> JSONL bridge -> actual Pi SDK -> local HTTP fixture -> two independent replies', () => {
-  const input = [direct('1', '你好'), direct('2', 'hello')].map(m => JSON.stringify(m)).join('\n');
+  const input = [direct('1', '你好'), {...direct('2', 'hello'),userId:'bob'}].map(m => JSON.stringify(m)).join('\n');
   const { code, events } = cli(['--profile', 'deepseek', '--enable-deepseek'], input);
   assert.equal(code, 0, JSON.stringify(events));
   assert.deepEqual(events.filter(e => e.type === 'reply').map(e => e.segments[0].text), ['PI 你好', 'PI hello']);
@@ -292,7 +292,7 @@ test('truncated replies retry only Main once, count both attempts and send nothi
 
 test('a quiet period starts again on each ordinary message, including the 2181 ms chat replay', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const { bot, tasks, calls } = fixture();
+  const { bot, tasks, calls } = fixture({settings:{windowMs:3000}});
   for (const [id, gap] of [['1', 0], ['2', 602], ['3', 927], ['4', 652]]) {
     t.mock.timers.tick(gap);
     bot.receive(message(id, '闲聊'));
@@ -321,31 +321,31 @@ test('continuous traffic closes at 15 seconds and the next batch gets fresh time
   assert.equal(tasks[0].sourceIds.length, 8);
   await bot.scheduler.idle();
   bot.receive(message('next', '下一批'));
-  t.mock.timers.tick(2999);
+  t.mock.timers.tick(14999);
   assert.equal(tasks.filter(t=>t.state==='queued').length, 1);
   t.mock.timers.tick(1);
   await bot.scheduler.idle();
   assert.deepEqual(tasks.filter(x => x.state === 'queued').map(x => x.sourceIds.length), [8, 1]);
 });
 
-test('25 QQ messages trigger immediately, keeping the first interest and real source IDs', async t => {
+test('20 QQ messages trigger immediately, keeping the first interest and real source IDs', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const { bot, tasks, calls, replies, config } = fixture({
     respond: ({ role }) => role === 'interest' ? gate(true,'感兴趣',false,9) : undefined,
   });
-  const ids = Array.from({length: 25}, (_, i) => 'ROBOT1.0_' + 'a'.repeat(170) + i);
+  const ids = Array.from({length: 20}, (_, i) => 'ROBOT1.0_' + 'a'.repeat(170) + i);
   for (const [i, id] of ids.entries()) {
     const result = bot.receive(message(id, i === 0 ? '周末一起读书' : '收到', {
-      userId: 'F'.repeat(32), replyToId: i === 24 ? ids[0] : undefined,
+      userId: 'F'.repeat(32), replyToId: i === 19 ? ids[0] : undefined,
     }));
-    assert.equal(result.status, i === 24 ? 'queued' : 'buffered');
+    assert.equal(result.status, i === 19 ? 'queued' : 'buffered');
   }
   assert.equal(tasks.length, 1);
   await bot.scheduler.idle();
   assert.deepEqual(calls.map(c => c.role), ['interest','main']);
   for (const c of calls) {
     assert.ok(c.content.length <= config.maxContextChars);
-    assert.equal(c.data.triggers.length, 25);
+    assert.equal(c.data.triggers.length, 20);
     assert.equal(c.data.triggers.at(-1).replyToId, c.data.triggers[0].id);
   }
   assert.deepEqual(replies[0].sourceIds, ids);
@@ -366,7 +366,7 @@ test('group windows ignore direct requests, duplicates and bot echoes; timers ar
   bot.receive(message('3', 'new', {groupId:'b'}));
   await bot.scheduler.idle();
   assert.deepEqual(tasks.map(x => x.kind), ['direct','direct','direct']);
-  t.mock.timers.tick(1000);
+  t.mock.timers.tick(13000);
   await bot.scheduler.idle();
   assert.deepEqual(tasks.at(-1).sourceIds, ['1']);
   await bot.stop();
@@ -422,7 +422,7 @@ test('proactive and continuation gates enforce their thresholds while directed r
     gate(true,'普通闲聊',false,0),gate(true,'明确要求安静',false,10),
   ];
   const {bot,calls,replies}=fixture({
-    settings:{proactiveInterestThreshold:8},
+    settings:{proactiveInterestThreshold:8,continuationInterestThreshold:5},
     ports:{onDecision:d=>decisions.push(d)},
     respond:({role})=>role==='interest'?results.shift():undefined,
   });

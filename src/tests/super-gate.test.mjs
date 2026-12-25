@@ -69,7 +69,7 @@ test('commands leave ordinary aggregation timers intact and work without a live 
   t.mock.timers.enable({apis:['setTimeout']});
   const {bot,sent,requests}=app();
   bot.receive(incoming(1,'普通消息'));
-  t.mock.timers.tick(2500);
+  t.mock.timers.tick(14500);
   bot.receive(incoming(2,'/status'));
   await bot.scheduler.idle();
   assert.equal(requests.length,0);

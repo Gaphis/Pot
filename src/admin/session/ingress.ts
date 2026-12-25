@@ -37,6 +37,10 @@ export class MessageIngress {
   receive(host: Harness, message: Message, sources?: QQImage[], sender?: QQSender) {
     const { access: policy, events, members, personality, profiles, media, drawings, ready } = this.options;
     if (!host || message.isSelf) return;
+    const archivedImage = (reference?: string) => {
+      const images = this.options.archive.quote(message, reference)?.images;
+      return images?.length === 1 ? images[0] : undefined;
+    };
     try {
       const observing = policy.gateOnly(message.groupId);
       const active = policy.managed
@@ -48,6 +52,7 @@ export class MessageIngress {
       if (this.passiveIds.has(key) || host.messages.get(message.groupId, message.id)) return;
       const command = parseCommand(message);
       if (command) {
+        if (this.options.archive.recalled(message.groupId,message.id)) return;
         host.repeater.interrupt(message.groupId);
         // Remember received IDs across automatic reconnects without keeping the
         // command body, even when it was received in a read-only conversation.
@@ -65,7 +70,7 @@ export class MessageIngress {
         // Resolve the command's parent without indexing its own prompt or token.
         const digest =
           command.name === 'draw' && policy.official
-            ? media.quotes.route(message, { parent: sender?.refs?.parent })
+            ? media.quotes.route(message, { parent: sender?.refs?.parent }) ?? archivedImage(sender?.refs?.parent)
             : undefined;
         const access =
           command.name === 'draw'
@@ -99,7 +104,7 @@ export class MessageIngress {
         events.changed();
         return;
       }
-      const digest = active && policy.official ? media.quotes.route(message, sender?.refs) : undefined;
+      const digest = active && policy.official ? media.quotes.route(message, sender?.refs) ?? archivedImage() : undefined;
       const views: ImageView[] = [];
       if (active) {
         const prepare = policy.official ? media.prepare(host, sources, observing, views) : undefined;

@@ -71,6 +71,8 @@ export const configSchema = personaSchema.extend({
   botId: id,
   tools: toolPolicy,
   windowMs: z.int().min(1).max(60000), maxBatch: z.int().min(1).max(64),
+  directWindowMs: z.int().min(0).max(60000).default(3000),
+  maxDirectWaitMs: z.int().min(1).max(60000).default(9000),
   maxWaitMs: z.int().min(1).max(300000).default(15000),
   scheduling: z.strictObject({
     parallelGroups: z.int().min(1).max(maxParallelRequests).default(maxParallelRequests),

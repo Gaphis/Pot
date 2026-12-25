@@ -16,7 +16,7 @@ import { QQGateway } from '../../bin/plugin/qq/gateway.js';
 import { directRouter, gate } from './role-fixtures.mjs';
 
 const { WebSocket, WebSocketServer } = createRequire(new URL('../../bin/package.json',import.meta.url))('ws');
-const config = loadConfig(new URL('../../config/harness.json',import.meta.url));
+const config = { ...loadConfig(new URL('../../config/harness.json',import.meta.url)), directWindowMs: 0 };
 const prefs = { mode:'reverse', url:'ws://127.0.0.1:6700/', groups:['22'], friends:[], token:'demo' };
 
 function setup(t, options={}) {
@@ -330,4 +330,66 @@ test('shutdown rejects a queued connection before it can start',async t=>{
   release.resolve();
   await Promise.all([stopping,queued,closed]);
   assert.equal(panel.snapshot().phase,'idle');
+});
+
+test('real OneBot recall aborts inference, marks the archive and removes evidence across restart',{timeout:8000},async t=>{
+  const folder=mkdtempSync(join(tmpdir(),'pot-recall-'));
+  const contexts=new ModelContexts(folder,7);
+  const pending=Promise.withResolvers(),started=Promise.withResolvers();
+  const sent=[],calls=[];
+  const models=new ModelRouter(config,'deepseek',{deepseek:{async complete(r){
+    calls.push(r.content);
+    if(r.role==='interest')return gate(true,'直接请求');
+    if(r.role==='mention')return {text:'{"summary":"","sourceIndexes":[]}'};
+    if(r.content.includes('private-fixture')){
+      started.resolve(r.signal);
+      await pending.promise;
+    }
+    return {text:'{"text":"ok"}'};
+  }}});
+  const panel=setup(t,{models,contexts});
+  const server=new WebSocketServer({host:'127.0.0.1',port:0});
+  await once(server,'listening');
+  t.after(()=>{pending.resolve();server.close();rmSync(folder,{force:true,recursive:true});});
+  await panel.action('connect',prefs);
+  const peer=once(server,'connection');
+  const ws=new WebSocket('ws://127.0.0.1:'+server.address().port);
+  ws.on('message',raw=>{
+    const {echo,action}=JSON.parse(raw);
+    if(action==='send_group_msg')sent.push(action);
+    ws.send(JSON.stringify({echo,status:'ok',retcode:0,data:{user_id:88,online:true,message_id:99}}));
+  });
+  panel.attach((await peer)[0]);
+  await phase(panel,'online');
+  await panel.action('send-mode',{enabled:true});
+  const send=fields=>ws.send(JSON.stringify({time:Math.floor(Date.now()/1000),self_id:88,user_id:6,group_id:22,...fields}));
+  const ask=(message_id,text)=>send({message_id,post_type:'message',message_type:'group',
+    message:[{type:'at',data:{qq:88}},{type:'text',data:{text}}]});
+  const recall=message_id=>send({message_id,post_type:'notice',notice_type:'group_recall',operator_id:6});
+  ask(123,'private-fixture');
+  const signal=await started.promise;
+  const aborted=once(signal,'abort');
+  recall(123);
+  await aborted;
+  pending.resolve();
+  await panel.live.flush();
+  const group='ob11:88:group:22';
+  assert.equal(panel.live.messages.get(group,'123'),undefined);
+  const query={group:panel.snapshot().archiveGroups[0].key};
+  const archived=panel.groupMessages(query).items;
+  assert.deepEqual(archived.map(m=>[m.text,m.withdrawn]),[['private-fixture',true]]);
+  await contexts.flush();
+  const restored=new ModelContexts(folder,7);
+  for (const role of ['main','interest','mention'])
+    assert.doesNotMatch(JSON.stringify(restored.open(group,role).snapshot()),/private-fixture/);
+  calls.length=0;
+  recall(128);
+  ask(128,'private-fixture');
+  ask(123,'private-fixture');
+  ask(129,'normal');
+  for(let i=0;i<100 && sent.length===0;i++)await sleep(10);
+  await panel.live.flush();
+  assert.equal(sent.length,1);
+  assert.doesNotMatch(JSON.stringify(calls),/private-fixture/);
+  await panel.action('disconnect',{});
 });

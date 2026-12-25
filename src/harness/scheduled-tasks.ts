@@ -12,9 +12,12 @@ type Sender=Pick<Message,'groupId'|'userId'|'id'|'timestamp'> & {text?:string};
 type Result=ScheduleFeedback & {id?:string};
 export type TimedJob={id:string;groupId:string;kind:'reminder'|'agent';text:string;due:number;
   replyTo?:string;expires?:number};
-export type TimedRunner=(job:TimedJob,signal:AbortSignal,save:(text:string)=>void)=>Promise<void>;
+export type TimedRunner=(job:TimedJob,signal:AbortSignal,save:(text:string)=>void,beginEffect:()=>void)=>Promise<void>;
+const transient = new Set(['BRIDGE_EXIT','DISABLED','BUSY','RATE_LIMITED','TIMEOUT','TOOL_POLICY_CHANGED']);
+const recovering = Symbol('transport-recovery');
 type Row={
   id:string;scope:string;owner:string;kind:TimedJob['kind'];body:string;rule:string;
+  retry_count:number;scheduled_due:number|null;
   due:number|null;reply:string|null;expires:number|null;last:number|null;status:string;result:string|null;
 };
 const hash=(...items:string[])=>createHash('sha256').update(JSON.stringify(items)).digest('hex');
@@ -55,6 +58,10 @@ export class ScheduledTasks {
         CREATE INDEX IF NOT EXISTS jobs_due ON jobs(due);
         CREATE INDEX IF NOT EXISTS jobs_owner ON jobs(scope,owner);
         CREATE TABLE IF NOT EXISTS receipts(event TEXT PRIMARY KEY,created INTEGER NOT NULL,job TEXT NOT NULL);`);
+      const columns=db.prepare('PRAGMA table_info(jobs)').all().map(row=>row.name);
+      if (!columns.includes('source')) db.exec('ALTER TABLE jobs ADD COLUMN source TEXT');
+      if (!columns.includes('retry_count')) db.exec('ALTER TABLE jobs ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0');
+      if (!columns.includes('scheduled_due')) db.exec('ALTER TABLE jobs ADD COLUMN scheduled_due INTEGER');
       this.prune(db,Date.now());
       this.db=db;
       return db;
@@ -73,11 +80,24 @@ export class ScheduledTasks {
 
   // Only a live adapter supplies target addresses. Models and persisted
   // instructions never choose a conversation, account or recipient.
-  bind(groups:string[],runner?:TimedRunner){
+  bind(groups:string[],runner?:TimedRunner,reconnecting=false){
     this.targets=new Map(groups.map(group=>[hash(group),group]));
     this.runner=runner;
-    for(const work of this.running.values())if(!this.targets.has(work.scope))work.controller.abort();
+    for(const work of this.running.values())if(!this.targets.has(work.scope))work.controller.abort(reconnecting ? recovering : undefined);
     this.arm();
+  }
+
+  withdraw(group:string,messageId:string,user:string) {
+    if (!this.db && !existsSync(this.file)) return;
+    const scope=hash(group),owner=hash(group,user),source=hash(scope,owner,messageId);
+    try {
+      const row=this.open().prepare("UPDATE jobs SET due=NULL,status='cancelled',last=?,body='',result=NULL,reply=NULL WHERE scope=? AND owner=? AND source=? RETURNING id")
+        .get(Date.now(),scope,owner,source);
+      if (!row) return;
+      this.running.get(String(row.id))?.controller.abort();
+      this.notify();
+      this.arm();
+    } catch { this.storageError(); }
   }
 
   forget(group:string){
@@ -116,7 +136,7 @@ export class ScheduledTasks {
     const when=timing.parse(JSON.parse(row.rule));
     const status=this.status(row);
     const progress=status==='waiting'?'':status==='sent'?'已发送':status==='running'?'执行中':
-      status==='interrupted'?'上次中断':row.result?'发送未确认，可查结果':'执行失败';
+      status==='retrying'?'等待重试':status==='interrupted'?'上次中断':row.result?'发送未确认，可查结果':'执行失败';
     return [label(row.kind),frequency(when),row.due?beijing(row.due):'',progress,clean(row.body)].filter(Boolean).join(' · ');
   }
 
@@ -179,7 +199,7 @@ export class ScheduledTasks {
           const kind=tool.kind??row!.kind,body=tool.text??row!.body;
           const {reply,expires}=origin(sender,due);
           if(row){
-            db.prepare("UPDATE jobs SET kind=?,body=?,rule=?,due=?,reply=?,expires=?,status='waiting',result=NULL,last=NULL WHERE id=? AND scope=? AND owner=?")
+            db.prepare("UPDATE jobs SET kind=?,body=?,rule=?,due=?,reply=?,expires=?,status='waiting',result=NULL,last=NULL,retry_count=0,scheduled_due=NULL WHERE id=? AND scope=? AND owner=?")
               .run(kind,body,JSON.stringify(when),due,reply,expires,id,scope,owner);
           }else{
             db.prepare("INSERT INTO jobs(id,scope,owner,kind,body,rule,due,reply,expires,status) VALUES(?,?,?,?,?,?,?,?,?,'waiting')")
@@ -190,6 +210,7 @@ export class ScheduledTasks {
           const detail=repeat==='一次'?moment:repeat+'，下次是'+moment;
           response=report((row?'改好啦，':'记下啦，')+detail+'，'+(kind==='agent'?'我会处理':'我会提醒你')+'「'+clean(body)+'」',{id,due,repeat,committed:true});
         }
+        if (tool.action!=='cancel') db.prepare('UPDATE jobs SET source=? WHERE id=?').run(event,id);
         db.prepare('INSERT INTO receipts VALUES(?,?,?)').run(event,now,id);
         db.exec('COMMIT');
       }catch(error){db.exec('ROLLBACK');throw error;}
@@ -240,17 +261,17 @@ export class ScheduledTasks {
         const row=db.prepare('SELECT * FROM jobs WHERE id=? AND due=?').get(item.id,item.due) as unknown as Row|undefined;
         if(!row)continue;
         const groupId=this.targets.get(row.scope)!;
-        const due=row.due!,when=timing.parse(JSON.parse(row.rule));
+        const due=row.scheduled_due ?? row.due!,when=timing.parse(JSON.parse(row.rule));
         const next=nextRun(when,now,due);
         // Claim before making a billable call or sending a message. Never
         // replay an uncertain delivery after a crash or an ambiguous timeout.
-        const claim=db.prepare("UPDATE jobs SET due=?,last=?,status='running',result=NULL,reply=NULL,expires=NULL WHERE id=? AND due=?")
-          .run(next,now,row.id,due);
+        const claim=db.prepare("UPDATE jobs SET due=?,last=?,status='running',result=NULL,reply=NULL,expires=NULL,retry_count=0,scheduled_due=NULL WHERE id=? AND due=?")
+          .run(next,now,row.id,row.due);
         if(!claim.changes)continue;
         const controller=new AbortController();
         const job:TimedJob={id:row.id,kind:row.kind,groupId,text:row.body,due,
           replyTo:row.reply??undefined,expires:row.expires??undefined};
-        const done=this.run(job,controller.signal,this.runner,when).finally(()=>{
+        const done=this.run(job,controller.signal,this.runner,when,row.retry_count).finally(()=>{
           this.running.delete(row.id);
           this.arm();
         });
@@ -261,21 +282,30 @@ export class ScheduledTasks {
     }catch{this.storageError();}
   }
 
-  private async run(job:TimedJob,signal:AbortSignal,runner:TimedRunner,when:Timing){
-    let status='sent';
+  private async run(job:TimedJob,signal:AbortSignal,runner:TimedRunner,when:Timing,attempt:number){
+    let status='sent',startedEffect=false,retryable=false;
+    const beginEffect=()=>{signal.throwIfAborted();startedEffect=true;};
     try{
       await runner(job,signal,value=>{
-        signal.throwIfAborted();
+        beginEffect();
         this.open().prepare('UPDATE jobs SET result=? WHERE id=?').run(value.slice(0,4000),job.id);
-      });
+      },beginEffect);
     }catch(error){
       status=signal.aborted?'cancelled':error instanceof BridgeError && /^[A-Z][A-Z0-9_]{0,63}$/.test(error.code)?error.code:'failed';
+      retryable=!startedEffect && attempt<2 &&
+        (signal.aborted ? signal.reason===recovering : transient.has(status));
     }
     try{
       const now=Date.now();
       const next=nextRun(when,now,job.due);
-      const changed=this.open().prepare('UPDATE jobs SET status=?,due=? WHERE id=? AND status=?')
-        .run(status,next,job.id,'running');
+      // Persist retry timing separately so neither restarts nor retries move
+      // the interval anchor. Never queue a retry over the next regular run.
+      const retryAt=now+60000;
+      const retry=retryable && (next===null || retryAt<next);
+      if (retry) status='retrying';
+      const changed=this.open().prepare('UPDATE jobs SET status=?,due=?,retry_count=?,scheduled_due=?,reply=?,expires=? WHERE id=? AND status=?')
+        .run(status,retry ? retryAt : next,retry ? attempt+1 : 0,retry ? job.due : null,
+          retry ? job.replyTo ?? null : null,retry ? job.expires ?? null : null,job.id,'running');
       if(changed.changes)this.notify({groupId:job.groupId,id:job.id,status});
     }catch{this.storageError();}
   }

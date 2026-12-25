@@ -7,7 +7,7 @@ import { ModelRouter } from '../../bin/harness/models.js';
 import { Scheduler } from '../../bin/harness/scheduler.js';
 import { answer, gate } from './role-fixtures.mjs';
 
-const defaults = loadConfig(new URL('../../config/harness.json',import.meta.url));
+const defaults = { ...loadConfig(new URL('../../config/harness.json',import.meta.url)), directWindowMs: 0 };
 const message=(groupId,id,extra={})=>({groupId,id:String(id),userId:'member',text:'question '+id,...extra});
 const direct=(groupId,id)=>message(groupId,id,{mentionedBot:true});
 

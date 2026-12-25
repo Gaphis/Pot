@@ -8,6 +8,7 @@ import { Delegations } from './delegations.js';
 import { DrawingHandler } from './chat/drawing-handler.js';
 import { DrawingQueues } from './drawings.js';
 import { ImagePreparation } from './chat/image-preparation.js';
+import { GroupMemory } from './chat/group-memory.js';
 import { InterestGate } from './chat/interest-gate.js';
 import { MessageBatches } from './chat/message-batches.js';
 import { maxWaiting, type HarnessPorts, type Prepare } from './ports.js';
@@ -18,10 +19,12 @@ import type { TimedJob } from './scheduled-tasks.js';
 // One composition per live connection. Reconnection may carry conversation
 // history forward, but queues and cancellation signals belong to this instance.
 export class Harness {
+  private readonly withdrawn=new Set<string>();
   private readonly commandIds = new Set<string>();
   private readonly conversations: Conversations;
   private readonly images: ImagePreparation;
   private readonly commands: CommandHandler;
+  private readonly groupMemory: GroupMemory;
   private readonly batches: MessageBatches;
   private readonly timers: ScheduledReplies;
   readonly delegations: Delegations;
@@ -47,14 +50,16 @@ export class Harness {
       drawing,
       this.timers,
     );
+    this.groupMemory = new GroupMemory(config.tools, ports, this.background);
     const gate = new InterestGate(
       config, ports, this.conversations, this.images, this.drawings,
       (turn, signal) => chat.respond(turn, signal),
+      this.groupMemory,
     );
     this.batches = new MessageBatches(config, ports, this.conversations, this.images, (turn, signal) =>
       gate.run(turn, signal, (group, id, run) => {
         if (this.scheduler.pendingCount >= maxWaiting) this.batches.overloaded(group);
-        else this.scheduler.enqueue('direct', group, [id], run);
+        else this.scheduler.schedule('direct', group, [id], run, {captured:true});
       }),
     );
   }
@@ -94,7 +99,7 @@ export class Harness {
     const { groupId } = message;
     message.isSelf ||= message.userId === this.config.botId;
     const key = JSON.stringify([groupId, message.id]);
-    if (this.commandIds.has(key)) return { status: 'duplicate' };
+    if (this.withdrawn.has(key) || this.commandIds.has(key)) return { status: 'duplicate' };
     const command = parseCommand(message);
     if (command) {
       if (message.isSelf) return { status: 'self' };
@@ -115,8 +120,25 @@ export class Harness {
     return this.batches.accept(message, prepare, drawAccess);
   }
 
-  runScheduled(job: TimedJob, signal: AbortSignal, save: (text: string) => void) {
-    return this.timers.run(job, signal, save);
+  runScheduled(job: TimedJob, signal: AbortSignal, save: (text: string) => void, beginEffect?:()=>void) {
+    return this.timers.run(job, signal, save, beginEffect);
+  }
+
+  withdraw(groupId:string,messageId:string,userId?:string) {
+    this.groupMemory.withdraw(groupId);
+    const {ids,mayContain:inMemory}=this.conversations.withdraw(groupId,messageId);
+    const mayContain=(trigger:string)=>inMemory(trigger) ||
+      !!this.ports.archive?.references(groupId,trigger,messageId);
+    for (const id of ids) {
+      this.withdrawn.add(JSON.stringify([groupId,id]));
+      if (this.withdrawn.size>4096) this.withdrawn.delete(this.withdrawn.values().next().value!);
+      this.batches.withdraw(groupId,id,mayContain);
+      this.mentions?.scheduler.cancelSource(groupId,id,mayContain,true);
+      this.images.scheduler.cancelSource(groupId,id);
+      this.background.cancelSource(groupId,id,mayContain,true);
+      this.drawings.withdraw(groupId,id);
+    }
+    if (userId) this.ports.schedules?.withdraw(groupId,messageId,userId);
   }
 
   forget(groupId: string) {
@@ -125,12 +147,12 @@ export class Harness {
   }
 
   async flush() {
-    this.batches.flush();
-    // Silent vision can submit a captioned turn back to the foreground.
+    // A gate already running at flush time can still create a supplement window.
     do {
+      this.batches.flush();
       await this.scheduler.idle();
       await Promise.all([this.images.scheduler.idle(), this.mentions?.scheduler.idle()]);
-    } while (this.scheduler.busy || this.images.scheduler.busy || this.mentions?.scheduler.busy);
+    } while (this.batches.busy || this.images.scheduler.busy || this.mentions?.scheduler.busy);
     await Promise.all([this.background.idle(), this.drawings.idle()]);
     // A delivered drawing may have queued a silent fallback description.
     await this.images.scheduler.idle();

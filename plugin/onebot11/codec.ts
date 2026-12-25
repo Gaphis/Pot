@@ -32,6 +32,21 @@ function allowed(config: Settings, kind: string, peer: string) {
   return kind === 'private' && config.friends.includes(peer);
 }
 
+const recallEvent=z.object({
+  post_type:z.literal('notice'), notice_type:z.enum(['group_recall','friend_recall']),
+  self_id:id, user_id:id, message_id:id, group_id:id.optional(),
+});
+
+export function decodeRecall(config:Settings,frame:unknown) {
+  const notice=recallEvent.safeParse(frame).data;
+  if (!notice || notice.self_id!==config.selfId) return;
+  const group=notice.notice_type==='group_recall';
+  const kind=group ? 'group' : 'private';
+  const peer=group ? notice.group_id : notice.user_id;
+  if (!peer || !allowed(config,kind,peer)) return;
+  return {groupId:['ob11',config.selfId,kind,peer].join(':'),messageId:notice.message_id,userId:notice.user_id};
+}
+
 export function decode(config: Settings, frame: unknown): Message | undefined {
   const parsed = event.safeParse(frame);
   if (!parsed.success) return;

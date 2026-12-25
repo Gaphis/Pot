@@ -200,7 +200,7 @@ test('confirmed QQ delivery survives a network retry for groups and DMs, without
   await bot.action('send-mode', { enabled: true });
   receive('group', 'm1', 'G');
   receive('group', 'other', 'outside');
-  await new Promise(resolve => setImmediate(resolve));
+  await bot.live.flush();
   await connections[0].hooks.failed('network', true);
   t.mock.timers.tick(2000);
   await connections[1].hooks.failed('network', true);
@@ -210,7 +210,7 @@ test('confirmed QQ delivery survives a network retry for groups and DMs, without
   receive('group', 'm1', 'G');
   receive('group', 'm2', 'G');
   receive('friend', 'm3', 'F');
-  await new Promise(resolve => setImmediate(resolve));
+  await bot.live.flush();
   assert.deepEqual(sent, [['qq:20001:group:G', 'm1'], ['qq:20001:group:G', 'm2'], ['qq:20001:friend:F', 'm3']]);
   assert.deepEqual(bot.snapshot().counts, { received: 4, replies: 3, sent: 3 });
   await bot.action('send-mode', { enabled: false });

@@ -27,7 +27,7 @@ import { offlineCodex } from './codex-fixture.mjs';
 import { fixture } from './voice-fixture.mjs';
 
 const {decode,getDuration}=createRequire(new URL('../../bin/package.json',import.meta.url))('silk-wasm');
-const config=loadConfig(new URL('../../config/harness.json',import.meta.url));
+const config={ ...loadConfig(new URL('../../config/harness.json',import.meta.url)), directWindowMs: 0 };
 const room='qq:123:group:G';
 const signal=()=>AbortSignal.timeout(5000);
 function folder(t){

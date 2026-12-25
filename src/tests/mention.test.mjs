@@ -11,7 +11,7 @@ import {MentionAgent,mentionContextTokens} from '../../bin/harness/mention.js';
 import {ModelContexts} from '../../bin/admin/model-contexts.js';
 import {UsageMeter} from '../../bin/harness/usage.js';
 
-const cfg=loadConfig(new URL('../../config/harness.json',import.meta.url));
+const cfg={ ...loadConfig(new URL('../../config/harness.json',import.meta.url)), directWindowMs: 0 };
 const group='qq:123:group:local';
 const other='qq:123:group:other';
 const question=(id,text,extra={})=>({id,groupId:group,userId:'alice',text,mentionedBot:true,...extra});
@@ -19,7 +19,7 @@ const chat=(id,text,extra={})=>question(id,text,{mentionedBot:false,...extra});
 const mainTarget={provider:'openai-codex',model:'primary',ready:true,reasoning:'none',images:true,search:false};
 const specialist={...mainTarget,model:'analyst',reasoning:'low'};
 const json=payload=>({text:JSON.stringify(payload)});
-function setup({analysis,store,selection=specialist,permission=()=>true}={}){
+function setup({analysis,store,selection=specialist,permission=()=>true,directWindowMs=0}={}){
   const sent=[],requests=[],reports=[],meter=new UsageMeter();
   const models=new ModelRouter(cfg,'deepseek',{'openai-codex':{async complete(r,target){
     const data=JSON.parse(r.content);
@@ -32,7 +32,7 @@ function setup({analysis,store,selection=specialist,permission=()=>true}={}){
     return json({text:'回复 '+data.triggerIds.at(-1)});
   }}},e=>meter.record(e),{...mainTarget,agents:{mention:selection}});
   const mentions=new MentionAgent(models,cfg,store?g=>store.open(g,'mention'):undefined,(...args)=>reports.push(args));
-  const host=new Harness(cfg,{models,mentions,gateOnly:g=>permission(g)?undefined:'read-only',
+  const host=new Harness({...cfg,directWindowMs},{models,mentions,gateOnly:g=>permission(g)?undefined:'read-only',
     openHistory:store?.open.bind(store),output:{async send(reply){sent.push(reply);}}});
   return {host,mentions,requests,sent,reports,meter,models};
 }
@@ -247,4 +247,17 @@ test('a delayed mention reuses the persisted Main session when the admitted pref
   assert.equal(main.id,id);
   assert.deepEqual(main.data.messages.map(m=>m.text),['原话','回复 start','然后呢']);
   await reopened.flush();
+});
+
+test('mention analysis receives the complete merged question separately from earlier evidence', async()=>{
+  const {host,requests}=setup({directWindowMs:3000});
+  host.receive(chat('background','周六下午三点聚会'));
+  await host.flush();
+  host.receive(question('start','刚才说的是'));
+  host.receive(chat('end','几点来着？'));
+  await host.flush();
+  const analysis=requests.find(r=>r.role==='mention');
+  assert.deepEqual(analysis.data.triggerIds,['start','end']);
+  assert.deepEqual(analysis.data.recentIds,['background']);
+  assert.deepEqual(requests.find(r=>r.role==='main').data.triggerIds,['start','end']);
 });

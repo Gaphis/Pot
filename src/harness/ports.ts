@@ -22,7 +22,7 @@ import type { DrawingQueues, DrawingProviders } from './drawings.js';
 // Integrations supplied at the composition boundary. Each handler depends
 // on a projection of this interface, never on the Harness itself.
 export interface HarnessPorts {
-  models: Pick<ModelRouter, 'mainModelKey' | 'ready' | 'availableModels' | 'roleReady' | 'ask' | 'drawingText'>;
+  models: Pick<ModelRouter, 'mainModelKey' | 'ready' | 'availableModels' | 'roleReady' | 'ask' | 'drawingText' | 'refreshGroup'>;
   schedules?: ScheduledTasks;
   mentions?: MentionAgent;
   onlineSince?: () => number;
@@ -31,6 +31,8 @@ export interface HarnessPorts {
   onVoiceFallback?: (group: string, reason: string) => void;
   repeatImage?: Original;
   messages?: MessageStore;
+  archive?: Pick<import('./group-archive.js').GroupArchive, 'quote' | 'references' | 'groupProfile' | 'prepareGroup' | 'commitGroup'>;
+  archivedImages?: (source: Message, digests: (string | undefined)[]) => Message | undefined;
   mainHistories?: Map<string, GateHistory>;
   gateHistories?: Map<string, GateHistory>;
   openHistory?: (groupId: string, role: Timeline) => GateHistory;
@@ -43,7 +45,7 @@ export interface HarnessPorts {
     progress: (value: WebProgress) => void,
   ) => Promise<WebEvidence>;
   researchInChat?: boolean;
-  researchAvailable?: ()=>boolean;
+  researchAvailable?: (direct?:boolean)=>boolean;
   profiles?: ProfileStore;
   memory?: MemoryWriter;
   tools?: import('./main-tools.js').MainToolRegistry;
@@ -75,6 +77,7 @@ export const maxWaiting = 32;
 
 export interface Turn {
   context: ContextInput;
+  waitForMore?: () => boolean;
   access: ReadonlyMap<Message, DrawAccess>;
   repeated: (message: Message) => boolean;
 }

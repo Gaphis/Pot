@@ -178,3 +178,30 @@ test('local WebSocket reuses one connection, correlates echoes and does not retr
   // The earlier failed delivery still controls the CLI's exit status.
   assert.equal((await peer.closed)[0], 1);
 });
+
+test('OneBot dispatches only authorized group and private recalls, then detects missing pongs',async t=>{
+  t.mock.timers.enable({apis:['setInterval']});
+  const notices=[];
+  let pings=0,closed=0;
+  const socket=Object.assign(new EventEmitter(),{readyState:1,ping(){pings++;},terminate(){closed++;this.emit('close');}});
+  OneBot.attach(config,socket,()=>assert.fail('not a message'),undefined,(...v)=>notices.push(v));
+  const notice=fields=>socket.emit('message',JSON.stringify({
+    post_type:'notice',self_id:900,group_id:3,user_id:5,message_id:-13,notice_type:'group_recall',...fields,
+  }));
+  notice({self_id:1});
+  notice({group_id:4});
+  notice({notice_type:'friend_recall',user_id:1});
+  notice({notice_type:'invalid'});
+  notice({});
+  notice({notice_type:'friend_recall',group_id:undefined});
+  assert.deepEqual(notices,[['ob11:900:group:3','-13','5'],['ob11:900:private:5','-13','5']]);
+  t.mock.timers.tick(30000);
+  socket.emit('pong');
+  t.mock.timers.tick(30000);
+  t.mock.timers.tick(30000);
+  assert.equal(closed,0);
+  t.mock.timers.tick(30000);
+  assert.equal(closed,1);
+  t.mock.timers.tick(30000);
+  assert.equal(pings,3);
+});

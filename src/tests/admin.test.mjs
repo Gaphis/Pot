@@ -25,6 +25,11 @@ async function instance(t, extra = [], fixture = false, terminal = false) {
   }
   symlinkSync(root + 'bin/node_modules', cwd + '/bin/node_modules', 'junction');
   writeFileSync(cwd + '/config/qq-network.json', '{"proxy":"direct"}');
+  if (fixture) {
+    // These transport tests wait for individual deliveries, independent of the collection clock.
+    const defaults = JSON.parse(readFileSync(cwd + '/config/harness.defaults.json','utf8'));
+    writeFileSync(cwd + '/config/harness.json', JSON.stringify({...defaults, directWindowMs:25}));
+  }
   if (fixture === 'supervisor') {
     writeFileSync(cwd + '/local-bridge.mjs', [
       "import {createInterface} from 'node:readline';",
@@ -258,7 +263,7 @@ test('local console enforces origin, validates allowlists and exposes only live 
   assert.equal(s.usage.session.totalTokens, 0);
   assert.equal(s.usage.session.hitRate, null);
   assert.equal(s.modelReady, false);
-  assert.deepEqual(s.aggregation, {windowMs:3000,maxBatch:25,maxWaitMs:15000});
+  assert.deepEqual(s.aggregation, {windowMs:15000,maxBatch:20,maxWaitMs:15000,directWindowMs:3000,maxDirectWaitMs:9000});
   assert.deepEqual(Object.keys(s.entries), ['live','log']);
   assert.equal((await raw('simulate', { kind: 'mention', text: 'Pot' })).status, 400);
   assert.equal((await raw('clear', { channel:'test' })).status, 400);

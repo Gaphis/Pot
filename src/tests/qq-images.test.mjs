@@ -18,7 +18,7 @@ import { PiProvider } from '../../bin/harness/pi-provider.js';
 import { loadConfig } from '../../bin/harness/config.js';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
-const config = loadConfig(root + 'config/harness.json');
+const config = { ...loadConfig(root + 'config/harness.json'), directWindowMs: 0 };
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64');
 const url = 'https://multimedia.nt.qq.com.cn/download?rkey=private-test-parameter';
 const source = { id:'x',url };

@@ -213,6 +213,22 @@ export class ImageCache {
   }
 
   // Outgoing drawings and newly quoted originals need bytes, not a vision call.
+  // An archive link never renews the lifetime of the original. Keep gaps in an
+  // album so the second image cannot accidentally become the first.
+  archivedImages(source: Message, digests: (string | undefined)[]) {
+    this.prune();
+    const files = new Map<string, string>();
+    const attachments = digests.map((digest, index) => {
+      const id = 'quote-' + index;
+      if (digest && this.items.has(digest)) files.set(id, digest);
+      return {id, kind: 'image'};
+    });
+    if (!files.size) return;
+    const message = {...source, id:'archive-' + source.id, text:'', attachments};
+    this.bindings.set(message, files);
+    return message;
+  }
+
   async rememberDrawing(bytes:Buffer) {
     if(!imageType(bytes))throw new Error('Invalid drawing');
     const digest=fingerprint(bytes);

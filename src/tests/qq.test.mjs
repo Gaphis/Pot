@@ -304,7 +304,7 @@ test('private-only mode replies to new approved DMs and never to groups, unknown
   pm('new','F1');
   const {peer,message} = translate('123','GROUP_AT_MESSAGE_CREATE',example);
   hooks.receive(peer,message);
-  await new Promise(resolve=>setImmediate(resolve));
+  await panel.live.flush();
   assert.deepEqual(delivered,['new']);
   assert.equal(panel.snapshot().counts.sent,1);
   assert.equal(panel.snapshot().counts.replies,1);
@@ -360,14 +360,14 @@ test('observation is independent from sending, even for mentions, positive gates
   push(g,'observe','111');
   push(g,'observe','111');
   push('G1','normal','hello');
-  await new Promise(resolve=>setImmediate(resolve));
+  await panel.live.flush();
   assert.deepEqual(calls,[['111','interest'],['hello','interest'],['hello','main']]);
   assert.deepEqual(sent,['qq:123:group:G1']);
   t.mock.timers.enable({apis:['setTimeout']});
   push(g,'m2','quiet',false);
   push(g,'m3','batch',false);
   await panel.action('send-mode',{enabled:false});
-  t.mock.timers.tick(3000);
+  t.mock.timers.tick(15000);
   await new Promise(resolve=>setImmediate(resolve));
   const state = panel.snapshot();
   const { label } = state.observations[0];

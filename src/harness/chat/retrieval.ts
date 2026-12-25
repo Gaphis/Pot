@@ -39,7 +39,7 @@ export class Retrieval {
     const { models, profiles, search } = this.ports;
     const { history, ask: askMain, send } = continuation;
     const assignment = { message: last, sourceIds: context.triggers.map((m) => m.id), send, allowed };
-    const internal=(context.tools ?? mainTools).resolve(context,this.policy,models.mainModelKey,true);
+    const internal=(context.tools ?? mainTools).resolve(context,this.policy,()=>models.mainModelKey,true);
     const plan = context.detailEnabled && internal.has('inspect_image')
       ? planImages(sources, decision.imageQuery, context.triggers)
       : undefined;
@@ -48,20 +48,24 @@ export class Retrieval {
     const legacy = context.webEnabled && decision.webQuery != null && this.ports.web;
     const image = plan?.action === 'inspect';
     const gather = async (abort: AbortSignal, progress?: Progress) => {
-      const run = (name:'inspect_image'|'recall_memory', work:()=>Promise<void>) =>
-        internal.bind({name,arguments:{}}).invoke({
+      const run = async (name:'inspect_image'|'recall_memory', work:(valid:()=>boolean)=>Promise<void>) => {
+        const invocation=internal.bind({name,arguments:{}});
+        const valid=()=>!abort.aborted && allowed() && invocation.active();
+        if (!valid()) return;
+        await invocation.invoke({
           groupId,triggers:context.triggers,signal:abort,allowed,
-          actions:{[name]:async()=>{await work();return 'observed' as const;}},
+          actions:{[name]:async()=>{await work(valid);return 'observed' as const;}},
         });
+      };
       if (plan && this.ports.inspect &&
           (plan.action !== 'skip' || sources.some(s=>s.trigger && context.triggers.includes(s.trigger)))) {
-        await run('inspect_image',async()=>{
+        await run('inspect_image',async valid=>{
           if (plan.action === 'inspect') {
             progress?.('image');
             await this.images.prepareOnce(plan.message, abort);
           }
           abort.throwIfAborted();
-          if (allowed()) context.detail = await this.ports.inspect!(last, plan, abort);
+          if (valid()) context.detail = await this.ports.inspect!(last, plan, abort);
         });
       }
       abort.throwIfAborted();
@@ -70,16 +74,16 @@ export class Retrieval {
         context.web = await legacy(groupId, decision.webQuery!, abort);
       }
       abort.throwIfAborted();
-      if (internal.has('recall_memory') && (memory || profiles)) await run('recall_memory',async()=>{
+      if (internal.has('recall_memory') && (memory || profiles)) await run('recall_memory',async valid=>{
         if (memory) progress?.('memory');
         if (lookup) {
           const retrieval = await models.ask('rag', context, abort);
           const query = retrieval.text.trim().slice(0, 256);
           abort.throwIfAborted();
-          if (query && allowed()) context.evidence = await search!.search(groupId, query, abort);
+          if (query && valid()) context.evidence = await search!.search(groupId, query, abort);
         }
         abort.throwIfAborted();
-        if (allowed()) context.profile = await profiles?.get(
+        if (valid()) context.profile = await profiles?.get(
           groupId,userId,context.profileEnabled ? (decision.needRag ? 2 : 1) : decision.needRag ? 1 : 0,
           last.text,recentRefs,
         );
@@ -88,7 +92,7 @@ export class Retrieval {
     const eligible = (task: ResearchTask) => {
       if (
         !permitted(this.policy,groupId,'web_research',models.mainModelKey) ||
-        !this.ports.research || this.ports.researchAvailable?.() === false ||
+        !this.ports.research || this.ports.researchAvailable?.(!!task.url) === false ||
         !context.researchEnabled ||
         context.web ||
         !webQuery.safeParse(task.prompt).success
@@ -98,6 +102,7 @@ export class Retrieval {
       return context.triggers.some((m) => !m.clipped && includesPage(m.text, task.url!));
     };
     const delegate = (name: string, acknowledgement: string, web?: ResearchTask) => {
+      const provider=this.policy.providers.web_research ?? 'pi';
       const view = history.fork(context.triggers);
       return this.delegations.submit(
         {
@@ -115,6 +120,9 @@ export class Retrieval {
               progress(task.url ? 'fetch' : 'search');
               return this.ports.research!(groupId, task, abort, (value) => progress(value.stage, value));
             };
+            // Never forward a previously acknowledged query to a newly selected service.
+            if (web && !web.url && provider!==(this.policy.providers.web_research ?? 'pi'))
+              return [{type:'text',text:'搜索服务已切换，这次查询已取消。需要的话请重新发起。'}];
             if (web) context.web = await research(web);
             progress('writing');
             let final = await askMain(view, abort, true);

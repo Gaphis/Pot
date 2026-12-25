@@ -17,7 +17,7 @@ import {Controller} from '../../bin/admin/controller.js';
 import {ModelContexts} from '../../bin/admin/model-contexts.js';
 import {translate,QQGateway} from '../../bin/plugin/qq/gateway.js';
 const root=fileURLToPath(new URL('../../',import.meta.url));
-const config=loadConfig(root+'config/harness.json');
+const config={ ...loadConfig(root+'config/harness.json'), directWindowMs: 0 };
 const group='qq:123:group:G';
 const now=Date.now(), six=6*3600000;
 const uid='member-A';

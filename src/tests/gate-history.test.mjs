@@ -9,7 +9,7 @@ import { ModelRouter } from '../../bin/harness/models.js';
 import { requestSchema } from '../../bin/bridge/protocol.js';
 import { gate } from './role-fixtures.mjs';
 
-const config = loadConfig(new URL('../../config/harness.json',import.meta.url));
+const config = { ...loadConfig(new URL('../../config/harness.json',import.meta.url)), maxBatch: 25 };
 const msg = (groupId,id,text) => messageSchema.parse({groupId,id:String(id),text,userId:'u',timestamp:1});
 const system = '门控规则'.repeat(25);
 const budget = config.gateContextTokens;

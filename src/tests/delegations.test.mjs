@@ -7,7 +7,7 @@ import {Harness} from '../../bin/harness/harness.js';
 import {ModelRouter} from '../../bin/harness/models.js';
 import {WebAgent} from '../../bin/harness/web.js';
 
-const config=loadConfig(new URL('../../config/harness.json',import.meta.url));
+const config={ ...loadConfig(new URL('../../config/harness.json',import.meta.url)), directWindowMs: 0 };
 const url='https://example.org/guide';
 const message=(id,extra={})=>({id,groupId:'room',userId:'alice',text:'问题'+id,mentionedBot:true,...extra});
 const ack='我去核对一下最新版本。';
@@ -218,3 +218,30 @@ test('drawing preflight and caption generation do not own the only interactive s
   await host.flush();
   assert.equal(sent.at(-1).sequence,2);
 });
+
+test('recall cancels a delegated source, ignores unrelated notices and preserves other buffered messages',
+  {timeout:4000},async()=>{
+    const started=Promise.withResolvers(),finish=Promise.withResolvers();
+    const {host,sent,calls}=fixture({research:async(_,task,signal)=>{
+      started.resolve(signal);
+      await finish.promise;
+      return {status:'found',summary:'must not send',sources:[]};
+    }});
+    host.receive(message('web-target'));
+    const active=await started.promise;
+    host.receive(message('later',{mentionedBot:false}));
+    host.receive(message('keep',{mentionedBot:false}));
+    host.withdraw('room','unknown');
+    host.withdraw('other','web-target');
+    host.withdraw('room','later');
+    assert.equal(active.aborted,false);
+    host.withdraw('room','web-target');
+    assert.equal(active.aborted,true);
+    finish.resolve();
+    await host.flush();
+    assert.equal(sent.filter(r=>r.replyToId==='web-target').length,1);
+    assert.equal(host.messages.get('room','later'),undefined);
+    assert.ok(calls.some(c=>c.id==='keep'));
+    assert.ok(!calls.some(c=>c.id==='later'));
+    assert.doesNotMatch(JSON.stringify(host.gateHistories.get('room').snapshot()),/问题web-target|问题later/);
+  });

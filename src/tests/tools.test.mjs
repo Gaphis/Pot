@@ -18,7 +18,7 @@ import { fixture } from './voice-fixture.mjs';
 import { tool } from './tool-fixtures.mjs';
 import { gate } from './role-fixtures.mjs';
 
-const config=()=>loadConfig(new URL('../../config/harness.json',import.meta.url));
+const config=()=>({...loadConfig(new URL('../../config/harness.json',import.meta.url)),directWindowMs:0});
 const groupId='qq:123:group:demo';
 const input={kind:'direct',triggers:[{id:'a',groupId,userId:'alice',text:'hello',attachments:[],timestamp:Date.now()}]};
 const controller=()=>({groupId,allowed:()=>true,signal:AbortSignal.timeout(2000),actions:{},triggers:input.triggers});
@@ -439,4 +439,108 @@ test('direct tool settings save preserves allow rules, scopes changes and clears
   manager.save({version,disabled:[],providers:{reply_voice:''}});
   assert.deepEqual(policy.providers,{});
   assert.deepEqual(JSON.parse(readFileSync(file)),{tools:policy,extra:'keep'});
+});
+
+test('non-cooperative tools release foreground and worker slots on timeout without late delivery', {timeout:3000},async t=>{
+  const late=Promise.withResolvers();
+  const foreground=Promise.withResolvers();
+  const fired=[];
+  const controllers=[];
+  const ctx=controller();
+  t.mock.method(AbortSignal,'timeout',()=>{
+    const abort=new AbortController();
+    controllers.push(abort);
+    return abort.signal;
+  });
+  const registry=new ToolRegistry().register({...definition,timeoutMs:500,execute:({value})=>{
+    if (value==='slow') return foreground.promise;
+    return {kind:'defer',name:'test',acknowledgement:'ok',run:async(_,progress)=>{
+      await late.promise;
+      progress('sending');
+      return [];
+    }};
+  }});
+  const bind=value=>registry.resolve(input,toolPolicy.parse({}),'m').bind({name:'demo',arguments:{value}});
+  const first=assert.rejects(bind('slow').invoke(ctx),{name:'TimeoutError'});
+  controllers.at(-1).abort(new DOMException('timeout','TimeoutError'));
+  await first;
+  const task=await bind('worker').invoke(ctx);
+  const worker=assert.rejects(task.run(ctx.signal,step=>fired.push(step)),{name:'TimeoutError'});
+  controllers.at(-1).abort(new DOMException('timeout','TimeoutError'));
+  await worker;
+  foreground.reject(Error('late rejection'));
+  late.resolve();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(fired,[]);
+});
+
+test('a changed model rechecks queued internal work and strips previously acquired evidence',async()=>{
+  const cfg=config(),requests=[],lookups=[];
+  const A={provider:'deepseek',model:'a',reasoning:'none',images:true,ready:true,search:false};
+  const B={...A,model:'b'};
+  cfg.tools.byModel['deepseek/b']={deny:['recall_memory','inspect_image','web_research']};
+  const providers={deepseek:{async complete(req,target){
+    if(req.role==='interest')return gate(true,'直接请求',true);
+    requests.push([target.model,req.content]);
+    return {text:'{"text":"ok"}'};
+  }}};
+  const models=new ModelRouter(cfg,'deepseek',providers,undefined,A);
+  const block=Promise.withResolvers();
+  const bot=new Harness(cfg,{models,profiles:{get:async()=>{lookups.push(true);return 'sensitive';}},
+    output:{async send(){}}});
+  bot.background.schedule('direct',groupId,[],async()=>{await block.promise;return 'observed';});
+  bot.receive({...input.triggers[0],mentionedBot:true});
+  await bot.scheduler.idle();
+  assert.ok(bot.background.pendingCount);
+  models.refreshPi(B,providers);
+  block.resolve();
+  await bot.flush();
+  assert.deepEqual(lookups,[]);
+  await models.ask('main',{...input,detailEnabled:true,profileEnabled:true,profile:'sensitive',
+    detail:{basis:'sensitive'},evidence:[{text:'sensitive',sourceIds:['msg']}],
+    web:{summary:'sensitive',sources:[]}},controller().signal);
+  assert.deepEqual(requests.map(r=>r[0]),['b','b']);
+  assert.doesNotMatch(JSON.stringify(requests),/sensitive/);
+});
+
+test('management tool grants are confined to the requested schedule mutation',()=>{
+  const tools=createMainTools().register({...definition,phases:['schedule'],execute:()=>assert.fail()});
+  const turn={...input,scheduleEnabled:true,scheduleFeedback:{action:'list',purpose:'cancel'}};
+  const policy=toolPolicy.parse({});
+  assert.deepEqual(tools.resolve(turn,policy,'m').specs.map(t=>t.name),['schedule_cancel']);
+  for (const action of ['create','cancel','update','result'])
+    assert.equal(tools.resolve({...turn,scheduleFeedback:{action}},policy,'m').specs,undefined);
+});
+
+test('direct page reading does not require search and a queued query never changes provider',async()=>{
+  const cfg=config(),sent=[],calls=[],requests=[];
+  const url='https://example.org/docs';
+  const models=new ModelRouter(cfg,'deepseek',{deepseek:{async complete(req){
+    if (req.role==='interest')return gate(true,'直接请求');
+    const data=JSON.parse(req.content);
+    requests.push(req.tools?.map(t=>t.name));
+    if (data.web || !req.tools)return {text:'{"text":"ok"}'};
+    return tool('web_research',{prompt:'public docs',...(data.triggerIds[0]==='url' && {url})});
+  }}});
+  let available=false;
+  const bot=new Harness(cfg,{models,researchAvailable:direct=>direct || available,
+    research:async(_,task)=>{calls.push(task);return {status:'empty',sources:[]};},
+    output:{async send(r){sent.push(r);}}});
+  const ask=(id,text)=>bot.receive({...input.triggers[0],id,text,mentionedBot:true});
+  ask('no','hello');
+  await bot.flush();
+  ask('url','read '+url);
+  await bot.flush();
+  assert.deepEqual(requests,[undefined,['web_research'],undefined]);
+  assert.deepEqual(calls,[{prompt:'public docs',url}]);
+  const block=Promise.withResolvers();
+  bot.background.schedule('direct',groupId,[],async()=>{await block.promise;return 'observed';});
+  available=true;
+  ask('queued','lookup');
+  await bot.scheduler.idle();
+  cfg.tools.providers.web_research='searxng';
+  block.resolve();
+  await bot.flush();
+  assert.equal(calls.length,1);
+  assert.match(sent.at(-1).segments[0].text,/切换/);
 });

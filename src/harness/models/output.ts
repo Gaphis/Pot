@@ -14,6 +14,7 @@ export const decisionSchema = z.strictObject({
     .max(2)
     .optional()
     .catch(undefined),
+  defer: z.boolean().optional(),
   reply: z.boolean(),
   interestScore: z.int().min(0).max(10).optional().catch(undefined),
   continueFrom: z.string().min(1).max(64).optional().catch(undefined),

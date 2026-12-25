@@ -53,7 +53,8 @@ async function run() {
   const base = values.onebot && dirname(resolve(values.onebot));
   const destinations = new Set(onebot?.destinations());
   const archive = base ? new GroupArchive(resolve(base, basename(base) === 'config' ? '..' : '.', 'memory'),
-    group => destinations.has(group), () => emit({type:'error',code:'MESSAGE_ARCHIVE'})) : undefined;
+    group => destinations.has(group), () => emit({type:'error',code:'MESSAGE_ARCHIVE'}),config.groupArchive.retentionDays) : undefined;
+  archive?.maintain();
   const schedules=values.onebot && !receiveOnly ?
     new ScheduledTasks(resolve(dirname(values.onebot),'scheduled-tasks.local.sqlite')) : undefined;
   try {
@@ -66,7 +67,7 @@ async function run() {
     const bot = new Harness(config, {
       onlineSince:()=>onlineSince,
       mentions:onebot?new MentionAgent(models,config):undefined,
-      models,schedules, memory: knowledge, search: knowledge,
+      archive, models,schedules, memory: knowledge, search: knowledge,
       messages: onebot ? new InMemoryMessages(256) : undefined,
       output: onebot && archive ? {
         async send(reply, signal) { return archive.sent(reply, await onebot.send(reply, signal)); },
@@ -103,14 +104,17 @@ async function run() {
               onlineSince = Date.now();
               schedules?.bind(onebot.destinations(),bot.runScheduled.bind(bot));
               emit({ type: 'onebot', connected: true, send: values['onebot-send'] });
-            }, controller.signal);
+            }, controller.signal,(group,id,user)=>{
+              archive?.withdraw(group,id);
+              bot.withdraw(group,id,user);
+            });
           } catch (error) {
             if (!(error instanceof BridgeError) || error.code !== 'ONEBOT_DISCONNECTED') throw error;
             if (onlineSince && Date.now() - onlineSince >= 60000) attempt = 0;
             const retryMs = retryDelay(attempt++);
             emit({ type: 'onebot', connected: false, retryMs });
             // Cancel outstanding deliveries, retaining the bounded inbound ID history.
-            schedules?.bind([]);
+            schedules?.bind([],undefined,true);
             await bot.stop();
             await sleep(retryMs, undefined, { signal: controller.signal }).catch(error => {
               if (!controller.signal.aborted) throw error;
@@ -139,6 +143,7 @@ async function run() {
   } finally {
     const { session } = meter.snapshot();
     emit({ type: 'usage', session });
+    archive?.stopMaintenance();
     archive?.close();
     await schedules?.close();
     await pi?.close();

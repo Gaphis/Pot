@@ -8,7 +8,7 @@ import { InputError } from './transport/lifecycle.js';
 const archiveSettings=configSchema.shape.groupArchive;
 const days=archiveSettings.unwrap().shape.retentionDays.unwrap();
 const update=z.strictObject({previous:days,next:days,confirmed:z.literal(true)});
-const clear=z.strictObject({group:z.string().regex(/^[a-f0-9]{64}$/),confirmed:z.literal(true)});
+const clear=z.strictObject({through:z.int().nonnegative(),group:z.string().regex(/^[a-f0-9]{64}$/),confirmed:z.literal(true)});
 
 export function archiveActions(config:Config, file:string|undefined, archive:GroupArchive,
     room:(key:string)=>string) {
@@ -27,8 +27,10 @@ export function archiveActions(config:Config, file:string|undefined, archive:Gro
       archive.maintain(next);
     },
     'archive-clear': async (input:unknown)=>{
-      const {group}=clear.parse(input);
-      await archive.clear(room(group));
+      const {group,through}=clear.parse(input);
+      const id=room(group);
+      if (through>archive.boundary(id)) throw new InputError('群存档已变化，请重新查询。');
+      await archive.clear(id,through);
     },
   };
 }

@@ -1,3 +1,5 @@
+import type { GroupMemory } from './group-memory.js';
+import { researchMode } from './page-targets.js';
 import { permitted, type ToolPolicy } from '../tools.js';
 import { decisionSchema, structured } from '../agents.js';
 import type { Conversations } from './conversations.js';
@@ -11,6 +13,8 @@ import { TopicInterest, type InterestPolicy } from './topic-interest.js';
 
 type GatePorts = Pick<
   HarnessPorts,
+  | 'archive'
+  | 'archivedImages'
   | 'models'
   | 'profiles'
   | 'profileEnabled'
@@ -34,10 +38,11 @@ export class InterestGate {
   constructor(
     private readonly policy: InterestPolicy & {tools: ToolPolicy},
     private readonly ports: GatePorts,
-    private readonly history: Pick<Conversations, 'gates' | 'admit'>,
+    private readonly history: Pick<Conversations, 'gates' | 'admit' | 'messages'>,
     private readonly images: Pick<ImagePreparation, 'imageParent'>,
     private readonly drawings: Pick<DrawingQueues, 'regularAvailable'>,
     private readonly reply: Respond,
+    private readonly groups: GroupMemory,
   ) {}
 
   async run(turn: Turn, signal: AbortSignal, resume: Resume): Promise<Outcome> {
@@ -54,16 +59,29 @@ export class InterestGate {
       (enabled('schedule_create') || enabled('schedule_list'));
     context.detailEnabled = gateGroup === undefined && enabled('inspect_image') &&
       !!this.ports.inspect && models.roleReady('detail');
-    context.researchEnabled =
-      gateGroup === undefined && enabled('web_research') && this.ports.researchInChat !== false &&
-      !!this.ports.research && this.ports.researchAvailable?.() !== false;
+    if (gateGroup === undefined && enabled('web_research') && this.ports.researchInChat !== false && this.ports.research)
+      Object.assign(context,researchMode(context.triggers,this.ports.researchAvailable));
     context.webEnabled = gateGroup === undefined && enabled('web_research') && !this.ports.research && !!this.ports.web;
     context.drawEnabled =
       gateGroup === undefined && enabled('draw') &&
       (this.ports.canDraw?.(last.groupId) ?? true) &&
       this.drawings.regularAvailable;
+    context.groupProfile = this.groups.read(last.groupId);
+    const quotes = new Map(context.triggers.filter(m => m.unresolvedQuote || m.replyToId)
+      .slice(-4).map(m => [m, this.ports.archive?.quote(m)]));
+    const excerpts = (imageOnly?: typeof last, missingOnly = false) => context.triggers.flatMap(m => {
+      const quote = quotes.get(m);
+      if (!quote || m === imageOnly || (missingOnly && m.replyToId && this.history.messages.get(m.groupId,m.replyToId))) return [];
+      const {images, ...excerpt} = quote;
+      return [{triggerId: shortId(m.id, m.groupId), ...excerpt}];
+    });
+    if (quotes.size) context.archivedQuotes = excerpts(undefined,true);
     const sources = context.detailEnabled
-      ? imageSources(context.triggers, context.recent ?? [], (m) => this.images.imageParent(m))
+      ? imageSources(context.triggers, context.recent ?? [], (m) => {
+          const parent = this.images.imageParent(m);
+          const digests = quotes.get(m)?.images;
+          return parent ?? (digests?.length ? this.ports.archivedImages?.(m, digests) : undefined);
+        })
       : [];
     const imageOptions = sources.length ? sources.map((s) => s.option) : undefined;
     const topicOwner = last.userId;
@@ -75,8 +93,8 @@ export class InterestGate {
     const allowed = () =>
       this.ports.gateOnly?.(last.groupId) === undefined && (this.ports.canReply?.(last.groupId) ?? true);
     const pendingMention =
-      last.mentionedBot && !last.explicit && gateGroup === undefined
-        ? this.ports.mentions?.start(last, allowed)
+      context.triggers.some(m => m.mentionedBot) && !last.explicit && gateGroup === undefined
+        ? this.ports.mentions?.start(last, allowed, context.triggers)
         : undefined;
     const gate = await models
       .ask('interest', { ...context, gateHistory, imageOptions, recentTopics }, signal, gateGroup)
@@ -85,11 +103,18 @@ export class InterestGate {
         throw error;
       });
     const result = gate.decision ?? structured(gate.text, decisionSchema);
+    signal.throwIfAborted();
+    if (result.defer && result.reason !== '明确要求安静' && allowed() && turn.waitForMore?.()) {
+      pendingMention?.cancel?.();
+      return 'deferred';
+    }
+    this.groups.update(last.groupId);
     const selectedIds = result.focus?.length ? new Set(result.focus.map(i => gate.sourceIds[i])) : undefined;
-    const focused = selectedIds ? context.triggers.filter(m => selectedIds.has(m.id)) : context.triggers;
+    const focused = context.kind !== 'direct' && selectedIds ? context.triggers.filter(m => selectedIds.has(m.id)) : context.triggers;
     last = focused.at(-1) ?? last;
-    const linked = last.replyToId || result.continueFrom || result.reason === '延续对话';
-    const quoted = last.replyToId ? shortId(last.replyToId, last.groupId) : undefined;
+    const replyTo = focused.findLast(m => m.userId === last.userId && m.replyToId)?.replyToId;
+    const linked = replyTo || result.continueFrom || result.reason === '延续对话';
+    const quoted = replyTo ? shortId(replyTo, last.groupId) : undefined;
     const recentSelf = linked ? gateHistory?.priorReplies(last, quoted, result.continueFrom) ?? [] : [];
     const interest = (gateHistory?.topics ?? new TopicInterest()).plan(
       this.policy, context.kind, result, quoted, recentSelf,
@@ -120,6 +145,14 @@ export class InterestGate {
     }
 
     if (focused.length) context.triggers = focused;
+    if (quotes.size) {
+      // An inspection request brings back its finding, not unrelated text
+      // adjacent to a picture that never entered Main's conversation.
+      const query = decision.imageQuery;
+      const target = query && typeof query === 'object' ? sources[query.source - 1] : undefined;
+      context.archivedQuotes = excerpts(target?.option.from === 'quote' ? target.trigger : undefined);
+    }
+    if (context.researchEnabled) Object.assign(context,researchMode(context.triggers,this.ports.researchAvailable));
     const { groupId, userId } = last;
     // Topic references are local to the speaker who owned the gate options.
     const recentRefs =

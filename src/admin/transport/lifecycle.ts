@@ -64,6 +64,6 @@ export interface TransportContext {
   state: Connection;
   events: AdminEvents;
   access: ConversationAccess;
-  chat: Pick<ChatSession, 'history' | 'receive' | 'recordVoice' | 'start' | 'live' | 'sync' | 'forget' | 'forgetSchedules' | 'cancelGroups'>;
+  chat: Pick<ChatSession, 'history' | 'receive' | 'withdraw' | 'recordVoice' | 'start' | 'live' | 'sync' | 'forget' | 'forgetSchedules' | 'cancelGroups'>;
   disconnect: (reason?: string, resume?: () => void) => Promise<void>;
 }

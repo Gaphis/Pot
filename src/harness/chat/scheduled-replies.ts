@@ -5,7 +5,7 @@ import { answerSchema, structured, type ContextInput } from '../agents.js';
 import { messageSchema, type Message, type Segment } from '../contracts.js';
 import type { Conversations } from './conversations.js';
 import { GateHistory } from '../gate-history.js';
-import { pagesIn, includesPage } from './page-targets.js';
+import { pagesIn, includesPage, researchMode } from './page-targets.js';
 import type { HarnessPorts } from '../ports.js';
 import type { Scheduler } from '../scheduler.js';
 import type { TimedJob } from '../scheduled-tasks.js';
@@ -77,6 +77,7 @@ export class ScheduledReplies {
         const answer = await follow(feedback, manage);
         if (!answer.tool) return clean(answer.text) ? answer.text : manage ? clarification : feedback.message;
         if (!manage) return clarification;
+        if (answer.tool.name!=='schedule_'+feedback.purpose) return clarification;
         await answer.tool.invoke({
           groupId:sender.groupId,triggers:context.triggers,signal,allowed,
           actions:{schedule:async tool=>{
@@ -115,7 +116,7 @@ export class ScheduledReplies {
 
   // Scheduled turns have no authority to impersonate a new QQ message.
   // Only explicitly scheduled tools can run, followed by a text-only result if needed.
-  private async timedAnswer(job: TimedJob, signal: AbortSignal):Promise<Segment[]> {
+  private async timedAnswer(job: TimedJob, signal: AbortSignal, beginEffect:()=>void):Promise<Segment[]> {
     const message = messageSchema.parse({
       id: job.id,
       groupId: job.groupId,
@@ -130,7 +131,7 @@ export class ScheduledReplies {
       triggers: [message],
       tools:this.ports.tools,
       scheduled: true,
-      researchEnabled: !!this.ports.research && this.ports.researchAvailable?.() !== false,
+      ...(this.ports.research && researchMode([message],this.ports.researchAvailable)),
     };
     const ask = async ():Promise<MainAnswer> => {
       signal.throwIfAborted();
@@ -139,6 +140,7 @@ export class ScheduledReplies {
     };
     let answer = await ask();
     if (answer.tool) {
+      beginEffect();
       const allowed=()=>this.ports.gateOnly?.(job.groupId)===undefined && (this.ports.canReply?.(job.groupId) ?? true);
       const segments=await backgroundTool(answer.tool,context,signal,allowed,{
         research:async task=>{
@@ -157,7 +159,7 @@ export class ScheduledReplies {
     return [{type:'text',text:answer.text}];
   }
 
-  async run(job: TimedJob, signal: AbortSignal, save: (text: string) => void) {
+  async run(job: TimedJob, signal: AbortSignal, save: (text: string) => void, beginEffect:()=>void=()=>{}) {
     const { groupId } = job;
     const check = () => {
       signal.throwIfAborted();
@@ -169,7 +171,7 @@ export class ScheduledReplies {
     if (job.kind === 'agent') {
       const work = this.background.schedule('direct', groupId, [], async (abort) => {
         check();
-        segments = await this.timedAnswer(job, AbortSignal.any([signal, abort]));
+        segments = await this.timedAnswer(job, AbortSignal.any([signal, abort]),beginEffect);
         return 'observed';
       });
       const stop = () => this.background.cancel(work.id);

@@ -6,6 +6,7 @@ function row(item) {
   const entry = element('div', '', 'archiveRow');
   const sender = item.sender ?? '机器人';
   const meta = [prettyDate(item.at), sender, item.id.slice(0,10)];
+  if (item.withdrawn) meta.push('已撤回');
   if (item.reply) meta.push('回复 ' + item.reply.slice(0,10));
   if (item.mentioned) meta.push('@机器人');
   entry.append(element('small', meta.join(' · ')));
@@ -24,7 +25,8 @@ export function archivePanel({ scopeTitle },client) {
   const rows = $('archiveRows'), status = $('archiveStatus'), older = $('archiveOlder');
   const latest = $('archiveLatest');
   const days=$('archiveDays'),save=$('archiveSave');
-  let signature, before, pending, currentDays;
+  const remove=$('archiveClear');
+  let signature, before, pending, currentDays, boundary;
   days.oninput=()=>{save.disabled=!days.value || Number(days.value)===currentDays;};
   $('archiveSettings').onsubmit=async e=>{
     e.preventDefault();
@@ -34,18 +36,22 @@ export function archivePanel({ scopeTitle },client) {
         !confirm('将清理全部群中超过 '+next+' 天的消息记录，包括已撤权和已退出的群。操作不可撤销，确认继续？')) return;
     await client.act('archive-retention',{previous:currentDays,next,confirmed:true},'保留设置已保存');
   };
-  $('archiveClear').onclick=async()=>{
+  remove.onclick=async()=>{
     const group=select.value;
+    if (!boundary || boundary.group!==group) return;
+    const through=boundary.through;
     const name=select.options[select.selectedIndex]?.textContent ?? '';
-    if (!group || !confirm('确定清空「'+name+'」的全部本机消息存档？包括搜索结果之外的记录。画像和模型上下文不受影响。操作不可撤销。')) return;
+    if (!group || !confirm('确定清空「'+name+'」截至本次查询时的本机消息存档？包括搜索结果之外的记录。相关自动群画像将同步移除，人工编辑区、成员画像和模型上下文保留。操作不可撤销。')) return;
     clear();
-    if (await client.act('archive-clear',{group,confirmed:true},'所选群存档已清空') && group===select.value)
+    if (await client.act('archive-clear',{group,through,confirmed:true},'所选群存档已清空') && group===select.value)
       await read();
   };
   function clear() {
     pending?.abort();
     pending = undefined;
     before = undefined;
+    boundary=undefined;
+    remove.disabled=true;
     rows.replaceChildren();
     older.hidden = latest.hidden = true;
     status.textContent = '';
@@ -53,6 +59,7 @@ export function archivePanel({ scopeTitle },client) {
   async function read(cursor) {
     clear();
     if (!panel.open) return;
+    $('groupProfilePath').textContent = select.value ? 'memory/groups/' + select.value + '/group.md' : '';
     if (!select.value) {
       status.textContent = '当前没有允许读取的群聊。';
       return;
@@ -72,6 +79,8 @@ export function archivePanel({ scopeTitle },client) {
       rows.replaceChildren(...data.items.map(row));
       rows.scrollTop = 0;
       before = data.before;
+      boundary={group:select.value,through:data.through};
+      remove.disabled=!data.through;
       older.hidden = !before;
       status.textContent = data.items.length ? '本页 ' + data.items.length + ' 条，按接收时间倒序排列'
         : before ? '本段没有匹配消息，可继续查询更早的记录。' : '没有匹配的群消息。';
@@ -109,6 +118,7 @@ export function archivePanel({ scopeTitle },client) {
       return option;
     }));
     $('archiveForm').hidden = !groups.length;
+    $('groupProfileGuide').hidden = !groups.length;
     if (current && groups.some(([id]) => id === current)) {
       select.value = current;
       if (changed && panel.open) void read();

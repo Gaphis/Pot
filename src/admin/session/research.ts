@@ -22,7 +22,7 @@ export class Research {
   ): Pick<HarnessPorts, 'web' | 'research' | 'researchInChat' | 'researchAvailable'> {
     return {
       researchInChat: official,
-      researchAvailable:()=>!!this.webAgent && this.webAgent.available(),
+      researchAvailable:direct=>!!this.webAgent && this.webAgent.available(direct),
       research: this.webAgent
         ? (group, task, signal, progress) => {
             const allowed = () => !signal.aborted && canReply(group);

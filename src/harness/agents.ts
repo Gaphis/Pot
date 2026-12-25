@@ -14,6 +14,9 @@ export { answerSchema, decisionSchema, structured } from './models/output.js';
 
 export interface ContextInput {
   kind: Trigger;
+  canDefer?: boolean;
+  groupProfile?: string;
+  archivedQuotes?: (Omit<import('./group-archive.js').ArchivedQuote, 'images'> & {triggerId: string})[];
   tools?: import('./main-tools.js').MainToolRegistry;
   toolHints?: string[];
   toolFeedback?: {name:string; data:unknown};
@@ -32,6 +35,7 @@ export interface ContextInput {
   imageOptions?: ImageOption[];
   webEnabled?: boolean;
   researchEnabled?: boolean;
+  directResearchOnly?: boolean;
   scheduleEnabled?: boolean;
   scheduleFeedback?: ScheduleFeedback;
   scheduled?: boolean;
@@ -80,8 +84,10 @@ export function buildContext(config: Config, role: Role, input: ContextInput, ou
   if (timeline) {
     const main = role === 'main';
     const day = input.webEnabled || input.researchEnabled ? today() : undefined;
+    const shared = { archivedQuotes: input.archivedQuotes, groupProfile: input.groupProfile };
     const extra = main
       ? {
+          ...shared,
           today: day,
           interest: input.interest,
           voiceReply: voiceTurn(input) ? {tool:'reply_voice', available:true} : undefined,
@@ -124,7 +130,7 @@ export function buildContext(config: Config, role: Role, input: ContextInput, ou
     }
     const tail = main
       ? extra
-      : { imageOptions: input.imageOptions, recentTopics: input.recentTopics, today: day };
+      : { ...shared, canDefer: input.canDefer, imageOptions: input.imageOptions, recentTopics: input.recentTopics, today: day };
     return timeline.prepare(
       system,
       input.kind,
@@ -145,6 +151,7 @@ export function buildContext(config: Config, role: Role, input: ContextInput, ou
   const main = role === 'main';
   const data = {
     kind: input.kind,
+    canDefer: role === 'interest' ? input.canDefer : undefined,
     interest: main ? input.interest : undefined,
     lookupOffer: main ? input.lookupOffer : undefined,
     // A private gate keeps short history. Append the new question after it.

@@ -188,6 +188,9 @@ export class OneBotConnection {
             if (this.socket === socket) this.link.chat.receive(m);
           },
           () => fail('协议端报告账号已离线。'),
+          (group,id,user)=>{
+            if (this.socket===socket) this.link.chat.withdraw(group,id,user);
+          },
         );
 
         this.link.chat.start(adapter, session.history, adapter.destinations());

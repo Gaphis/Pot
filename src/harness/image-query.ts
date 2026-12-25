@@ -84,7 +84,8 @@ export function planImages(sources:Source[], decision:ImageHint, admitted:Messag
   const selected=source.assets.map((asset,i)=>({asset,index:i+1}))
     .filter(({index})=>images==='all'||images.includes(index));
   if (selected.length>maxImageBatch) return {action:'limit'};
-  const question=last.text.replace(/<@[^>]*>/g,'').trim().slice(0,350);
+  const question=admitted.filter(m=>m.userId===last.userId).map(m=>m.text.replace(/<@[^>]*>/g,'').trim())
+    .filter(Boolean).join(' ').slice(0,350);
   return {action:'inspect',message:source.message,from:source.option.from,selected,
     query:{question,position,intent}};
 }

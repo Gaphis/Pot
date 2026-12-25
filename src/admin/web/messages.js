@@ -90,13 +90,11 @@ export function messagePanel({ act }, labels) {
     $('empty').querySelector('p').textContent = filtered ? '试试其他关键词或消息类型。' : '只显示允许读取的会话。';
     const a = state.aggregation;
     $('aggregation').textContent =
-      '普通群聊静默 ' +
-      a.windowMs / 1000 +
-      ' 秒或满 ' +
-      a.maxBatch +
-      ' 条提交，最长等 ' +
-      a.maxWaitMs / 1000 +
-      ' 秒。门控和主回复各有独立上下文。' +
+      '普通群聊 ' + a.windowMs / 1000 + ' 秒或满 ' + a.maxBatch + ' 条提交' +
+      (a.windowMs === a.maxWaitMs ? '。' : '，最长等 ' + a.maxWaitMs / 1000 + ' 秒。') +
+      (a.directWindowMs ? '@ 和私聊合并同一人的补充，每次等 ' + a.directWindowMs / 1000 +
+        ' 秒，从首条起最多 ' + a.maxDirectWaitMs / 1000 + ' 秒。' : '') +
+      '门控和主回复各有独立上下文。' +
       (state.scheduling
         ? '最多同时处理 ' +
           state.scheduling.parallelGroups +

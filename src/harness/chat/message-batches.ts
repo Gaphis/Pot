@@ -1,3 +1,4 @@
+import { Supplements } from './supplements.js';
 import { permitted } from '../tools.js';
 import type { Config, Message } from '../contracts.js';
 import type { DrawAccess } from '../commands.js';
@@ -29,6 +30,7 @@ export class MessageBatches {
   readonly repeater: GroupRepeater;
   private readonly drawingAccess = new WeakMap<Message, DrawAccess>();
   private readonly windows = new Map<string, Window>();
+  private readonly supplements: Supplements;
   private readonly waiting = new Map<string, WaitingBatch>();
   private readonly queuedAt = new WeakMap<Message, number>();
   private readonly repeated = new WeakSet<Message>();
@@ -36,13 +38,18 @@ export class MessageBatches {
   constructor(
     private readonly config: Pick<
       Config,
-      'participation' | 'windowMs' | 'maxWaitMs' | 'maxBatch' | 'recentMessages' | 'scheduling' | 'tools'
+      'participation' | 'windowMs' | 'directWindowMs' | 'maxDirectWaitMs' | 'maxWaitMs' | 'maxBatch' | 'recentMessages' | 'scheduling' | 'tools'
     >,
     private readonly ports: BatchPorts,
     private readonly history: Pick<Conversations, 'recent' | 'position'>,
     private readonly images: ImagePreparation,
     private readonly route: Route,
   ) {
+    this.supplements = new Supplements(config, (kind, items, final) => {
+      const group = items[0]!.message.groupId;
+      if (this.scheduler.pendingCount >= maxWaiting) this.overloaded(group, items.length);
+      else this.enqueue(kind, items, final, true);
+    });
     this.repeater = new GroupRepeater(ports.repeatImage, config.participation?.quiet);
     this.scheduler = new Scheduler((task) => {
       if (
@@ -57,15 +64,37 @@ export class MessageBatches {
   }
 
   get busy() {
-    return !!this.windows.size || this.scheduler.busy;
+    return !!this.supplements.size || !!this.windows.size || this.scheduler.busy;
   }
   flush() {
-    for (const group of this.windows.keys()) this.flushGroup(group);
+    this.supplements.flush();
+    for (const group of this.windows.keys()) this.flushGroup(group, true);
   }
   cancel(matches: (group: string) => boolean) {
     this.repeater.clear(matches);
+    this.supplements.cancel(matches);
     for (const group of this.windows.keys()) if (matches(group)) this.takeWindow(group);
     this.scheduler.cancelAll(matches);
+  }
+
+  withdraw(group:string,id:string,mayContain:(trigger:string)=>boolean) {
+    this.repeater.interrupt(group);
+    this.supplements.withdraw(group, id);
+    const remove=(items:Pending[])=>items.filter(item=>{
+      if (item.previous?.id===id) item.previous=undefined;
+      return item.message.id!==id;
+    });
+    const window=this.windows.get(group);
+    if (window) {
+      window.triggers=remove(window.triggers);
+      if (!window.triggers.length) this.takeWindow(group);
+    }
+    const waiting=this.waiting.get(group);
+    if (waiting) {
+      waiting.items=remove(waiting.items);
+      if (waiting.items.length) this.scheduler.updateBatch(waiting.id,waiting.items.map(item=>item.message.id));
+    }
+    this.scheduler.cancelSource(group,id,mayContain);
   }
 
   accept(message: Message, prepare?: Prepare, drawAccess?: DrawAccess) {
@@ -74,7 +103,8 @@ export class MessageBatches {
     const direct = message.mentionedBot || message.explicit;
     if (
       !message.isSelf &&
-      this.scheduler.pendingCount >= maxWaiting &&
+      !this.supplements.has(message) &&
+      this.scheduler.pendingCount + this.supplements.size >= maxWaiting &&
       (direct || !this.waiting.has(groupId))
     ) {
       return this.overloaded(groupId);
@@ -85,6 +115,7 @@ export class MessageBatches {
     if (message.isSelf) return { status: 'self' };
     if (prepare) this.images.register(message, prepare);
     if (drawAccess) this.drawingAccess.set(message, drawAccess);
+    if ((!previous || previous.userId === userId) && this.supplements.accept(message, direct)) return { status: 'buffered' };
     if (direct) {
       return { status: 'queued', taskId: this.enqueue('direct', [{ message }]) };
     }
@@ -121,7 +152,7 @@ export class MessageBatches {
     return window.triggers;
   }
 
-  private flushGroup(groupId: string) {
+  private flushGroup(groupId: string, final = false) {
     const triggers = this.takeWindow(groupId);
     if (!triggers) return;
     if (this.scheduler.pendingCount >= maxWaiting && !this.waiting.has(groupId)) {
@@ -130,7 +161,21 @@ export class MessageBatches {
     }
     const now = Date.now();
     for (const item of triggers) this.queuedAt.set(item.message, now);
-    return this.enqueue('batch', triggers);
+    return this.enqueue('batch', triggers, final);
+  }
+
+  private collect(last: Message, limit: number, eligible: (m: Message) => boolean) {
+    const window = this.windows.get(last.groupId);
+    if (!window || !limit) return [];
+    const extra: Pending[] = [];
+    window.triggers = window.triggers.filter(item => {
+      if (extra.length >= limit || item.previous || !eligible(item.message) || item.message.userId !== last.userId ||
+          this.history.position(item.message) <= this.history.position(last)) return true;
+      extra.push(item);
+      return false;
+    });
+    if (!window.triggers.length) this.takeWindow(last.groupId);
+    return extra;
   }
 
   private stale(message: Message) {
@@ -151,8 +196,9 @@ export class MessageBatches {
         work.checkedThrough = this.history.position(item.message);
         const groupId = item.message.groupId;
         if (this.stale(item.message) || this.ports.gateOnly?.(groupId) !== undefined) continue;
+        const previous=item.previous;
         const reply = await this.repeater.match(item, signal);
-        if (!reply) continue;
+        if (!reply || item.previous!==previous || !work.items.includes(item)) continue;
         signal.throwIfAborted();
         this.repeated.add(item.previous);
         this.repeated.add(item.message);
@@ -178,6 +224,7 @@ export class MessageBatches {
     groupId: string,
     work: WaitingBatch,
     signal: AbortSignal,
+    final: boolean,
   ): Promise<Outcome> {
     // An adjacent match may finish while the first image is being analyzed.
     const triggers: Message[] = [];
@@ -195,24 +242,27 @@ export class MessageBatches {
     const last = triggers.at(-1)!;
 
     const recent = this.history.recent(last, triggers, this.config.recentMessages);
-    // Only this turn can retain its draw references during a deferred mention.
+    // Weak keys keep references available for a second gate pass.
     const access = new Map<Message, DrawAccess>();
     for (const m of triggers) {
       const draw = this.drawingAccess.get(m);
       if (draw) access.set(m, draw);
-      this.drawingAccess.delete(m);
     }
+    const canDefer = !final && this.ports.gateOnly?.(groupId) === undefined && this.supplements.canWait(triggers);
     const outcome = await this.route(
-      { context: { kind, triggers, recent }, access, repeated: (m) => this.repeated.has(m) },
+      {
+        context: { kind, triggers, recent, canDefer }, access, repeated: (m) => this.repeated.has(m),
+        waitForMore: canDefer ? () => this.supplements.defer(kind, triggers, this.collect.bind(this)) : undefined,
+      },
       signal,
     );
     if (!signal.aborted) for (const m of triggers) this.images.describeLater(m);
     return outcome;
   }
 
-  private enqueue(kind: 'direct' | 'batch', batch: Pending[]) {
+  private enqueue(kind: 'direct' | 'batch', batch: Pending[], final = false, independent = false) {
     const groupId = batch[0]!.message.groupId;
-    const waiting = kind === 'batch' ? this.waiting.get(groupId) : undefined;
+    const waiting = !independent && kind === 'batch' ? this.waiting.get(groupId) : undefined;
     const work = waiting ?? { id: '', items: batch, repeated: false, preparing: false, checkedThrough: 0 };
     const prepare =
       !work.preparing && batch.some((item) => item.previous)
@@ -233,7 +283,7 @@ export class MessageBatches {
       );
       return work.id;
     }
-    const route = (signal: AbortSignal) => this.dispatch(kind, groupId, work, signal);
+    const route = (signal: AbortSignal) => this.dispatch(kind, groupId, work, signal, final);
     work.id = this.scheduler.enqueue(
       kind,
       groupId,
@@ -273,7 +323,7 @@ export class MessageBatches {
       },
       prepare,
     );
-    if (kind === 'batch') this.waiting.set(groupId, work);
+    if (!independent && kind === 'batch') this.waiting.set(groupId, work);
     return work.id;
   }
 }

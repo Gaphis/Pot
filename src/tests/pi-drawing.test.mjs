@@ -115,7 +115,7 @@ function chat({decide,observe=false,failAck=false}={}){
     }
     return modelReply(decide(input,++main));
   }}});
-  const bot=new Harness(config,{models,gateOnly:()=>observe?'readonly':undefined,onTask:t=>tasks.push(t),
+  const bot=new Harness({...config,directWindowMs:0},{models,gateOnly:()=>observe?'readonly':undefined,onTask:t=>tasks.push(t),
     output:{async send(r){if(failAck)throw Error('not sent');sent.push(r);return {id:'sent-'+sent.length};}},
     draw:{codex:{supportsReference:true,async generate(job){jobs.push(job);return generated;}},
       endpoints:new Map([['anima',{generate(){assert.fail('named model selected');}}]])}});

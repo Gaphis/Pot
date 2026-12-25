@@ -242,6 +242,15 @@ export class DrawingQueues {
     }
   }
 
+  withdraw(group:string,id:string) {
+    this.results.withdraw(group,id);
+    for (const lane of Object.values(this.lanes)) {
+      for (const job of [...lane.queue]) {
+        if (job.request.groupId===group && job.request.messageId===id) this.remove(lane,job);
+      }
+    }
+  }
+
   cancelGroups(matches:(groupId:string)=>boolean) {
     this.results.forget(matches);
     for(const lane of Object.values(this.lanes)){

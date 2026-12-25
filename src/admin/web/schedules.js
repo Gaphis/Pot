@@ -23,6 +23,7 @@ export function showScheduledTasks(state, { scopeTitle }) {
   const status = {
     waiting: '等待执行',
     running: '执行中',
+    retrying: '发送前暂时失败，等待重试',
     sent: '已发送',
     cancelled: '已停止',
     interrupted: '上次中断',

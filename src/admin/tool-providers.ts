@@ -57,7 +57,8 @@ export function toolProviders(root:string, config:Config, router:ModelRouter, en
       .register('pi',()=>tools.search)
       .register('searxng',()=>localSearch);
     return {...tools,search:search.resolve(selectedSearch())};
-  },searchIds,()=>searchIds().includes(selectedSearch())) : undefined;
+  },searchIds,direct=>direct ? !!router.researchTools('availability')?.fetch
+    : searchIds().includes(selectedSearch())) : undefined;
 
   const comfy=comfyProviders(join(root,'comfyui.json'));
   const providers=new Providers<DrawingProvider>().register('pi',()=>router.drawingProvider());

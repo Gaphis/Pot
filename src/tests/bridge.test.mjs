@@ -7,7 +7,7 @@ import { createInterface } from 'node:readline';
 import { mainTools } from '../../bin/harness/main-tools.js';
 import { toolPolicy } from '../../bin/harness/tools.js';
 const timers=phase=>mainTools.resolve({triggers:[{groupId:'G'}],scheduleEnabled:true,
-  scheduleFeedback:phase==='initial'?undefined:{purpose:phase}},toolPolicy.parse({}),'fixture');
+  scheduleFeedback:phase==='initial'?undefined:{action:'list',purpose:phase}},toolPolicy.parse({}),'fixture');
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { PiProvider } from '../../bin/harness/pi-provider.js';

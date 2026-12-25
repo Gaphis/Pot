@@ -73,6 +73,7 @@ export function createMainTools() {
     name:'web_research',description:'委派子 Agent 检索公开资料、读网页并总结。只传公开问题和用户给出的链接。',
     schema:researchArgs, phases:['initial','scheduled','followUp'],
     isAvailable:turn=>!!turn.researchEnabled && !turn.web,
+    validate:(args,turn)=>!turn.directResearchOnly || !!args.url,
     promptHint:'需要核实公开信息时调用 web_research。prompt 只写待核实的公开问题，不含网址、个人资料、账号、群名、聊天原文或凭据。'+
       '仅在本轮外层正文明确要求阅读公开链接时照抄 url。普通委派用 acknowledgement 简述要核实什么，不预告结果。定时执行和已回执时省略。',
     execute:({acknowledgement,...task},ctx)=>handled(ctx.actions.research?.(task,acknowledgement)),
