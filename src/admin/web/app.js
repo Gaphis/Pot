@@ -51,7 +51,9 @@ function update(data, init) {
       starting:'正在启动机器人', draining:'正在完成在途任务', saving:'正在保存会话',
       backoff:'机器人已退出，管理台仍在线',
     }[runtime.phase] ?? '机器人暂不可用';
-    $('runtimeDetail').textContent = runtime.retryAt
+    $('runtimeDetail').textContent = runtime.requiresFullRestart
+      ? '管理程序已变化或构建不完整。请确认构建成功后完整重启 Pot。'
+      : runtime.retryAt
       ? '将在 ' + stamp(runtime.retryAt) + ' 自动重试。也可以点击右上角的重启按钮。'
       : '请稍候，机器人就绪后将自动恢复显示。';
     $('runtimePi').hidden = !data.piWeb;

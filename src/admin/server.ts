@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { readFileSync } from 'node:fs';
+import { ControlBuild } from './runtime/control-build.js';
 import { Socket } from 'node:net';
 import { z } from 'zod';
 import { port, values } from './launch.js';
@@ -15,24 +15,12 @@ const piSession=values.pi ? new PiSession(launchEnv) : undefined;
 let authority='';
 let stopping=false;
 let announced=false;
+const build=new ControlBuild();
 const runtime=new BotSupervisor(launchEnv,process.argv.slice(2),()=>{
   if (announced) return;
   announced=true;
   console.log('Pot http://'+authority+'/');
-});
-
-const assets = new Map<string, { mime: string; content: Buffer }>();
-for (const [filename, mime] of [
-  ['index.html', 'text/html'], ['pot.svg', 'image/svg+xml'], ['landscape.svg','image/svg+xml'],
-  ...['app','workspace','components'].map(name => [name + '.css', 'text/css'] as const),
-  ...['app', 'dom', 'client', 'connection', 'drawings', 'members', 'messages', 'panels', 'pi-login', 'schedules', 'usage',
-    'navigation', 'dashboard', 'interest', 'reboot', 'archive', 'tools']
-    .map(name => [name + '.js', 'text/javascript'] as const),
-] as const) {
-  assets.set(filename === 'index.html' ? '/' : '/' + filename, {
-    mime, content: readFileSync(new URL('./web/' + filename, import.meta.url)),
-  });
-}
+},()=>build.refresh());
 
 const server = createServer({ requestTimeout: 10000, headersTimeout: 8000 }, async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
@@ -46,7 +34,7 @@ const server = createServer({ requestTimeout: 10000, headersTimeout: 8000 }, asy
   if (host !== authority && host !== authority.replace('127.0.0.1', 'localhost')) return json(403, {});
   if (req.headers.origin && req.headers.origin !== 'http://' + host) return json(403, {});
   const path = req.url ?? '';
-  const asset = assets.get(path);
+  const asset = build.site.assets.get(path);
   if (asset && req.method === 'GET') {
     res.writeHead(200, { 'Content-Type': asset.mime + '; charset=utf-8' });
     return res.end(asset.content);
@@ -57,7 +45,7 @@ const server = createServer({ requestTimeout: 10000, headersTimeout: 8000 }, asy
     return json(200,{...runtime.status(),piLogin:piSession?.pending,piLoginFailure:piSession?.lastFailure});
   }
   const control=()=>({
-    canRestart:runtime.canRestart,instanceId:runtime.instanceId,runtime:runtime.snapshot(),
+    siteVersion:build.site.version,canRestart:runtime.canRestart,instanceId:runtime.instanceId,runtime:runtime.snapshot(),
     piWeb:!!piSession?.available,reverse:'ws://'+authority+'/onebot',
   });
   const status=()=>json(200,{...control(),runtimeOnly:true,modelReady:false,sending:false});
@@ -110,7 +98,11 @@ const server = createServer({ requestTimeout: 10000, headersTimeout: 8000 }, asy
     if (path==='/api/restart') {
       z.strictObject({}).parse(body);
       const instanceId=runtime.instanceId;
-      if (!runtime.restart()) return json(409,{error:'机器人正在启动或重启，请稍后再试。'});
+      if (!runtime.restart()) {
+        if (runtime.requiresFullRestart) return json(409,{code:'CONTROL_RESTART_REQUIRED',
+          error:'管理程序或通信协议已更新，或构建文件缺失。请确认构建成功后完整重启 Pot。'});
+        return json(409,{error:'机器人正在启动或重启，请稍后再试。'});
+      }
       void piSession?.close();
       return json(202,{restarting:true,instanceId});
     }
@@ -130,11 +122,14 @@ const server = createServer({ requestTimeout: 10000, headersTimeout: 8000 }, asy
 
 server.on('upgrade',(req,socket,head)=>{
   socket.on('error',()=>socket.destroy());
-  if (socket instanceof Socket && req.method==='GET' && req.url==='/onebot' &&
-      req.headers.host===authority && !req.headers.origin &&
-      String(req.headers['x-client-role']).toLowerCase()==='universal' &&
-      runtime.upgrade(socket,req.headers,head)) return;
-  if (!socket.destroyed) socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+  if (!(socket instanceof Socket) || req.method!=='GET' || req.url!=='/onebot' ||
+      req.headers.host!==authority || req.headers.origin ||
+      String(req.headers['x-client-role']).toLowerCase()!=='universal') {
+    socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+    return;
+  }
+  if (!runtime.upgrade(socket,req.headers,head) && !socket.destroyed)
+    socket.end('HTTP/1.1 503 Service Unavailable\r\nRetry-After: 2\r\nConnection: close\r\n\r\n');
 });
 server.listen(port,'127.0.0.1',()=>{
   const addr=server.address();

@@ -27,6 +27,38 @@ export function archivePanel({ scopeTitle },client) {
   const days=$('archiveDays'),save=$('archiveSave');
   const remove=$('archiveClear');
   let signature, before, pending, currentDays, boundary;
+  const retained=$('retainedRows'),list=$('listRetained'),info=$('retainedStatus');
+  list.onclick=async()=>{
+    list.disabled=true;
+    retained.replaceChildren();
+    info.textContent='正在列出本机存档…';
+    try {
+      const res=await fetch('/api/archive-retained',{
+        method:'POST',headers:{'Content-Type':'application/json','X-Pot':'admin'},
+        body:'{}',signal:AbortSignal.timeout(15000),
+      });
+      if (!res.ok) throw new Error();
+      const {entries}=await res.json();
+      for (const {group,through} of entries) {
+        const row=element('div','','actions');
+        const button=element('button','清空此群','outline');
+        button.type='button';
+        button.onclick=async()=>{
+          if (!confirm('确认清空群存档 '+group+' 在本次列出前的消息和关联自动群画像？人工编辑区保留。此操作不可撤销。')) return;
+          button.disabled=true;
+          if (await client.act('archive-clear-retained',{group,through,confirmed:true},'已清空所选群存档')) {
+            row.remove();
+            info.textContent='已清空所选群存档。';
+          } else button.disabled=false;
+        };
+        row.append(element('code',group),button);
+        retained.append(row);
+      }
+      info.textContent=entries.length ? '请核对群标识后再清空。' : '没有可清理的未开放群存档。';
+    } catch {
+      info.textContent='无法列出本机存档，请稍后重试。';
+    } finally {list.disabled=false;}
+  };
   days.oninput=()=>{save.disabled=!days.value || Number(days.value)===currentDays;};
   $('archiveSettings').onsubmit=async e=>{
     e.preventDefault();

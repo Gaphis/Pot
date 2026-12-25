@@ -27,19 +27,28 @@ export class BotSupervisor {
   private readonly log:{time:number;text:string}[]=[];
   private closed?:Promise<void>;
   private replacing=false;
+  private outdated=false;
 
   constructor(
     private readonly env:NodeJS.ProcessEnv,
     private readonly args:string[],
     private readonly announce:()=>void,
+    private readonly checkBuild:()=>boolean=()=>true,
   ) {}
+
+  get requiresFullRestart() { return this.outdated; }
+  private compatible() {
+    this.outdated=!this.checkBuild();
+    if (this.outdated) this.record('管理程序或通信协议已更新，或构建不完整。请完整重启 Pot。');
+    return !this.outdated;
+  }
 
   get instanceId() { return this.generation; }
   get ready() { return this.phase==='ready'; }
   get canRestart() { return this.ready || this.phase==='backoff'; }
 
   snapshot() {
-    return {controlId:this.controlId,phase:this.phase,retryAt:this.retryAt,
+    return {controlId:this.controlId,phase:this.phase,requiresFullRestart:this.outdated,retryAt:this.retryAt,
       startedAt:this.ready ? this.started : undefined,events:this.log};
   }
 
@@ -79,6 +88,11 @@ export class BotSupervisor {
     if (this.child || this.phase==='stopping') return;
     clearTimeout(this.wake);
     this.retryAt=undefined;
+    if (!this.compatible()) {
+      this.phase='backoff';
+      this.announce();
+      return;
+    }
     this.phase='starting';
     this.record('正在启动机器人进程。');
     let child:ChildProcess;
@@ -167,7 +181,7 @@ export class BotSupervisor {
   }
 
   restart() {
-    if (!this.canRestart) return false;
+    if (!this.canRestart || !this.compatible()) return false;
     this.attempts=0;
     if (!this.child) {
       this.start();

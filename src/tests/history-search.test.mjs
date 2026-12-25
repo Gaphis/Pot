@@ -139,3 +139,75 @@ test('an acknowledged profile lookup can request history without a second acknow
   assert.deepEqual(sent.map(r=>r.sequence),[1,2]);
   assert.equal(sent[1].segments[0].text,'查好了');
 });
+
+for (const name of ['history_exact','history_fuzzy','parse_share_card']) {
+  test('deferred '+name+' keeps its original view when concurrent chat compacts the live timeline',
+    {timeout:4000},async t=>{
+    const {GateHistory}=await import('../../bin/harness/gate-history.js');
+    const {messageSchema}=await import('../../bin/harness/contracts.js');
+    const entered=Promise.withResolvers(),release=Promise.withResolvers();
+    const url='https://x.com/Example/status/12345';
+    const history=new GateHistory('main');
+    const args=name==='history_exact'?exact:name==='history_fuzzy'?{query:'星图'}:{url};
+    const {config,archive,calls,sent,ask}=setup(t,{choice:tool(name,args),needRag:true,
+      overrides:{
+        mainHistories:new Map([[group,history]]),
+        profiles:{async get(){entered.resolve();await release.promise;return 'profile';}},
+        readCard:async()=>({site:'X',url,description:'分享内容'}),
+      }});
+    t.after(()=>release.resolve());
+    config.tools.disabled=[];
+    history.append(messageSchema.parse(msg('before','early context')));
+    archive.receive(msg('early','星图资料'));
+    const first=ask({text:'看看这里 '+url});
+    await entered.promise;
+    let later;
+    for(let i=0;i<10;i++){
+      later=messageSchema.parse(msg('later'+i,'future message '+i+'x'.repeat(512)));
+      history.append(later);
+    }
+    history.prepare('system','direct',[later],2048,128);
+    assert.ok(history.stats().compactions>0);
+    release.resolve();
+    await first;
+    const turns=calls.filter(c=>c.role==='main');
+    assert.equal(turns.length,2);
+    assert.equal(turns[1].data.toolFeedback.name,name);
+    assert.deepEqual(turns[0].data.messages.map(m=>m.id),['before','ask']);
+    assert.deepEqual(turns[1].data.messages,turns[0].data.messages);
+    assert.doesNotMatch(turns[1].content,/future message/);
+    assert.deepEqual(sent.map(r=>r.sequence),[1,2]);
+  });
+}
+
+test('periodic retention cleanup cancels an active history consumer only for the pruned group',async t=>{
+  const {archive}=setup(t,{days:1});
+  t.mock.timers.enable({apis:['Date'],now:at+1000});
+  const other='qq:1:group:other';
+  const started=Promise.withResolvers(),release=Promise.withResolvers();
+  t.after(()=>release.resolve());
+  const signals=[];
+  const work=[group,other].map((groupId,i)=>{
+    archive.receive(msg(1,'early',{groupId,timestamp:at+i*5000}));
+    const anchor=msg(2,'ask',{groupId,timestamp:at+10000});
+    archive.receive(anchor);
+    return archive.withHistory(anchor,anchor.id,{name:'history_exact',args:exact},new AbortController().signal,
+      async (result,signal)=>{
+        assert.equal(result.items.length,1);
+        signals[i]=signal;
+        if (signals.filter(Boolean).length===2)started.resolve();
+        await release.promise;
+        return 'ok';
+      });
+  });
+  await started.promise;
+  t.mock.timers.tick(86400000);
+  archive.maintain();
+  t.after(()=>archive.stopMaintenance());
+  for (let i=0;i<100 && !signals[0].aborted;i++)await new Promise(resolve=>setTimeout(resolve,5));
+  assert.ok(signals[0].aborted);
+  assert.equal(signals[1].aborted,false);
+  release.resolve();
+  await assert.rejects(work[0],{name:'AbortError'});
+  assert.equal(await work[1],'ok');
+});

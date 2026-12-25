@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
@@ -94,7 +94,10 @@ async function openPeer(t, send) {
   await once(server, 'listening');
   const path = dir + '/peer.json';
   writeFileSync(path, JSON.stringify({ ...config, url: 'ws://127.0.0.1:' + server.address().port + '/' }));
-  const args = ['bin/harness/cli.js', '--onebot', path];
+  const {personaFile, ...defaults} = JSON.parse(readFileSync(root+'config/harness.defaults.json','utf8'));
+  const harness = dir + '/harness.json';
+  writeFileSync(harness,JSON.stringify({...defaults,persona:'OneBot transport fixture',directWindowMs:0}));
+  const args = ['bin/harness/cli.js', '--config', harness, '--onebot', path];
   if (send) args.push('--onebot-send', '--enable-deepseek');
   const connected = once(server, 'connection');
   const proc = spawn(process.execPath, args, { cwd: root, timeout: 8000,

@@ -29,7 +29,7 @@ test('Bilibili short card follows checked redirects and returns only verified pu
   });
   const result=await parseShareCard(short+'?share_source=copy',fetch,signal());
   assert.deepEqual(result,{site:'B站',url:bili,title:'天文入门',author:'访客',description:'星空',durationSeconds:75});
-  assert.deepEqual(seen,[short,bili+'?spm=tracking','https://api.bilibili.com/x/web-interface/view?bvid='+id]);
+  assert.deepEqual(seen,[short,'https://api.bilibili.com/x/web-interface/view?bvid='+id]);
 });
 
 test('card redirects cannot escape allowed hosts, and unrelated video metadata falls back to the original page',async()=>{
@@ -107,4 +107,91 @@ test('only a Main tool call on a current supported link starts a card lookup, af
   config.tools.disabled.push('parse_share_card');
   await ask('disabled',bili);
   assert.ok(!requests.at(-1).tools?.includes('parse_share_card'));
+});
+
+test('lowercase BV prefix is normalized without changing the case-sensitive suffix or requesting landing HTML',async()=>{
+  const canonical='BV12aBcD9012';
+  const link='https://www.bilibili.com/video/bv12aBcD9012';
+  const calls=[];
+  const result=await parseShareCard(short,transport(async u=>{
+    calls.push(u.hostname);
+    if (u.hostname==='b23.tv')return response('',{location:link},302);
+    if (u.hostname==='www.bilibili.com')return response('landing refused',{},412);
+    assert.equal(u.searchParams.get('bvid'),canonical);
+    return json({code:0,data:{title:'规范化结果',bvid:canonical}});
+  }),signal());
+  assert.equal(result.title,'规范化结果');
+  assert.deepEqual(calls,['b23.tv','api.bilibili.com']);
+  assert.equal(shareTarget(link).id,canonical);
+});
+
+test('a blocked API can still use verified HTML after resolving a short link',async()=>{
+  const seen=[];
+  const result=await parseShareCard(short,transport(async u=>{
+    seen.push(u.hostname);
+    if (u.hostname==='b23.tv')return response('',{location:bili},302);
+    if (u.hostname==='api.bilibili.com')return response('error',{},412);
+    return response('<meta property="og:title" content="网页标题">');
+  }),signal());
+  assert.equal(result.title,'网页标题');
+  assert.deepEqual(seen,['b23.tv','api.bilibili.com','www.bilibili.com']);
+});
+
+for (const [link,status] of [[short,403],[bili,412],[post,403]]) {
+  test('unavailable card returns to Main through configured providers on HTTP '+status+' at '+new URL(link).hostname,async t=>{
+    const {mkdtempSync,rmSync}=await import('node:fs');
+    const {tmpdir}=await import('node:os');
+    const {join}=await import('node:path');
+    const {initLocalConfig}=await import('../../bin/harness/config.js');
+    const {toolProviders}=await import('../../bin/admin/tool-providers.js');
+    const dir=mkdtempSync(join(tmpdir(),'pot-share-'));
+    t.after(()=>rmSync(dir,{force:true,recursive:true}));
+    const {copyFileSync}=await import('node:fs');
+    copyFileSync(new URL('../../config/harness.defaults.json',import.meta.url),join(dir,'harness.defaults.json'));
+    initLocalConfig(dir);
+    const config=loadConfig(join(dir,'harness.json'));
+    const sent=[],feedback=[],logs=[];
+    const models=new ModelRouter(config,'deepseek',{deepseek:{
+      async complete(r){
+        const data=JSON.parse(r.content);
+        if(r.role==='interest')return {text:'{"reply":true,"reason":"直接请求"}'};
+        if (!data.toolFeedback)return tool('parse_share_card',{url:link});
+        feedback.push(data.toolFeedback);
+        return {text:'{"text":"这条分享没读到内容"}'};
+      },
+      webFetch:(task,abort)=>webFetch(task,abort,async()=>response('denied',{},status)),
+    }});
+    const {webAgent}=toolProviders(dir,config,models,true);
+    const research=new Research({record(...args){logs.push(args);}},models,webAgent);
+    const host=new Harness(config,{models,...research.forSession(true,()=>true),output:{async send(r){sent.push(r);}}});
+    t.after(()=>host.stop());
+    host.receive({groupId:'qq:1:group:card',userId:'A',id:'test',mentionedBot:true,text:'看看 '+link});
+    await host.flush();
+    assert.deepEqual(feedback,[{name:'parse_share_card',data:{status:'unavailable'}}]);
+    assert.deepEqual(sent.map(r=>r.sequence),[1,2]);
+    assert.equal(sent[1].segments[0].text,'这条分享没读到内容');
+    assert.equal(webAgent.stats.calls,1);
+    assert.equal(webAgent.stats.failed,1);
+    assert.equal(webAgent.stats.fetches,link===short?1:2);
+    assert.match(JSON.stringify(logs),new RegExp('WEBFETCH_HTTP_'+status));
+  });
+}
+
+test('card deadline releases a stuck adapter, preserving cancellation and access revocation',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const pending=Promise.withResolvers();
+  const logs=[];
+  const agent=new WebAgent(()=>({fetch:()=>pending.promise}));
+  const work=agent.readCard('demo',post,signal(),()=>true,e=>logs.push(e));
+  t.mock.timers.tick(30000);
+  assert.equal(await work,undefined);
+  assert.equal(logs[0].code,'WEB_DEADLINE');
+  assert.equal(agent.stats.failed,1);
+  const controller=new AbortController();
+  const cancelled=agent.readCard('demo',post,controller.signal);
+  controller.abort();
+  await assert.rejects(cancelled,{name:'AbortError'});
+  assert.equal(agent.stats.cancelled,1);
+  await assert.rejects(agent.readCard('demo',post,signal(),()=>false),{code:'QQ_DENIED'});
+  pending.resolve();
 });

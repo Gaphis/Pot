@@ -17,7 +17,7 @@ const fakeEnv = {
 };
 const prefs = { mode: 'forward', url: 'ws://127.0.0.1:6700/', groups: ['22'], friends: [], token: 'demo-access' };
 
-async function instance(t, extra = [], fixture = false, terminal = false) {
+async function instance(t, extra = [], fixture = false, terminal = false, options = {}) {
   // Put the sandbox below bin so Node can resolve the locked dependencies
   // without a junction (Windows cannot create a junction to a UNC path).
   const cwd = mkdtempSync(root + 'bin/admin-test-');
@@ -55,6 +55,7 @@ async function instance(t, extra = [], fixture = false, terminal = false) {
       "}",
     ].join('\n'));
   }
+  options.prepare?.(cwd);
   const command=terminal && process.platform==='win32'
     ? [process.execPath,'bin/admin/server.js','--pi','--onebot-send','--qq-images','--qq-search']
     : terminal==='sh'?['sh',cwd+'/start.sh']:terminal?[cwd+'/start.sh']:[process.execPath,'bin/admin/server.js'];
@@ -64,7 +65,7 @@ async function instance(t, extra = [], fixture = false, terminal = false) {
       PI_CODING_AGENT_DIR:cwd+'/pi-agent',DEEPSEEK_API_KEY:fixture==='key'?'offline-fixture':''}
       : fixture ? { ...fakeEnv, POT_PI_BRIDGE: root + 'bin/bridge/bridge.js',
       NODE_OPTIONS: '--import=' + new URL('./offline-http.mjs', import.meta.url).href,
-      NODE_USE_ENV_PROXY: '0' } : fakeEnv, timeout: 15000,
+      NODE_USE_ENV_PROXY: '0' } : fakeEnv, timeout: options.timeout ?? 15000,
   });
   const closed = once(proc, 'close');
   t.after(async () => {
@@ -167,7 +168,7 @@ test('a full admin restart restores separate Codex IDs and prefixes before the n
     await api('disconnect',{});
   });
 
-test('restart requires same-origin admin POST, reloads code and preserves terminal and port',
+test('restart requires same-origin admin POST, reloads Worker code and preserves terminal and port',
   async t=>{
   const {cwd,raw,api,proc}=await instance(t,[],false,'sh');
   const before=await api('health');
@@ -178,6 +179,8 @@ test('restart requires same-origin admin POST, reloads code and preserves termin
   assert.equal((await raw('restart',{}, {'Content-Type':'text/plain'})).status,403);
   assert.equal((await raw('restart',{args:['--port','12']})).status,400);
   assert.equal((await api('health')).instanceId,before.instanceId);
+  const page=cwd+'/bin/admin/web/index.html';
+  writeFileSync(page,readFileSync(page,'utf8')+'<!-- new-site-build -->');
   const file=cwd+'/bin/admin/runtime/worker.js';
   writeFileSync(file,readFileSync(file,'utf8')+"\nimport {writeFileSync as mark} from 'node:fs'; mark('reloaded',String(process.pid));\n");
   const res=await raw('restart',{});
@@ -189,6 +192,8 @@ test('restart requires same-origin admin POST, reloads code and preserves termin
   assert.notEqual(runtimePid,proc.pid);
   assert.equal(before.runtime.controlId,after.runtime.controlId);
   assert.equal(after.runtime.phase,'ready');
+  const address=(await api()).reverse.replace('ws://','http://').replace('/onebot','/');
+  assert.match(await (await fetch(address)).text(),/new-site-build/);
   assert.equal(after.modelReady,false);
   assert.equal(proc.exitCode,null);
   assert.equal((await api()).proxy,'direct');
@@ -644,6 +649,15 @@ test('control stays online during drain, rejects a second restart and finishes t
     assert.equal(during.instanceId,first.instanceId);
     assert.equal((await fetch(url)).status,200);
     assert.equal((await api()).runtimeOnly,true);
+    const status=async origin=>{
+      const attempt=new WebSocket(new URL('/onebot',url.replace('http://','ws://')),{
+        headers:{'X-Client-Role':'Universal',Authorization:'Bearer demo',...(origin && {Origin:origin})},
+      });
+      const [error]=await once(attempt,'error');
+      return error.message;
+    };
+    assert.match(await status(),/503/);
+    assert.match(await status('http://other.example'),/403/);
     assert.equal((await raw('restart',{})).status,409);
     assert.equal((await raw('connect',prefs)).status,503);
     ws.send(event(102));
@@ -728,3 +742,191 @@ test('a POST started before worker handover cannot write to the replacement',asy
   assert.equal(res.statusCode,409);
   assert.equal(existsSync(cwd+'/config/admin.local.json'),false);
 });
+
+async function heldRestart(t) {
+  const instanceData=await instance(t,['--pi','--onebot-send'],'supervisor',false,{timeout:41000});
+  const {cwd,api,raw,until}=instanceData;
+  const server=new WebSocketServer({host:'127.0.0.1',port:0});
+  await once(server,'listening');
+  t.after(()=>{ for(const ws of server.clients) ws.terminate(); server.close(); });
+  const calls=[];
+  server.on('connection',ws=>login(ws,calls));
+  const connected=once(server,'connection');
+  await api('connect',{...prefs,url:'ws://127.0.0.1:'+server.address().port+'/'});
+  const [ws]=await connected;
+  await until(s=>s.phase==='online');
+  await api('send-mode',{enabled:true});
+  writeFileSync(cwd+'/hold-main','1');
+  ws.send(event(601));
+  await until(()=>existsSync(cwd+'/working'));
+  const accepted=await raw('restart',{});
+  assert.equal(accepted.status,202);
+  const {instanceId}=await accepted.json();
+  assert.equal((await api('health')).runtime.phase,'draining');
+  ws.once('close',()=>rmSync(cwd+'/hold-main',{force:true}));
+  return {...instanceData,instanceId,calls};
+}
+
+test('SIGTERM during drain interrupts the wait, flushes usage and closes before the supervisor kill deadline',
+  {skip:process.platform==='win32',timeout:14000},async t=>{
+    const {proc,cwd,calls}=await heldRestart(t);
+    const exit=once(proc,'exit');
+    const start=Date.now();
+    proc.kill('SIGTERM');
+    const [code]=await exit;
+    assert.equal(code,0);
+    assert.ok(Date.now()-start<10000);
+    const usage=JSON.parse(readFileSync(cwd+'/config/token-usage.local.json','utf8'));
+    assert.ok(usage.all.some(row=>row.role==='main' && row.failed===1));
+    assert.equal(calls.some(c=>c.action==='send_group_msg'),false);
+  });
+
+test('an actual twenty-second drain deadline cancels unfinished work, saves state and starts one replacement',
+  {timeout:40000},async t=>{
+    const {api,instanceId,calls}=await heldRestart(t);
+    const start=Date.now();
+    let state;
+    do {
+      await delay(200);
+      state=await api('health');
+    } while(state.instanceId===instanceId && Date.now()-start<35000);
+    assert.ok(Date.now()-start>=19000);
+    assert.notEqual(state.instanceId,instanceId);
+    assert.equal(state.runtime.phase,'ready');
+    assert.equal(state.runtime.events.filter(e=>e.text.includes('等待任务超时')).length,1);
+    assert.equal(calls.some(c=>c.action==='send_group_msg'),false);
+    assert.equal((await api()).usage.all.rows.find(row=>row.role==='main').failed,1);
+  });
+
+test('server and IPC changes refuse a worker-only restart in the HTTP and CLI clients',async t=>{
+  const {cwd,url,api,raw}=await instance(t);
+  const initial=await api('health');
+  for(const name of ['server.js','runtime/ipc.js']){
+    const path=cwd+'/bin/admin/'+name;
+    const old=readFileSync(path,'utf8');
+    writeFileSync(path,old+'\n// changed control build\n');
+    const res=await raw('restart',{});
+    assert.equal(res.status,409);
+    assert.equal((await res.json()).code,'CONTROL_RESTART_REQUIRED');
+    assert.throws(()=>execFileSync(process.execPath,[cwd+'/bin/admin/restart.js','--port',new URL(url).port],
+      {env:fakeEnv,encoding:'utf8',stdio:'pipe',timeout:4000}),err=>err.status===1 && /完整重启/.test(err.stderr));
+    assert.equal((await api('health')).instanceId,initial.instanceId);
+    writeFileSync(path,old);
+  }
+  assert.equal((await raw('restart',{})).status,202);
+  assert.equal((await newInstance(api,initial.instanceId)).runtime.requiresFullRestart,false);
+});
+
+test('a failed initial selection closes the real Pi provider and cannot keep restarting a disabled bridge',async t=>{
+  const {cwd,api}=await instance(t,['--pi','--qq-images','--qq-search'],'supervisor',false,{
+    prepare(dir) {
+      const path=dir+'/local-bridge.mjs';
+      writeFileSync(path,readFileSync(path,'utf8').replace("writeFileSync('bridge.pid',String(process.pid));",
+        "appendFileSync('starts',String(process.pid)+'\\n');").replace("method==='selection'?","method==='selection'?{}:false?"));
+    },
+  });
+  const health=await api('health');
+  assert.equal(health.runtime.phase,'ready');
+  assert.equal(health.modelReady,false);
+  assert.equal((await api()).images,undefined);
+  await delay(1500);
+  const pids=readFileSync(cwd+'/starts','utf8').trim().split('\n');
+  assert.equal(pids.length,1);
+  assert.throws(()=>process.kill(Number(pids[0]),0),{code:'ESRCH'});
+});
+
+test('image bytes, scoped profile reads and retained archive deletion cross the real control IPC',async t=>{
+  const png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
+  const {cwd,api,raw,until}=await instance(t,['--pi','--onebot-send','--qq-images'],'supervisor',false,{
+    prepare(dir){
+      // Substitute only external QQ I/O in this throwaway installation.
+      const gateway=dir+'/bin/plugin/qq/gateway.js';
+      writeFileSync(gateway,readFileSync(gateway,'utf8')+[
+        "\nimport {existsSync as exists} from 'node:fs';",
+        "QQGateway.prototype.groupName=async()=> 'fixture';",
+        "QQGateway.prototype.groupScope=async()=> 'all';",
+        "QQGateway.prototype.start=async function(){",
+        "  this.hooks.online('fixture');",
+        "  const peer={kind:'group',id:'G'};",
+        "  const {message,images,sender}=translate('123','GROUP_AT_MESSAGE_CREATE',{group_openid:'G',id:'test-image',timestamp:new Date().toISOString(),",
+        "    author:{member_openid:'M'},content:'synthetic photo',attachments:[{content_type:'image/png',url:'fixture'}]});",
+        "  this.hooks.receive(peer,message);",
+        "  const poll=setInterval(()=>{if(exists('inject')){clearInterval(poll);this.hooks.receive(peer,message,images,sender);}},10);",
+        "  poll.unref();",
+        "};",
+      ].join('\n'));
+      const images=dir+'/bin/plugin/qq/images.js';
+      writeFileSync(images,readFileSync(images,'utf8')+"\ndownloadImage=async()=>Buffer.from('"+png+"','base64');\n");
+    },
+  });
+  await api('qq-connect',{appId:'123',appSecret:'fixture-only'});
+  const mode=read=>api('qq-mode',{appId:'123',kind:'group',id:'G',read,reply:false});
+  await mode(true);
+  writeFileSync(cwd+'/inject','1');
+  const state=await until(s=>s.entries.live.some(e=>e.images?.[0]?.digest));
+  const {digest}=state.entries.live.find(e=>e.images?.[0]?.digest).images[0];
+  const image=await raw('images/'+digest);
+  assert.equal(image.status,200);
+  assert.equal(image.headers.get('content-type'),'image/png');
+  assert.deepEqual(Buffer.from(await image.arrayBuffer()),Buffer.from(png,'base64'));
+  assert.equal((await raw('images/'+'0'.repeat(64))).status,404);
+  const group=state.archiveGroups[0].key,key=state.dialogues[0].profiles[0].key;
+  assert.equal((await api('profile-read',{group,key})).key,key);
+  assert.equal((await raw('profile-read',{group,key:'0'.repeat(64)})).status,400);
+  const {through}=await api('group-messages',{group});
+  assert.deepEqual((await api('archive-retained',{})).entries,[]);
+  const fields={group,through,confirmed:true};
+  assert.equal((await raw('archive-clear-retained',fields)).status,400);
+  await mode(false);
+  assert.equal((await raw('profile-read',{group,key})).status,400);
+  assert.equal((await raw('group-messages',{group})).status,400);
+  assert.equal((await raw('archive-clear',fields)).status,400);
+  const rows=await api('archive-retained',{});
+  assert.deepEqual(rows,{entries:[{group,through}]});
+  assert.equal((await raw('archive-clear-retained',{group,through})).status,400);
+  assert.equal((await raw('archive-clear-retained',{...fields,through:through+1})).status,400);
+  await mode(true);
+  assert.equal((await raw('archive-clear-retained',fields)).status,400);
+  await mode(false);
+  await api('archive-retained',{});
+  await api('archive-clear-retained',fields);
+  assert.deepEqual((await api('archive-retained',{})).entries,[]);
+  await mode(true);
+  assert.equal((await api('group-messages',{group})).items.length,0);
+  await api('archive-clear',fields);
+});
+
+test('supervisor kills an unresponsive worker at the 32 second deadline before starting the replacement',
+  {timeout:6000},async t=>{
+    const {pathToFileURL}=await import('node:url');
+    const dir=mkdtempSync(root+'bin/kill-deadline-');
+    t.after(()=>rmSync(dir,{force:true,recursive:true}));
+    for(const file of ['supervisor.js','ipc.js'])cpSync(root+'bin/admin/runtime/'+file,dir+'/'+file);
+    // An actual child that deliberately ignores drain, with only the parent clock virtualized.
+    writeFileSync(dir+'/worker.js',[
+      "process.on('message',msg=>{if(msg.type==='stop' && !msg.drain)process.exit(0);});",
+      "process.send({type:'ready',health:{modelReady:false,profile:'test',model:'test',provider:'test'}});",
+    ].join('\n'));
+    const {BotSupervisor}=await import(pathToFileURL(dir+'/supervisor.js').href);
+    t.mock.timers.enable({apis:['setTimeout']});
+    const start=Promise.withResolvers(),restart=Promise.withResolvers();
+    let launches=0;
+    const supervisor=new BotSupervisor(fakeEnv,[],()=>{(++launches===1?start:restart).resolve();});
+    t.after(()=>supervisor.stop());
+    supervisor.start();
+    await start.promise;
+    const first=supervisor.child,closed=once(first,'close');
+    assert.equal(supervisor.restart(),true);
+    t.mock.timers.tick(31999);
+    assert.equal(supervisor.child,first);
+    assert.equal(first.killed,false);
+    t.mock.timers.tick(1);
+    assert.equal(first.killed,true);
+    await closed;
+    await restart.promise;
+    assert.equal(launches,2);
+    assert.equal(supervisor.ready,true);
+    assert.notEqual(supervisor.child.pid,first.pid);
+    assert.ok(supervisor.snapshot().events.some(e=>e.text.includes('未按时响应')));
+    await supervisor.stop();
+  });

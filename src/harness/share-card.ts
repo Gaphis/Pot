@@ -29,7 +29,8 @@ export function shareTarget(raw:string) {
   const {hostname,pathname:path}=u;
   if (hostname==='b23.tv' && /^\/[\w-]{1,80}\/?$/.test(path))
     return {kind:'short' as const,url:'https://b23.tv'+path};
-  const id=/^\/video\/(BV[A-Za-z0-9]{10}|av\d{1,18})\/?$/i.exec(path)?.[1];
+  const rawId=/^\/video\/(BV[A-Za-z0-9]{10}|av\d{1,18})\/?$/i.exec(path)?.[1];
+  const id=rawId?.replace(/^bv/i,'BV').replace(/^av/i,'av');
   if (id && biliHosts.includes(hostname))
     return {kind:'video' as const,id,url:'https://www.bilibili.com/video/'+id};
   const status=/^\/([\w]{1,32}|i\/web)\/status\/(\d{1,23})(?:\/(?:photo|video)\/\d+)?\/?$/i.exec(path);
@@ -62,9 +63,9 @@ export async function parseShareCard(raw:string, fetch:ResearchTools['fetch'], s
   const target=shareTarget(raw);
   const blocked=()=>new BridgeError('WEBFETCH_BLOCKED','Unsupported card destination.');
   if (!target) throw blocked();
-  const get=async (url:string,allowedHosts:string[])=>{
+  const get=async (url:string,allowedHosts:string[],stopAtHosts?:string[])=>{
     signal.throwIfAborted();
-    const page=await fetch(url,signal,{format:'html',allowedHosts});
+    const page=await fetch(url,signal,{format:'html',allowedHosts,stopAtHosts});
     signal.throwIfAborted();
     const end=new URL(page.url);
     if (end.protocol!=='https:' || end.port || !allowedHosts.includes(end.hostname)) throw blocked();
@@ -74,7 +75,8 @@ export async function parseShareCard(raw:string, fetch:ResearchTools['fetch'], s
     try { return await read(); }
     catch(error) {
       signal.throwIfAborted();
-      if (error instanceof BridgeError && error.code==='WEBFETCH_BLOCKED') throw error;
+      if (error instanceof BridgeError && ['WEBFETCH_BLOCKED','QQ_DENIED','CANCELLED','TOOL_POLICY_CHANGED'].includes(error.code))
+        throw error;
       return undefined;
     }
   };
@@ -98,7 +100,7 @@ export async function parseShareCard(raw:string, fetch:ResearchTools['fetch'], s
     if (resolved?.kind==='post' && resolved.id===target.id) return meta(page,'X',target.url);
     return;
   }
-  const landing=target.kind==='short' ? await get(target.url,allowedBili) : undefined;
+  const landing=target.kind==='short' ? await get(target.url,allowedBili,biliHosts) : undefined;
   const resolved=landing ? shareTarget(landing.url) : target;
   if (resolved?.kind!=='video') return;
   const {id,url}=resolved;
@@ -113,6 +115,6 @@ export async function parseShareCard(raw:string, fetch:ResearchTools['fetch'], s
       description:clean(data.desc,480),durationSeconds:data.duration};
   });
   if (card) return card;
-  const page=landing ?? await get(url,biliHosts);
+  const page=landing && !landing.resolvedOnly ? landing : await get(url,biliHosts);
   if (shareTarget(page.url)?.url===url) return meta(page,'B站',url);
 }

@@ -26,7 +26,7 @@ import { QQLoginStore } from './qq-login.js';
 import { Research } from './session/research.js';
 import { hash } from './profile-store.js';
 import { saveProfileLimit } from './profile-settings.js';
-import { archiveActions } from './archive-settings.js';
+import { archiveActions, archiveConfirmation } from './archive-settings.js';
 import { ToolSettings } from './tool-settings.js';
 import { InterestSettings } from './interest-settings.js';
 
@@ -239,6 +239,15 @@ export class Controller {
           saveProfileLimit(config, configFile, body);
           events.record('log', 'system', '已更新群内 @ 刷新上限，今日已用次数保留。');
         },
+        'archive-clear-retained': async (body:unknown)=>{
+          const {group,through}=archiveConfirmation.parse(body);
+          const allowed=()=>!this.closing && this.retainedBounds.get(group)===through &&
+            !this.chat.archiveKeys().some(row=>row.key===group);
+          if (!allowed()) throw new InputError('存档或读取权限已变化，请重新列出存档。');
+          await this.chat.archive.clearRetained(group,through,allowed);
+          this.retainedBounds.delete(group);
+          events.record('log','system','已清空所选未开放群存档。');
+        },
         'archive-clear': async (body:unknown)=>{
           await archive['archive-clear'](body);
           events.record('log','system','已清空所选群的本机消息存档。');
@@ -313,6 +322,18 @@ export class Controller {
     });
     this.mutations = result.catch(() => {});
     await result;
+  }
+
+  private readonly retainedBounds = new Map<string,number>();
+
+  async retainedArchives(input:unknown) {
+    z.strictObject({}).parse(input);
+    const stored=await this.chat.archive.retained();
+    const active=new Set(this.chat.archiveKeys().map(row=>row.key));
+    const entries=stored.filter(row=>!active.has(row.group));
+    this.retainedBounds.clear();
+    for (const row of entries) this.retainedBounds.set(row.group,row.through);
+    return {entries};
   }
 
   private archiveGroup(key:string) {

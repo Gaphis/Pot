@@ -26,6 +26,11 @@ function loadDatabase(): typeof DatabaseSync {
   }
 }
 
+export function openReadOnly(file: string) {
+  const DatabaseSync = loadDatabase();
+  return new DatabaseSync(file,{readOnly:true});
+}
+
 export function openDatabase(file: string, durability: 'FULL' | 'NORMAL' = 'FULL') {
   const DatabaseSync = loadDatabase();
   const db = new DatabaseSync(file);

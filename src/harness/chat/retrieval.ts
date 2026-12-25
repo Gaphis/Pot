@@ -12,7 +12,7 @@ import type { ImagePreparation } from './image-preparation.js';
 import { planImages } from '../image-query.js';
 import { includesPage } from './page-targets.js';
 import type { HarnessPorts, SelectedTurn } from '../ports.js';
-import type { ResearchTask } from '../web.js';
+import { cancelledLookup, type ResearchTask } from '../web.js';
 
 type RetrievalPorts = Pick<HarnessPorts, 'models' | 'archive' | 'readCard' | 'search' | 'profiles' | 'web' | 'inspect' | 'research' | 'researchAvailable'>;
 interface Continuation {
@@ -105,8 +105,7 @@ export class Retrieval {
       if (task.url === undefined) return true;
       return context.triggers.some((m) => !m.clipped && includesPage(m.text, task.url!));
     };
-    const cardTool = (url:string):ToolOutcome => {
-      const view=history.fork(context.triggers);
+    const cardTool = (url:string,view=history.fork(context.triggers)):ToolOutcome => {
       return {
         kind:'defer', name:'分享卡片解析', acknowledgement:'我去看看这条分享。',
         run:async (abort,progress)=>{
@@ -117,7 +116,11 @@ export class Retrieval {
           };
           check();
           progress('fetch');
-          const card=await this.ports.readCard!(groupId,url,abort);
+          const card=await this.ports.readCard!(groupId,url,abort).catch(error=>{
+            check();
+            if (cancelledLookup(error)) throw error;
+            return undefined;
+          });
           check();
           setFeedback(context,'parse_share_card',card ?? {status:'unavailable'});
           progress('writing');
@@ -128,8 +131,7 @@ export class Retrieval {
         },
       };
     };
-    const historyTool = (request:HistoryRequest):ToolOutcome => {
-      const view=history.fork(context.triggers);
+    const historyTool = (request:HistoryRequest,view=history.fork(context.triggers)):ToolOutcome => {
       const archive=this.ports.archive;
       if (!archive) throw new BridgeError('HISTORY_UNAVAILABLE','No group archive.');
       return {
@@ -187,8 +189,9 @@ export class Retrieval {
             // Neither page data nor a previous lookup can start another action.
             if (!web && !context.web && final.tool) {
               const segments=await backgroundTool(final.tool,context,abort,allowed,{
-                history:historyTool,
-                card:cardTool,
+                // Nested lookups must stay on the original, refreshed view.
+                history:request=>historyTool(request,view),
+                card:url=>cardTool(url,view),
                 research:async task=>{
                   context.web=await research(task);
                   return 'observed';

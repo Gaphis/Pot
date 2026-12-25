@@ -68,8 +68,10 @@ export const publicPage = z.string().max(2048).refine(raw=>{
 export const webLinks = z.array(z.object({title:z.string().min(1).max(180),url:publicPage})).max(6);
 export type WebLink = z.infer<typeof webLinks>[number];
 const webFormat = z.enum(['markdown','text','html']);
+const hosts=z.array(z.string().max(253).regex(/^[a-z0-9.-]+$/)).min(1).max(10);
 export const webFetchTask = z.strictObject({
-  allowedHosts:z.array(z.string().max(253).regex(/^[a-z0-9.-]+$/)).min(1).max(10).optional(),
+  allowedHosts:hosts.optional(),
+  stopAtHosts:hosts.optional(),
   url: publicPage, format: webFormat.optional(), timeout: z.int().min(1).max(60).optional(),
 });
 export type WebFetchTask = z.infer<typeof webFetchTask>;
@@ -87,8 +89,8 @@ export const webResults = z.array(webResult).max(6);
 export type WebResult = z.infer<typeof webResult>;
 export const webFetchResult = z.strictObject({
   url:publicPage, format:webFormat, title:z.string().max(180), contentType:z.string().max(120),
-  content:z.string().min(1).max(48000), truncated:z.boolean(),
-});
+  content:z.string().max(48000), truncated:z.boolean(), resolvedOnly:z.literal(true).optional(),
+}).refine(result=>result.resolvedOnly ? !result.content : !!result.content);
 export type WebFetchResult = z.infer<typeof webFetchResult>;
 const search = z.strictObject({query:webQuery,timeoutMs:z.int().min(1).max(30000).default(10000)});
 const draw = z.strictObject({

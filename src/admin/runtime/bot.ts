@@ -35,7 +35,7 @@ export async function openBot(hooks: {
     } catch {
       console.error('Pi Bridge 未就绪，请检查 Pi 安装和配置。当前仅启动管理服务。');
     }
-    if(selection && (!piTargetFor(selection,'main').ready || !piTargetFor(selection,'interest').ready)){
+    if(!selection || !piTargetFor(selection,'main').ready || !piTargetFor(selection,'interest').ready){
       await pi?.close();
       pi=undefined;
     }

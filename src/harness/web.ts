@@ -20,8 +20,35 @@ export type WebStage = 'search'|'fetch'|'summary';
 export type WebProgress = {stage:WebStage; candidates:number; attempted:number; pages:number};
 export interface ResearchTools {
   search?: (prompt:string,signal:AbortSignal,progress:()=>void)=>Promise<WebLink[]>;
-  fetch: (url:string,signal:AbortSignal, options?:Pick<WebFetchTask,'format'|'allowedHosts'>)=>Promise<WebFetchResult>;
+  fetch: (url:string,signal:AbortSignal, options?:Pick<WebFetchTask,'format'|'allowedHosts'|'stopAtHosts'>)=>Promise<WebFetchResult>;
   summarize: (prompt:string,pages:WebFetchResult[],signal:AbortSignal,progress:()=>void)=>Promise<string>;
+}
+
+export function cancelledLookup(error:unknown) {
+  return error instanceof BridgeError && ['QQ_DENIED','CANCELLED','TOOL_POLICY_CHANGED'].includes(error.code) ||
+    error instanceof Error && error.name==='AbortError';
+}
+
+// A misbehaving adapter may ignore cancellation. Stop waiting for it
+// and abort subsequent stages without accepting a late result.
+function webDeadline(parent:AbortSignal,ms:number) {
+  const stop=new AbortController();
+  const signal=AbortSignal.any([parent,stop.signal]);
+  const abort=(code:string)=>stop.abort(new BridgeError(code,'Web task stopped.'));
+  let cancel!:()=>void;
+  const stopped=new Promise<never>((_,reject)=>{cancel=()=>reject(signal.reason);});
+  void stopped.catch(()=>{});
+  signal.addEventListener('abort',cancel,{once:true});
+  const limit=setTimeout(()=>abort('WEB_DEADLINE'),ms);
+  return {
+    signal,abort,
+    wait:<T>(work:Promise<T>)=>Promise.race([work,stopped]),
+    close(){
+      clearTimeout(limit);
+      signal.removeEventListener('abort',cancel);
+      stop.abort();
+    },
+  };
 }
 
 // Each invocation owns its deadline. Only actual provider events or completed
@@ -31,10 +58,41 @@ export class WebAgent {
   constructor(private readonly tools:(scope:string)=>ResearchTools|undefined,
       readonly providerIds:()=>string[]=()=>[],readonly available:(direct?:boolean)=>boolean=()=>true) {}
 
-  async readCard(scope:string,url:string,signal:AbortSignal) {
-    const tools=this.tools(scope);
-    if (!tools) throw new BridgeError('SEARCH_DISABLED','Page fetcher unavailable.');
-    return parseShareCard(url,tools.fetch,signal);
+  async readCard(scope:string,url:string,signal:AbortSignal,allowed:()=>boolean=()=>true,
+      report:(event:SearchLog)=>void=()=>{}) {
+    const check=()=>{
+      signal.throwIfAborted();
+      if (!allowed()) throw new BridgeError('QQ_DENIED','Card access revoked.');
+    };
+    check();
+    const task=webDeadline(signal,30000);
+    const finish=(status:SearchLog['status'],code?:string)=>{
+      this.stats[status]++;
+      report({status,stage:'fetch',code,query:'分享卡片',links:[]});
+    };
+    this.stats.calls++;
+    try {
+      const tools=this.tools(scope);
+      if (!tools) throw new BridgeError('SEARCH_DISABLED','Page fetcher unavailable.');
+      const result=await task.wait(parseShareCard(url,async (target,abort,options)=>{
+        check();
+        abort.throwIfAborted();
+        this.stats.fetches++;
+        return tools.fetch(target,abort,options);
+      },task.signal));
+      check();
+      finish(result ? 'found' : 'empty');
+      return result;
+    } catch (error) {
+      if (signal.aborted || !allowed() || cancelledLookup(error)) {
+        finish('cancelled');
+        check();
+        throw error;
+      }
+      const code=error instanceof BridgeError ? error.code : 'WEBFETCH_FAILED';
+      finish(code==='WEBFETCH_BLOCKED' ? 'blocked' : 'failed',code);
+      return undefined;
+    } finally { task.close(); }
   }
 
   async run(scope:string,task:ResearchTask,signal:AbortSignal,allowed:()=>boolean,
@@ -54,11 +112,9 @@ export class WebAgent {
     signal.throwIfAborted();
     if (!tools || !allowed() || !prompt || (task.url!==undefined && !direct)) return finish('blocked');
     this.stats.calls++;
-    const stop=new AbortController();
-    const deadline=AbortSignal.any([signal,stop.signal]);
-    const abort=(code:string)=>stop.abort(new BridgeError(code,'Web task stopped.'));
+    const taskLimit=webDeadline(signal,240000);
+    const {signal:deadline,abort}=taskLimit;
     let idle:NodeJS.Timeout|undefined;
-    const limit=setTimeout(()=>abort('WEB_DEADLINE'),240000);
     const check=()=>{
       if (!allowed()) abort('WEBFETCH_BLOCKED');
       deadline.throwIfAborted();
@@ -70,14 +126,8 @@ export class WebAgent {
       idle=setTimeout(()=>abort('WEB_IDLE'),60000);
       notify?.({stage,candidates,attempted,pages:pages.length});
     };
-    // A misbehaving adapter may ignore cancellation. Ignore its late result,
-    // never start another stage from it and release the background slot.
-    let cancel!:()=>void;
-    const stopped=new Promise<never>((_,reject)=>{cancel=()=>reject(deadline.reason);});
-    void stopped.catch(()=>{});
-    deadline.addEventListener('abort',cancel,{once:true});
     const wait=async<T>(work:Promise<T>)=>{
-      const result=await Promise.race([work,stopped]);
+      const result=await taskLimit.wait(work);
       check();
       return result;
     };
@@ -130,9 +180,7 @@ export class WebAgent {
       return finish(code==='WEBFETCH_BLOCKED'?'blocked':'failed',undefined,code);
     } finally {
       clearTimeout(idle);
-      clearTimeout(limit);
-      deadline.removeEventListener('abort',cancel);
-      stop.abort();
+      taskLimit.close();
     }
   }
 }

@@ -8,7 +8,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { parseCommand, redactPrivateText } from './commands.js';
 import type { Delivery, Message, Reply } from './contracts.js';
 import { BridgeError, mediaMaxAge } from '../bridge/protocol.js';
-import { openDatabase } from './sqlite.js';
+import { openDatabase, openReadOnly } from './sqlite.js';
 import { GroupProfile, type GroupWork, type parseGroupNotes } from './group-profile.js';
 import { boundedText } from './gate-summary.js';
 
@@ -80,7 +80,8 @@ class RoomLog {
     if (this.notes || existsSync(join(this.folder,'group.md'))) this.profile.read(cutoff);
   }
 
-  constructor(private readonly folder: string, private readonly retentionDays: number) {
+  constructor(private readonly folder: string, private readonly retentionDays: number,
+      private readonly pruned?:()=>void) {
     mkdirSync(folder, { recursive: true, mode: 0o700 });
     const path = join(folder, 'messages.sqlite');
     if (!lstatSync(folder).isDirectory() || (existsSync(path) && !lstatSync(path).isFile()))
@@ -122,7 +123,10 @@ class RoomLog {
   prune(cutoff:number) {
     const count = this.db.prepare('DELETE FROM messages WHERE seq IN ' +
       '(SELECT seq FROM messages WHERE at < ? ORDER BY at LIMIT 256)').run(cutoff).changes;
-    if (count) this.refreshMarkdown(cutoff);
+    if (count) {
+      this.pruned?.();
+      this.refreshMarkdown(cutoff);
+    }
     return count === 256;
   }
 
@@ -251,8 +255,12 @@ export class GroupArchive {
   private readonly searches = new Map<string, Set<AbortController>>();
 
   private invalidate(group?:string) {
+    this.invalidateKey(group && digest(group));
+  }
+
+  private invalidateKey(key?:string) {
     for (const [id,controllers] of this.searches)
-      if (!group || group===id) for (const controller of controllers) controller.abort();
+      if (!key || key===digest(id)) for (const controller of controllers) controller.abort();
   }
 
   async withHistory<T>(requester:Message, firstId:string, request:HistoryRequest, parent:AbortSignal,
@@ -264,8 +272,11 @@ export class GroupArchive {
       signal.throwIfAborted();
       if (!isGroup(group) || !this.allowed(group)) throw new BridgeError('QQ_DENIED','Archive unavailable.');
       const room=this.room(group);
-      return {db:room.db,cutoff:room.expire()};
+      const cutoff=room.expire();
+      signal.throwIfAborted();
+      return {db:room.db,cutoff};
     };
+    current(); // Finish any due cleanup before registering this new reader.
     const jobs=this.searches.get(group) ?? new Set<AbortController>();
     this.searches.set(group,jobs);
     jobs.add(controller);
@@ -324,7 +335,7 @@ export class GroupArchive {
             await yieldTurn();
             if (revision!==this.revision) return;
             if (!lstatSync(join(folder,'messages.sqlite'),{throwIfNoEntry:false})?.isFile()) break;
-            const room=new RoomLog(folder,this.retentionDays);
+            const room=new RoomLog(folder,this.retentionDays,()=>this.invalidateKey(entry.name));
             try { more=room.prune(cutoff); } finally { room.db.close(); }
           } while (more);
         } catch { this.failure(); }
@@ -349,23 +360,76 @@ export class GroupArchive {
     const room=this.room(group);
     const last=through ?? room.high;
     if (!Number.isSafeInteger(last) || last<0 || last>room.high) throw new Error('Invalid archive boundary.');
-    this.invalidate(group);
-    // Delete oldest first and never include traffic arriving during this operation.
-    for (;;) {
+    await this.deleteThrough(digest(group),last,()=>{
       if (!this.allowed(group)) throw new Error('Group unavailable.');
-      const removed=this.room(group).db.prepare('DELETE FROM messages WHERE seq IN '+
+      return this.room(group);
+    });
+  }
+
+  private async deleteThrough(key:string,last:number,access:()=>RoomLog) {
+    // Delete oldest first, never include arrivals after confirmation.
+    for (;;) {
+      const room=access();
+      const removed=room.db.prepare('DELETE FROM messages WHERE seq IN '+
         '(SELECT seq FROM messages WHERE seq<=? ORDER BY seq LIMIT 256)').run(last);
-      if (removed.changes) this.room(group).refreshMarkdown(0);
+      if (removed.changes) {
+        this.invalidateKey(key);
+        room.refreshMarkdown(0);
+      }
       if (removed.changes!==256 ||
-          !this.room(group).db.prepare('SELECT 1 FROM messages WHERE seq<=? LIMIT 1').get(last)) return;
+          !room.db.prepare('SELECT 1 FROM messages WHERE seq<=? LIMIT 1').get(last)) return;
       await yieldTurn();
     }
+  }
+
+  private storedFolder(key:string) {
+    if (!validHash.test(key)) return;
+    const base=join(this.root,'groups');
+    const folder=join(base,key);
+    if (lstatSync(base,{throwIfNoEntry:false})?.isDirectory() &&
+        lstatSync(folder,{throwIfNoEntry:false})?.isDirectory() &&
+        lstatSync(join(folder,'messages.sqlite'),{throwIfNoEntry:false})?.isFile()) return folder;
+  }
+
+  // Only expose an opaque room key and deletion boundary, never the
+  // account, member directory, profile or messages of a disconnected group.
+  async retained() {
+    const base=join(this.root,'groups');
+    const entries:{group:string;through:number}[]=[];
+    if (!lstatSync(base,{throwIfNoEntry:false})?.isDirectory()) return entries;
+    for (const key of await readdir(base)) {
+      await yieldTurn();
+      try {
+        const folder=this.storedFolder(key);
+        if (!folder) continue;
+        const db=openReadOnly(join(folder,'messages.sqlite'));
+        try {
+          const last=db.prepare('SELECT max(seq) AS last FROM messages').get()?.last;
+          if (last) entries.push({group:key,through:Number(last)});
+        } finally {db.close();}
+      } catch { this.failure(); }
+    }
+    return entries;
+  }
+
+  async clearRetained(key:string,through:number,allowed:()=>boolean) {
+    const folder=this.storedFolder(key);
+    if (!folder || !allowed()) throw new Error('Retained archive unavailable.');
+    const room=new RoomLog(folder,this.retentionDays);
+    try {
+      if (!Number.isSafeInteger(through) || through<=0 || through>room.high)
+        throw new Error('Invalid archive boundary.');
+      await this.deleteThrough(key,through,()=>{
+        if (!allowed()) throw new Error('Archive permissions changed.');
+        return room;
+      });
+    } finally {room.db.close();}
   }
 
   private room(group: string) {
     const existing = this.rooms.get(group);
     if (existing) this.rooms.delete(group);
-    const room = existing ?? new RoomLog(join(this.root,'groups',digest(group)),this.retentionDays);
+    const room = existing ?? new RoomLog(join(this.root,'groups',digest(group)),this.retentionDays,()=>this.invalidate(group));
     this.rooms.set(group,room);
     if (this.rooms.size > 32) this.close(this.rooms.keys().next().value!);
     return room;

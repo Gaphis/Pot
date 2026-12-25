@@ -155,6 +155,13 @@
           <div class="input"><input type="number" id="archiveDays" min="0" max="3650" required></div>
           <button class="outline" id="archiveSave" type="submit">保存保留天数</button>
         </form>
+        <details class="moreInfo" id="retainedPanel">
+          <summary>清理未开放群的本机存档</summary>
+          <p class="hint">含已撤权、已退群和当前离线的群。仅显示群存档标识，不能查阅正文。请对照 memory/groups 下的目录核对，无法确认时请保留。</p>
+          <button class="outline" type="button" id="listRetained">列出存档</button>
+          <p class="hint" role="status" id="retainedStatus"></p>
+          <div id="retainedRows"></div>
+        </details>
         <form id="archiveForm" class="actions" autocomplete="off">
           <select id="archiveGroup" aria-label="选择群聊"></select>
           <div class="input"><i data-i="search"></i><input type="search" id="archiveQuery" aria-label="查找群消息" placeholder="搜索本群消息正文" maxlength="128"></div>

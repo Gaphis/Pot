@@ -44,6 +44,10 @@ export function createClient(render) {
     if (n !== requestNo) return;
     if (!response.ok) throw new Error(data.error || '操作失败');
 
+    if (state?.siteVersion && data.siteVersion && state.siteVersion!==data.siteVersion) {
+      location.reload();
+      return;
+    }
     const init = !state || state.runtimeOnly || state.instanceId !== data.instanceId;
     membersLoaded = full && !data.runtimeOnly;
     state = data;

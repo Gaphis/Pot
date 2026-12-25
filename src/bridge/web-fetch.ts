@@ -200,6 +200,10 @@ export async function webFetch(input: WebFetchTask, signal: AbortSignal, get = g
       deadline.throwIfAborted();
       if (parsed.data.allowedHosts && (!parsed.data.allowedHosts.includes(url.hostname) ||
           url.protocol!=='https:' || url.port)) throw blocked();
+      // A short link needs only the checked Location. Do not request the
+      // landing HTML until the caller actually needs its metadata fallback.
+      if (hops && parsed.data.allowedHosts && parsed.data.stopAtHosts?.includes(url.hostname))
+        return webFetchResult.parse({url:url.href,format,title:'',contentType:'',content:'',truncated:false,resolvedOnly:true});
       const res = await get(url,deadline);
       try {
         const status = res.statusCode ?? 0;

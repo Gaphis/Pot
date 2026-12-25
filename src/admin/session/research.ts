@@ -24,7 +24,13 @@ export class Research {
       researchInChat: official,
       readCard: official && this.webAgent ? async (group,url,signal) => {
         if (signal.aborted || !canReply(group)) throw new BridgeError('QQ_DENIED','Card access revoked.');
-        return this.webAgent!.readCard(group,url,signal);
+        return this.webAgent!.readCard(group,url,signal,()=>canReply(group),search=>{
+          if (signal.aborted || !canReply(group)) return;
+          const result={found:'已读取',empty:'没有公开内容',blocked:'已拦截',failed:'读取失败',
+            cancelled:'已取消',partial:'部分可用'}[search.status];
+          this.events.record('live','note',['分享卡片',gateLabel(group),result,search.code].filter(Boolean).join(' · '),
+            '',undefined,undefined,{search});
+        });
       } : undefined,
       researchAvailable:direct=>!!this.webAgent && this.webAgent.available(direct),
       research: this.webAgent

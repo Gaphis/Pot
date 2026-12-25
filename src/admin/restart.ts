@@ -2,6 +2,8 @@ import { request } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 
+class ControlChanged extends Error {}
+
 // The control client never reads a PID file, login data or provider credentials.
 async function call(port:number,restart:boolean) {
   return new Promise<{id:string;ready:boolean;running:boolean}>((resolve,reject)=>{
@@ -20,6 +22,8 @@ async function call(port:number,restart:boolean) {
       res.on('end',()=>{
         try {
           const result=JSON.parse(data);
+          if(res.statusCode===409 && result.code==='CONTROL_RESTART_REQUIRED' || result.runtime?.requiresFullRestart)
+            throw new ControlChanged('管理程序或通信协议已变化，或构建不完整。请确认构建成功后完整重启 Pot。');
           if(res.statusCode!==(restart?202:200) || typeof result.instanceId!=='string' ||
             (restart && result.restarting!==true))throw new Error('Unexpected response');
           resolve({id:result.instanceId,ready:result.modelReady===true,running:!result.runtime || result.runtime.phase==='ready'});
@@ -35,14 +39,15 @@ async function restart() {
   const {values}=parseArgs({options:{port:{type:'string',default:'8787'}}});
   const port=Number(values.port);
   if(!Number.isInteger(port)||port<1||port>65535)throw new Error('端口必须在 1 到 65535 之间。');
-  const previous=await call(port,true).catch(()=>undefined);
+  const unavailable=(err:unknown)=>{if(err instanceof ControlChanged)throw err;return undefined;};
+  const previous=await call(port,true).catch(unavailable);
   if(!previous)throw new Error('未能确认 Pot 接受重启请求，请检查端口和服务版本。');
   const deadline=Date.now()+65000;
   while(Date.now()<deadline){
     await delay(250);
-    const current=await call(port,false).catch(()=>undefined);
+    const current=await call(port,false).catch(unavailable);
     if(current?.running && current.id!==previous.id){
-      console.log('Pot 已重启 · http://127.0.0.1:'+port+'/ · '+(current.ready?'模型已配置':'模型未配置'));
+      console.log('Pot 机器人已重启 · http://127.0.0.1:'+port+'/ · '+(current.ready?'模型已配置':'模型未配置'));
       return;
     }
   }

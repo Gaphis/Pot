@@ -10,6 +10,7 @@ if (!process.send) throw new Error('Start Pot through the admin server.');
 const inbound = new WebSocketServer({noServer:true, maxPayload:131072, perMessageDeflate:false});
 let bot: Awaited<ReturnType<typeof openBot>> | undefined;
 let closing = false;
+let interruptDrain: (()=>void) | undefined;
 
 function send(message:RuntimeMessage) {
   if (process.connected) process.send?.(message, err => { if (err) void stop(false); });
@@ -28,6 +29,7 @@ async function handle(query:Query):Promise<Result> {
       if (manager.meter.rollDay()) manager.version++;
       if (query.version===String(manager.version)) return {kind:'unchanged'};
     } else {
+      if (query.action==='archive-retained') return {kind:'data',data:await manager.retainedArchives(query.body)};
       if (query.action==='group-messages') return {kind:'data',data:manager.groupMessages(query.body)};
       if (query.action==='profile-read') return {kind:'data',data:manager.profileDetail(query.body)};
       await manager.action(query.action,query.body);
@@ -56,18 +58,26 @@ function upgrade(message:Extract<ControlMessage,{type:'upgrade'}>,socket:Socket)
 }
 
 async function stop(drain:boolean) {
-  if (closing) return;
+  if (closing) {
+    // A terminal shutdown supersedes a requested worker restart. Let the
+    // original stop path save and close exactly once before the kill deadline.
+    if (!drain) interruptDrain?.();
+    return;
+  }
   closing=true;
   const force=setTimeout(()=>process.exit(1),drain?30000:9000);
   force.unref();
   try {
     if (drain && bot) {
       let timer:NodeJS.Timeout | undefined;
-      const limit=new Promise<boolean>(resolve=>{timer=setTimeout(()=>resolve(true),20000);});
+      const limit=new Promise<boolean>(resolve=>{
+        interruptDrain=()=>resolve(true);
+        timer=setTimeout(interruptDrain,20000);
+      });
       try {
         const expired=await Promise.race([bot.manager.drain().then(()=>false),limit]);
         send({type:'saving',expired});
-      } finally {clearTimeout(timer);}
+      } finally {interruptDrain=undefined;clearTimeout(timer);}
     }
   } catch {
     send({type:'saving',expired:true});

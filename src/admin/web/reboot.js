@@ -32,6 +32,7 @@ export async function waitForRestart(previous, progress = () => {}) {
       continue;
     }
     const { instanceId, runtime } = data;
+    if (runtime?.requiresFullRestart) throw new Error('管理程序已变化，请完整重启 Pot。');
     if (runtime?.phase === 'backoff')
       throw new Error('机器人启动失败，管理台会自动重试。请检查运行日志。');
     if (runtime?.phase && runtime.phase !== 'ready') {

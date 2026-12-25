@@ -45,7 +45,7 @@ export interface HarnessPorts {
     signal: AbortSignal,
     progress: (value: WebProgress) => void,
   ) => Promise<WebEvidence>;
-  readCard?: import('./web.js').WebAgent['readCard'];
+  readCard?: (group:string,url:string,signal:AbortSignal)=>ReturnType<import('./web.js').WebAgent['readCard']>;
   researchInChat?: boolean;
   researchAvailable?: (direct?:boolean)=>boolean;
   profiles?: ProfileStore;

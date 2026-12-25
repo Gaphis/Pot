@@ -654,3 +654,44 @@ test('a client reloads the entire active view when a worker recovers after a con
   assert.deepEqual(requests,[undefined,'3',undefined]);
   assert.deepEqual(renders,[['a',true],['a',false],['b',true]]);
 });
+
+test('retained archive UI shows opaque keys only and requires explicit confirmation before clearing',async t=>{
+  page(t);
+  const actions=[];
+  const render=archivePanel(createLabels(),{act:async(...args)=>{actions.push(args);return true;}});
+  const group='a'.repeat(64);
+  t.mock.method(globalThis,'fetch',async(path,options)=>{
+    assert.equal(path,'/api/archive-retained');
+    assert.equal(options.method,'POST');
+    assert.equal(options.headers['X-Pot'],'admin');
+    return Response.json({entries:[{group,through:13,body:'private-fixture'}]});
+  });
+  render({archiveGroups:[],archiveRetentionDays:0,archiveEditable:true});
+  await $('listRetained').onclick();
+  const rows=$('retainedRows'),button=rows.querySelector('button');
+  assert.ok(rows.textContent.includes(group));
+  assert.doesNotMatch(rows.textContent,/private-fixture/);
+  let confirmed=false;
+  Object.defineProperty(globalThis,'confirm',{value:()=>confirmed,configurable:true});
+  await button.onclick();
+  assert.equal(actions.length,0);
+  confirmed=true;
+  await button.onclick();
+  assert.deepEqual(actions[0].slice(0,2),['archive-clear-retained',{group,through:13,confirmed:true}]);
+  assert.equal(rows.children.length,0);
+});
+
+test('the web client reloads the page only for a new control asset version',async t=>{
+  page(t);
+  let reloads=0,renders=0;
+  Object.defineProperty(globalThis,'location',{value:{reload(){reloads++;}},configurable:true});
+  const versions=['v1','v1','v2'];
+  t.mock.method(globalThis,'fetch',async()=>Response.json({siteVersion:versions.shift(),version:1}));
+  const client=createClient(()=>renders++);
+  await client.poll();
+  await client.refresh();
+  assert.equal(reloads,0);
+  await client.refresh();
+  assert.equal(reloads,1);
+  assert.equal(renders,2);
+});
