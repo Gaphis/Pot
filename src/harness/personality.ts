@@ -1,5 +1,5 @@
 import {z} from 'zod';
-import {BridgeError} from '../bridge/protocol.js';
+import {BridgeError} from '../shared/errors.js';
 import {personaSchema} from './contracts.js';
 import {structured} from './agents.js';
 

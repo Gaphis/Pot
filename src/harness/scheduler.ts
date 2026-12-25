@@ -1,4 +1,5 @@
-import { BridgeError, maxParallelRequests } from '../bridge/protocol.js';
+import { BridgeError } from '../shared/errors.js';
+import { maxParallelRequests } from '../shared/model-contract.js';
 import type { Trigger } from './contracts.js';
 
 export type Outcome = 'skipped' | 'observed' | 'replied' | 'proposed' | 'deferred';

@@ -1,10 +1,9 @@
-import { lstatSync, readFileSync } from 'node:fs';
-import { isDeepStrictEqual } from 'node:util';
+import { updateConfig } from '../shared/config-store.js';
 import { z } from 'zod';
 import { mainTools } from '../harness/main-tools.js';
 import { maxRegisteredTools, toolPolicy, type ToolPolicy } from '../harness/tools.js';
-import { toolName } from '../bridge/protocol.js';
-import { hash, atomicText } from './profile-store.js';
+import { toolName } from '../shared/tool-contract.js';
+import { hash } from '../shared/storage.js';
 import { InputError } from './transport/lifecycle.js';
 
 const change=z.strictObject({
@@ -25,7 +24,7 @@ export class ToolSettings {
     const choices=this.choices();
     return {
       outboundReview:!!this.policy.outboundReview,
-      editable:!!this.file,version:hash(JSON.stringify(this.policy)),names:this.tools.names(),disabled,choices,
+      editable:!!this.file,version:hash(JSON.stringify(toolPolicy.parse(this.policy))),names:this.tools.names(),titles:this.tools.titles(),disabled,choices,
       providers:Object.fromEntries(Object.keys(choices).map(name=>[name,providers[name] ?? ''])),
       groups:Object.fromEntries(this.rooms().map(r=>[r.key,byGroup[r.groupId] ?? {}])),
     };
@@ -34,11 +33,6 @@ export class ToolSettings {
   save(raw:unknown) {
     const data=change.parse(raw);
     const state=this.snapshot();
-    if (!this.file || !lstatSync(this.file,{throwIfNoEntry:false})?.isFile())
-      throw new InputError('当前没有可写的本机配置。');
-    const disk=JSON.parse(readFileSync(this.file,'utf8'));
-    if (data.version!==state.version || !isDeepStrictEqual(toolPolicy.parse(disk.tools),this.policy))
-      throw new InputError('工具设置已变化，请重新载入。');
     if (data.disabled.some(name=>!state.names.includes(name))) throw new InputError('工具不存在。');
     const next=structuredClone(this.policy);
     const preserve=(old:string[]=[])=>[...new Set([...data.disabled,...old.filter(name=>!state.names.includes(name))])];
@@ -58,7 +52,12 @@ export class ToolSettings {
         else delete next.providers[name];
       }
     }
-    atomicText(this.file,JSON.stringify({...disk,tools:next},null,2)+'\n');
-    Object.assign(this.policy,next);
+    updateConfig(this.file, {
+      previous:data.version, current:state.version,
+      read:disk=>hash(JSON.stringify(toolPolicy.parse(disk.tools))),
+      patch:disk=>{ disk.tools=next; },
+      apply:()=>Object.assign(this.policy,next),
+      conflict:'工具设置已变化，请重新载入。',
+    });
   }
 }

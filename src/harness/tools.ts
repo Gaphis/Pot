@@ -1,29 +1,15 @@
 import { z } from 'zod';
-import { BridgeError, maxTurnTools, toolName, toolSpecSchema, type ToolSpec, type ToolCall } from '../bridge/protocol.js';
-import type { ContextInput } from './agents.js';
+import { BridgeError } from '../shared/errors.js';
+import { maxTurnTools, toolSpecSchema, type ToolSpec, type ToolCall } from '../shared/tool-contract.js';
+import type { TurnData } from './turn-data.js';
+import { permitted, type ToolPolicy } from './tool-policy.js';
+export { permitted, toolPolicy, type ToolPolicy } from './tool-policy.js';
 import type { Message, Segment } from './contracts.js';
 import type { Progress } from './delegations.js';
 import type { Outcome } from './scheduler.js';
 import { Providers } from './providers.js';
 
 export const maxRegisteredTools = 64;
-const rule = z.strictObject({
-  allow: z.array(toolName).optional(),
-  deny: z.array(toolName).optional(),
-});
-export const toolPolicy = z.strictObject({
-  outboundReview: z.boolean().optional(),
-  providers: z.record(toolName,z.string().min(1).max(160)).default({}),
-  disabled: z.array(toolName).default([]),
-  byGroup: z.record(z.string().min(1).max(128), rule).default({}),
-  byModel: z.record(z.string().min(1).max(512), rule).default({}),
-}).prefault({});
-export type ToolPolicy = z.infer<typeof toolPolicy>;
-export function permitted(policy: ToolPolicy, group: string, name: string, model?: string) {
-  const rules = [policy.byGroup[group], model ? policy.byModel[model] : undefined];
-  return !policy.disabled.includes(name) && rules.every(r => !r?.deny?.includes(name) && (!r?.allow || r.allow.includes(name)));
-}
-
 export type ToolOutcome =
   | {kind:'deliver'; segments:Segment[]}
   | {kind:'feedback'; data:unknown}
@@ -35,11 +21,18 @@ export interface ToolExecutionContext<A = object> {
   groupId: string;
   triggers: readonly Message[];
   allowed: () => boolean;
-  actions: Partial<A>;
+  host?: A;
 }
 
 export type ToolHandler<T,A = object> = (args:T, context:ToolExecutionContext<A>) => ToolOutcome | Promise<ToolOutcome>;
+export interface ProviderSources {
+  voice?: {readonly providerIds?:readonly string[]};
+  drawings?: {providerIds():string[]};
+  webAgent?: {providerIds():string[]};
+}
 export interface ToolDefinition<T,A = object> {
+  providerIds?: (sources:ProviderSources)=>readonly string[];
+  title?: string;
   name: string;
   description: string;
   schema: z.ZodType<T>;
@@ -47,8 +40,8 @@ export interface ToolDefinition<T,A = object> {
   timeoutMs?: number;
   internal?: boolean;
   phases?: readonly ('initial'|'scheduled'|'followUp'|'schedule')[];
-  isAvailable?: (turn: ContextInput) => boolean;
-  validate?: (args:T, turn:ContextInput) => boolean;
+  isAvailable?: (turn: TurnData) => boolean;
+  validate?: (args:T, turn:TurnData) => boolean;
   execute: ToolHandler<T,A> | Providers<ToolHandler<T,A>>;
 }
 
@@ -60,10 +53,12 @@ export interface Invocation<A = object> {
 
 type Registered<A> = {
   spec: ToolSpec;
+  title?:string;
+  providers?: (sources:ProviderSources)=>readonly string[];
   hint?: string;
   internal: boolean;
-  available: (input: ContextInput, provider?:string) => boolean;
-  bind: (args:unknown, input:ContextInput, active:()=>boolean, provider?:string) => Invocation<A>;
+  available: (input: TurnData, provider?:string) => boolean;
+  bind: (args:unknown, input:TurnData, active:()=>boolean, provider?:string) => Invocation<A>;
 };
 
 export function invalidTool(): never {
@@ -98,8 +93,10 @@ export class ToolRegistry<A = object> {
       throw new Error('Invalid tool timeout.');
     const {$schema,...parameters} = z.toJSONSchema(schema,{target:'draft-7',io:'input'});
     const spec = toolSpecSchema.parse({name,description,parameters});
+    const backend=definition.execute;
     this.entries.set(name,{
-      spec, hint:promptHint,internal:!!definition.internal, available: (input,provider)=>{
+      spec, title:definition.title, providers:definition.providerIds ??
+        (backend instanceof Providers ? ()=>backend.ids() : undefined), hint:promptHint,internal:!!definition.internal, available: (input,provider)=>{
         if (definition.execute instanceof Providers && !definition.execute.has(provider ?? 'default')) return false;
         if (definition.internal) return definition.isAvailable?.(input) ?? true;
         if (input.scheduleFeedback) {
@@ -157,7 +154,19 @@ export class ToolRegistry<A = object> {
 
   names() { return [...this.entries.keys()]; }
 
-  resolve(input: ContextInput, policy: ToolPolicy, model: string | (()=>string), internal=false) {
+  titles() {
+    return Object.fromEntries([...this.entries].map(([key,entry])=>[key,entry.title ?? key]));
+  }
+
+  providerChoices(sources:ProviderSources) {
+    const choices:Record<string,string[]>=Object.create(null);
+    for (const [name,entry] of this.entries) {
+      if (entry.providers) choices[name]=[...entry.providers(sources)];
+    }
+    return choices;
+  }
+
+  resolve(input: TurnData, policy: ToolPolicy, model: string | (()=>string), internal=false) {
     const group=input.triggers[0]!.groupId;
     const eligible=(entry:Registered<A>)=>entry.internal===internal && (internal || (!input.toolFeedback && !input.web)) &&
       permitted(policy,group,entry.spec.name,typeof model==='function' ? model() : model) && entry.available(input,policy.providers[entry.spec.name]);

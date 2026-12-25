@@ -1,11 +1,12 @@
+import type { TransportContext } from './context.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { WebSocket } from 'ws';
 import { z } from 'zod';
 import { qqAgent } from '../../network/qq.js';
 import { OneBot } from '../../plugin/onebot11/index.js';
 import { account, settings } from '../../plugin/onebot11/codec.js';
-import { InputError, type Identity, type History, type TransportContext } from './lifecycle.js';
-import { atomicText } from '../profile-store.js';
+import { InputError, type Identity, type History } from './lifecycle.js';
+import { atomicText } from '../../shared/storage.js';
 
 const ids = z
   .array(account)

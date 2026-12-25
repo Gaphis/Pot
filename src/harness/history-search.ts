@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { setImmediate as yieldTurn } from 'node:timers/promises';
 import { z } from 'zod';
-import { BridgeError } from '../bridge/protocol.js';
+import { BridgeError } from '../shared/errors.js';
 import type { Message } from './contracts.js';
 import { boundedText } from './gate-summary.js';
 import { beijing, parseTime } from './timing.js';

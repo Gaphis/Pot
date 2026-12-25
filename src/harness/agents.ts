@@ -1,56 +1,17 @@
-import { BridgeError } from '../bridge/protocol.js';
-import type { Detail, ImageOption } from './image-query.js';
-import type { MentionContext } from './mention.js';
-import { today, type WebEvidence } from './web.js';
-import { shortId, type GateHistory } from './gate-history.js';
-import { beijing, type ScheduleFeedback } from './timing.js';
-import type { DrawAccess } from './commands.js';
-import type { Config, Evidence, Message, Role, Trigger, TopicOption } from './contracts.js';
+import { channelFor } from '../shared/channel.js';
+import { BridgeError } from '../shared/errors.js';
+import { today } from './web.js';
+import { shortId } from './gate-history.js';
+import { beijing } from './timing.js';
+import type { Config, Evidence, Message, Role } from './contracts.js';
+import type { TurnData } from './turn-data.js';
 import { voiceTurn } from './voice-tool.js';
 import { systemPrompt } from './models/prompts.js';
-import type { InterestHint } from './chat/topic-interest.js';
 
 export { answerSchema, decisionSchema, structured } from './models/output.js';
 
-export interface ContextInput {
-  kind: Trigger;
-  canDefer?: boolean;
-  groupProfile?: string;
-  historyEnabled?: boolean;
-  fuzzyEnabled?: boolean;
-  archivedQuotes?: (Omit<import('./group-archive.js').ArchivedQuote, 'images'> & {triggerId: string})[];
+export interface ContextInput extends TurnData {
   tools?: import('./main-tools.js').MainToolRegistry;
-  toolHints?: string[];
-  toolFeedback?: {name:string; data:unknown};
-  interest?: InterestHint;
-  lookupOffer?: string;
-  gateHistory?: GateHistory;
-  mainHistory?: GateHistory;
-  triggers: Message[];
-  recent?: Message[];
-  evidence?: Evidence[];
-  profile?: string;
-  detail?: Detail;
-  profileEnabled?: boolean;
-  ragEnabled?: boolean;
-  recentTopics?: TopicOption[];
-  detailEnabled?: boolean;
-  imageOptions?: ImageOption[];
-  webEnabled?: boolean;
-  shareEnabled?: boolean;
-  researchEnabled?: boolean;
-  directResearchOnly?: boolean;
-  scheduleEnabled?: boolean;
-  scheduleFeedback?: ScheduleFeedback;
-  scheduled?: boolean;
-  pendingTasks?: string[];
-  mention?: MentionContext;
-  followUp?: boolean;
-  web?: WebEvidence;
-  voiceEnabled?: boolean;
-  drawEnabled?: boolean;
-  unsupportedEdits?: number[];
-  drawOptions?: { source: number; reference: DrawAccess['referenceKind'] | 'none' }[];
 }
 
 type ContextMessage = Pick<
@@ -102,6 +63,8 @@ export function buildContext(config: Config, role: Role, input: ContextInput, ou
               : undefined,
           scheduleFeedback: input.scheduleFeedback,
           toolFeedback: input.toolFeedback,
+          followUp: input.followUp && !input.toolFeedback || undefined,
+          directResearchOnly: input.researchEnabled && input.directResearchOnly || undefined,
           web: input.web,
           unsupportedEdits:input.unsupportedEdits,
           drawOptions: input.drawOptions,
@@ -172,7 +135,7 @@ export function buildContext(config: Config, role: Role, input: ContextInput, ou
   const limit = Math.floor(budget / Math.max(2, input.triggers.length));
   function project(message: Message, limit: number): ContextMessage {
     const { id, userId, text, replyToId, timestamp, isSelf, attachments } = message;
-    const user = message.groupId.startsWith('qq:') ? shortId(userId, message.groupId) : userId;
+    const user = channelFor(message.groupId).maskSender ? shortId(userId, message.groupId) : userId;
     return {
       id,
       userId: user,

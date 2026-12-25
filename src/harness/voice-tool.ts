@@ -1,12 +1,13 @@
+import { channelFor } from '../shared/channel.js';
 import { z } from 'zod';
-import type { ContextInput } from './agents.js';
+import type { TurnData } from './turn-data.js';
 
 export const voiceArgs = z.strictObject({
   text: z.string().trim().min(1).max(120).regex(/^[^\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]+$/),
 });
 
-export function voiceTurn(input: ContextInput) {
-  return !!input.voiceEnabled && /^qq:[^:]+:(group|friend):/.test(input.triggers[0]?.groupId ?? '') && !input.followUp && !input.web && !input.scheduled && !input.scheduleFeedback;
+export function voiceTurn(input: TurnData) {
+  return !!input.voiceEnabled && channelFor(input.triggers[0]?.groupId ?? '').voice && !input.followUp && !input.web && !input.scheduled && !input.scheduleFeedback;
 }
 
 // Validate only the model's own capability claim. Never use the user's

@@ -1,8 +1,8 @@
 import { readFile } from 'node:fs/promises';
 import { WebSocket } from 'ws';
 import { qqAgent } from '../../network/qq.js';
-import { BridgeError } from '../../bridge/protocol.js';
-import type { Delivery, Message, OutputAdapter, Reply } from '../../harness/contracts.js';
+import { BridgeError } from '../../shared/errors.js';
+import type { Delivery, Message, OutputAdapter, Reply } from '../../shared/channel.js';
 import { decode, decodeRecall, encode, settings, type Settings } from './codec.js';
 
 export type Recall = (group:string,messageId:string,userId:string)=>void;

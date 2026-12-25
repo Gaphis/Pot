@@ -1,6 +1,7 @@
+import type { TransportContext } from './context.js';
 import { z } from 'zod';
 import { probeQQ, qqProxy, saveProxy } from '../../network/qq.js';
-import { InputError, type TransportContext } from './lifecycle.js';
+import { InputError } from './lifecycle.js';
 import { gateLabel } from '../events.js';
 import type { QQConnection } from './qq.js';
 import type { OneBotConnection } from './onebot.js';

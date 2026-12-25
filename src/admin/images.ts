@@ -3,7 +3,9 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync } f
 import { rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fingerprint, gifInfo, imageLimit, imageType, readImage } from '../bridge/image-file.js';
-import { BridgeError, maxImageBatch, mediaMaxHours } from '../bridge/protocol.js';
+import { BridgeError } from '../shared/errors.js';
+import { maxImageBatch } from '../shared/model-contract.js';
+import { mediaMaxHours } from '../shared/media.js';
 import type { Detail, ImagePlan, Finding } from '../harness/image-query.js';
 import type { Config, Message } from '../harness/contracts.js';
 import type { Prepare } from '../harness/ports.js';

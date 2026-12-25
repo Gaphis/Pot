@@ -1,8 +1,9 @@
 import https from 'node:https';
-import { imageLimit, imageType } from '../../bridge/image-file.js';
+import { imageLimit, imageType } from '../../shared/media.js';
 import { qqAgent } from '../../network/qq.js';
 
-export interface QQImage { id: string; url: string; size?: number }
+import type { ImageSource as QQImage } from '../../shared/channel.js';
+export type { ImageSource as QQImage } from '../../shared/channel.js';
 
 export function imageUrl(input: string) {
   if (!input || input.length > 8192) throw new Error('IMAGE_URL');

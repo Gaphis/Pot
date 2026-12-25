@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { imageType } from '../bridge/image-file.js';
+import { imageType } from '../shared/media.js';
 
 // A sticker can arrive as PNG via Favorites and as a recompressed JPEG via
 // Photos. Decode only adjacent candidates, never media URLs or model captions.

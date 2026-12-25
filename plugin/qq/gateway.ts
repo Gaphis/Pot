@@ -1,17 +1,18 @@
+import type { SenderInfo as QQSender } from '../../shared/channel.js';
 import https from 'node:https';
 import { WebSocket } from 'ws';
 import { z } from 'zod';
-import { shareTarget } from '../../harness/share-card.js';
-import { references, type QQReferences } from './references.js';
+import { shareTarget } from '../../shared/urls.js';
+import { references } from './references.js';
 import { safeText, transcript } from './transcript.js';
 import { normalizeFaces } from './faces.js';
 import type { QQImage } from './images.js';
 import { SingleFlight } from '../../network/single-flight.js';
 import { qqAgent } from '../../network/qq.js';
-import { BridgeError } from '../../bridge/protocol.js';
+import { BridgeError } from '../../shared/errors.js';
 import { qqVoice } from './voice.js';
-import { imageType } from '../../bridge/image-file.js';
-import type { EmbeddedMessage, Message, OutputAdapter, Reply } from '../../harness/contracts.js';
+import { imageType } from '../../shared/media.js';
+import type { EmbeddedMessage, Message, OutputAdapter, Reply } from '../../shared/channel.js';
 
 const openid = z.string().regex(/^[A-Za-z0-9_-]{1,80}$/);
 const list = z.array(openid).max(64).transform(values => [...new Set(values)]);
@@ -34,17 +35,7 @@ export interface QQSession {
 const receiveScope = z.enum(['all', 'only_mention', 'mention_and_context']);
 export type ReceiveScope = z.infer<typeof receiveScope> | 'restricted' | 'unknown';
 export type Peer = { kind: 'group' | 'friend'; id: string };
-export type QQSender = {
-  audioCount?: number;
-  replyIndex?:string;
-  refs?: QQReferences;
-  targets?: string[];
-  ambiguousTarget?: boolean;
-  username?: string;
-  card?: string;
-  role?: 'owner' | 'admin' | 'member';
-  avatar?: boolean;
-};
+export type { SenderInfo as QQSender } from '../../shared/channel.js';
 export type Hooks = {
   online: (name: string) => void;
   receive: (peer: Peer, message: Message, images?: QQImage[], sender?: QQSender) => void;
@@ -194,7 +185,7 @@ export function translate(appId: string, type: string, payload: unknown, voice?:
   if (!text && !attachments.length && m.attachments?.length) {
     // Voice-only events never reach chat, recognition, or the text profile.
     if (!direct && audioCount) voice?.({
-      groupId:['qq',appId,'group',peer.id].join(':'), id:m.id, userId, timestamp, mentionedBot,
+      groupId:['qq',appId,'group',peer.id].join(':'), id:m.id, scopeKind:'group', userId, timestamp, mentionedBot,
       explicit:false, isSelf:false, text:'',
       attachments:Array.from({length:audioCount},(_,i)=>({id:'audio-'+i,kind:'audio'})),
     });
@@ -203,6 +194,7 @@ export function translate(appId: string, type: string, payload: unknown, voice?:
   if (!text && !mentionedBot && !attachments.length) return;
   const message: Message = {
     id:m.id, groupId:['qq',appId,peer.kind,peer.id].join(':'), userId, timestamp,
+    scopeKind:direct ? 'private' : 'group',
     text:text || (mentionedBot && !attachments.length ? '@' : ''),
     explicit:direct, mentionedBot, isSelf:false, attachments,
     ...(embedded.length ? {embedded} : {}), ...(clipped ? {clipped:true as const} : {}),

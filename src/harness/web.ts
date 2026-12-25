@@ -1,5 +1,7 @@
 import { parseShareCard } from './share-card.js';
-import { BridgeError, type WebFetchTask, publicPage, webQuery, webResults, type WebResult, type WebLink, type WebFetchResult } from '../bridge/protocol.js';
+import type { PageFetch } from '../shared/web-contract.js';
+import { BridgeError } from '../shared/errors.js';
+import { publicPage, webQuery, webResults, type WebResult, type WebLink, type WebFetchResult } from '../shared/web-contract.js';
 
 export interface WebProvider {
   search(query:string, signal:AbortSignal):Promise<WebResult[]>;
@@ -20,7 +22,7 @@ export type WebStage = 'search'|'fetch'|'summary';
 export type WebProgress = {stage:WebStage; candidates:number; attempted:number; pages:number};
 export interface ResearchTools {
   search?: (prompt:string,signal:AbortSignal,progress:()=>void)=>Promise<WebLink[]>;
-  fetch: (url:string,signal:AbortSignal, options?:Pick<WebFetchTask,'format'|'allowedHosts'|'stopAtHosts'>)=>Promise<WebFetchResult>;
+  fetch: PageFetch;
   summarize: (prompt:string,pages:WebFetchResult[],signal:AbortSignal,progress:()=>void)=>Promise<string>;
 }
 

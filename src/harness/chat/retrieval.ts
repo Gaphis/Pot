@@ -1,9 +1,9 @@
-import type { HistoryRequest } from '../history-search.js';
-import type { ToolOutcome } from '../tools.js';
+import type { LookupHost } from '../tools/host.js';
 import { backgroundTool, setFeedback } from './tool-results.js';
 import { mainTools } from '../main-tools.js';
 import { permitted, type ToolPolicy } from '../tools.js';
-import { BridgeError, webQuery } from '../../bridge/protocol.js';
+import { BridgeError } from '../../shared/errors.js';
+import { webQuery } from '../../shared/web-contract.js';
 import type { MainAnswer } from '../models/output.js';
 import type { Segment } from '../contracts.js';
 import type { Delegations, Progress } from '../delegations.js';
@@ -12,7 +12,7 @@ import type { ImagePreparation } from './image-preparation.js';
 import { planImages } from '../image-query.js';
 import { includesPage } from './page-targets.js';
 import type { HarnessPorts, SelectedTurn } from '../ports.js';
-import { cancelledLookup, type ResearchTask } from '../web.js';
+import { type ResearchTask } from '../web.js';
 
 type RetrievalPorts = Pick<HarnessPorts, 'models' | 'archive' | 'readCard' | 'search' | 'profiles' | 'web' | 'inspect' | 'research' | 'researchAvailable'>;
 interface Continuation {
@@ -58,7 +58,7 @@ export class Retrieval {
         if (!valid()) return;
         await invocation.invoke({
           groupId,triggers:context.triggers,signal:abort,allowed,
-          actions:{[name]:async()=>{await work(valid);return 'observed' as const;}},
+          host:{phase:'internal',run:async()=>{await work(valid);return 'observed' as const;}},
         });
       };
       if (plan && this.ports.inspect &&
@@ -105,58 +105,25 @@ export class Retrieval {
       if (task.url === undefined) return true;
       return context.triggers.some((m) => !m.clipped && includesPage(m.text, task.url!));
     };
-    const cardTool = (url:string,view=history.fork(context.triggers)):ToolOutcome => {
-      return {
-        kind:'defer', name:'分享卡片解析', acknowledgement:'我去看看这条分享。',
-        run:async (abort,progress)=>{
-          const check=()=>{
-            abort.throwIfAborted();
-            if (!allowed() || !permitted(this.policy,groupId,'parse_share_card',models.mainModelKey))
-              throw new BridgeError('QQ_DENIED','Card access revoked.');
-          };
-          check();
-          progress('fetch');
-          const card=await this.ports.readCard!(groupId,url,abort).catch(error=>{
-            check();
-            if (cancelledLookup(error)) throw error;
-            return undefined;
-          });
-          check();
-          setFeedback(context,'parse_share_card',card ?? {status:'unavailable'});
-          progress('writing');
-          const answer=await askMain(view,abort,true);
-          check();
-          if (answer.tool || !answer.text) throw new BridgeError('INVALID_MAIN_SCHEMA','Expected card response.');
-          return [{type:'text',text:answer.text}];
-        },
+    const lookupHost = (view:()=>GateHistory):LookupHost => {
+      const check=(name:string,abort:AbortSignal)=>{
+        abort.throwIfAborted();
+        if (!allowed() || !permitted(this.policy,groupId,name,models.mainModelKey))
+          throw new BridgeError('QQ_DENIED','Lookup access revoked.');
       };
-    };
-    const historyTool = (request:HistoryRequest,view=history.fork(context.triggers)):ToolOutcome => {
-      const archive=this.ports.archive;
-      if (!archive) throw new BridgeError('HISTORY_UNAVAILABLE','No group archive.');
       return {
-        kind:'defer', name:'群记录查询', acknowledgement:'我翻一下群里的聊天记录。',
-        run:async (abort,progress)=>{
-          const check=(signal:AbortSignal)=>{
-            signal.throwIfAborted();
-            if (!allowed() || !permitted(this.policy,groupId,request.name,models.mainModelKey))
-              throw new BridgeError('QQ_DENIED','History access revoked.');
-          };
-          check(abort);
-          progress('memory');
-          return archive.withHistory(last,context.triggers[0]!.id,request,abort,async (result,current)=>{
-            check(current);
-            const items=request.name==='history_fuzzy'
-              ? await models.rankHistory(request.args.query,result.items,request.args.limit ?? 6,current)
-              : result.items;
-            check(current);
-            setFeedback(context,request.name,{...result,items});
-            progress('writing');
-            const answer=await askMain(view,current,true);
-            check(current);
-            if (answer.tool || !answer.text) throw new BridgeError('INVALID_MAIN_SCHEMA','Expected history answer.');
-            return [{type:'text',text:answer.text}];
-          });
+        turn,view,check,
+        ports:{
+          archive:this.ports.archive,readCard:this.ports.readCard,
+          rankHistory:(...args)=>models.rankHistory(...args),
+        },
+        answer:async (timeline,name,data,abort)=>{
+          check(name,abort);
+          setFeedback(context,name,data);
+          const answer=await askMain(timeline,abort,true);
+          check(name,abort);
+          if (answer.tool || !answer.text) throw new BridgeError('INVALID_MAIN_SCHEMA','Expected lookup reply.');
+          return [{type:'text',text:answer.text}];
         },
       };
     };
@@ -190,8 +157,7 @@ export class Retrieval {
             if (!web && !context.web && final.tool) {
               const segments=await backgroundTool(final.tool,context,abort,allowed,{
                 // Nested lookups must stay on the original, refreshed view.
-                history:request=>historyTool(request,view),
-                card:url=>cardTool(url,view),
+                phase:'followUp',...lookupHost(()=>view),
                 research:async task=>{
                   context.web=await research(task);
                   return 'observed';
@@ -211,6 +177,6 @@ export class Retrieval {
     };
 
     const name = [image && '原图', memory && '聊天记录', legacy && '网页'].filter(Boolean).join('和');
-    return { name, delegate, eligible, gather, historyTool, cardTool };
+    return { name, delegate, eligible, gather, lookupHost };
   }
 }

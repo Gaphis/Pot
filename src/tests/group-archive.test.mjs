@@ -193,7 +193,7 @@ test('QQ archive follows read permissions, includes voice and confirmed response
   assert.deepEqual(stored.page(group).items.map(m=>m.text),['retained after leaving']);
 });
 
-test('group retention is opt-in, prunes attached rows and bounds stored text and sparse search pages',t=>{
+test('group retention is opt-in, prunes attached rows and bounds stored text and sparse search pages',async t=>{
   const dir=folder(t);
   const archive=open(t,dir);
   archive.receive(message('expired','old',{timestamp:Date.now()-8*86400000,attachments:[{id:'test',kind:'image'}]}));
@@ -201,10 +201,16 @@ test('group retention is opt-in, prunes attached rows and bounds stored text and
   assert.equal(archive.page(group).items.length,2);
   archive.close();
   const kept=new GroupArchive(dir,()=>true,()=>assert.fail('storage'),7);
-  t.after(()=>kept.close());
+  t.after(()=>{kept.stopMaintenance();kept.close();});
+  const before=kept.room(group).db;
+  assert.equal(kept.receive(message('current','new traffic')),true);
+  assert.equal(before.prepare('SELECT count(*) AS n FROM media').get().n,1);
+  assert.equal(kept.page(group).items.length,2);
+  assert.equal(before.prepare('SELECT count(*) AS n FROM media').get().n,1);
+  await kept.maintain();
   const {items}=kept.page(group);
-  assert.equal(items.length,1);
-  assert.equal(items[0].clipped,true);
+  assert.equal(items.length,2);
+  assert.equal(items[1].clipped,true);
   assert.equal(kept.page(group,{query:'tail marker'}).items.length,0);
   const db=kept.rooms.get(group).db;
   assert.equal(db.prepare('SELECT count(*) AS n FROM media').get().n,0);

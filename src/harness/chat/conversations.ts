@@ -1,3 +1,4 @@
+import { channelFor } from '../../shared/channel.js';
 import { randomUUID } from 'node:crypto';
 import { messageSchema, type Message, type Delivery, type AssetRef } from '../contracts.js';
 import { GateHistory } from '../gate-history.js';
@@ -31,7 +32,7 @@ export class Conversations {
     if (!this.messages.append(message)) return false;
     this.order.set(message, ++arrival);
     const { groupId } = message;
-    if (!/^(qq:[^:]+:friend|ob11:[^:]+:private):/.test(groupId)) {
+    if (channelFor(groupId).scopeKind!=='private') {
       let history = this.gates.get(groupId);
       if (!history) {
         history = this.storage.openHistory?.(groupId, 'interest') ?? new GateHistory();

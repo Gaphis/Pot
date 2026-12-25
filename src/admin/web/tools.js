@@ -38,14 +38,14 @@ export function toolPanel({act},{scopeTitle}) {
       const locked=!!rule && (s.disabled.includes(name) || (rule.allow && !rule.allow.includes(name)));
       input.disabled=!!locked;
       input.checked=!locked && !(rule ? rule.deny ?? [] : s.disabled).includes(name);
-      label.append(input,element('span',titles[name] ?? name));
+      label.append(input,element('span',s.titles?.[name] ?? titles[name] ?? name));
       return {label,input,name};
     });
     $('toolChoices').replaceChildren(...switches.map(c=>c.label));
     providers=rule ? [] : Object.entries(s.choices).map(([name,ids])=>{
-      const label=element('label',titles[name]+' ');
+      const label=element('label',(s.titles?.[name] ?? titles[name] ?? name)+' ');
       const select=element('select','');
-      select.append(option('',defaults[name]),...ids.map(id=>option(id,id)));
+      select.append(option('',defaults[name] ?? '默认供应方'),...ids.map(id=>option(id,id)));
       if (s.providers[name] && !ids.includes(s.providers[name]))
         select.append(option(s.providers[name],s.providers[name]+'（未配置）'));
       select.value=s.providers[name];

@@ -1,7 +1,6 @@
+import { channelFor } from '../shared/channel.js';
 import { z } from 'zod';
-import type { ContextInput } from '../agents.js';
-import type { Config } from '../contracts.js';
-import type { decisionSchema } from '../models/output.js';
+import type { Config, Message, Trigger } from './contracts.js';
 
 export type InterestPolicy = Pick<Config,
   'proactiveInterestThreshold' | 'continuationInterestThreshold' | 'directInterestThreshold'
@@ -27,16 +26,23 @@ export const savedTopics = z.array(z.strictObject({
   closed: z.boolean(),
 })).max(maxTopics);
 type Topic = z.infer<typeof savedTopics>[number];
-type Decision = z.infer<typeof decisionSchema>;
-
-type Turn = Pick<ContextInput,'kind'|'triggers'>;
+export const reasons = ['直接请求', '被点名', '延续对话', '感兴趣', '群聊问句', '明确要求安静', '普通闲聊'] as const;
+export const interestDecision = z.strictObject({
+  reply: z.boolean(),
+  interestScore: z.int().min(0).max(10).optional().catch(undefined),
+  continueFrom: z.string().min(1).max(64).optional().catch(undefined),
+  topicProgress: z.enum(['new', 'repeat']).optional().catch(undefined),
+  reason: z.enum(reasons).optional().catch(undefined),
+});
+type Decision = z.infer<typeof interestDecision>;
+type Turn = {kind: Trigger; triggers: readonly Message[]};
 export const mentionBonus = 1;
 
 // A group @ affects queue priority, but does not imply a request. Look at
 // the entire merged turn because its last supplement might have no @.
 export function requiresAnswer(turn: Turn, reason?: Decision['reason']) {
   return reason === '直接请求' ||
-    turn.triggers.some(m => m.explicit || /^(?:qq:[^:]+:friend|ob11:[^:]+:private):/.test(m.groupId)) ||
+    turn.triggers.some(m => m.explicit || channelFor(m.groupId).scopeKind==='private') ||
     (turn.kind === 'direct' && !turn.triggers.some(m => m.mentionedBot));
 }
 

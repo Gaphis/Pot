@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
-import type { Message } from '../../harness/contracts.js';
+import type { Message } from '../../shared/channel.js';
 
 // Index only the two routing fields, never the rest of message_scene.ext.
-export interface QQReferences { current?: string; parent?: string }
+import type { MessageReferences as QQReferences } from '../../shared/channel.js';
+export type { MessageReferences as QQReferences } from '../../shared/channel.js';
 export function references(ext: string[], quote?: string): QQReferences | undefined {
   const read = (pattern: RegExp) => ext.find(s=>pattern.test(s))?.replace(pattern,'').trim();
   const hash = (value?: string) => value && value.length <= 512

@@ -1,17 +1,15 @@
 import { createRequire } from 'node:module';
 import { z } from 'zod';
-import { BridgeError, publicPage, type WebFetchResult } from '../bridge/protocol.js';
-import { pagesIn } from './chat/page-targets.js';
+import { BridgeError } from '../shared/errors.js';
+import type { PageFetch, WebFetchResult } from '../shared/web-contract.js';
+import { allowedBili, biliHosts, pagesIn, shareTarget, xHosts } from '../shared/urls.js';
+export { shareTarget };
 import type { Message } from './contracts.js';
-import type { ResearchTools } from './web.js';
 
 const requireHtml=createRequire(import.meta.url);
 function createDocument(html:string):Document {
   return requireHtml('@mixmark-io/domino').createDocument(html);
 }
-const biliHosts=['www.bilibili.com','m.bilibili.com','bilibili.com'];
-const xHosts=['x.com','www.x.com','twitter.com','www.twitter.com','mobile.twitter.com'];
-const allowedBili=['b23.tv',...biliHosts];
 const video=z.object({
   code:z.literal(0),
   data:z.object({
@@ -20,23 +18,6 @@ const video=z.object({
   }),
 });
 const post=z.object({html:z.string(),author_name:z.string().optional(),url:z.string().optional()});
-
-export function shareTarget(raw:string) {
-  const href=publicPage.safeParse(raw).data;
-  if (!href) return;
-  const u=new URL(href);
-  if (u.port) return;
-  const {hostname,pathname:path}=u;
-  if (hostname==='b23.tv' && /^\/[\w-]{1,80}\/?$/.test(path))
-    return {kind:'short' as const,url:'https://b23.tv'+path};
-  const rawId=/^\/video\/(BV[A-Za-z0-9]{10}|av\d{1,18})\/?$/i.exec(path)?.[1];
-  const id=rawId?.replace(/^bv/i,'BV').replace(/^av/i,'av');
-  if (id && biliHosts.includes(hostname))
-    return {kind:'video' as const,id,url:'https://www.bilibili.com/video/'+id};
-  const status=/^\/([\w]{1,32}|i\/web)\/status\/(\d{1,23})(?:\/(?:photo|video)\/\d+)?\/?$/i.exec(path);
-  if (status && xHosts.includes(hostname))
-    return {kind:'post' as const,id:status[2]!,url:'https://x.com/'+status[1]+'/status/'+status[2]};
-}
 
 export function shareLinks(triggers:readonly Message[]) {
   return [...new Set(triggers.filter(m=>!m.isSelf && !m.clipped)
@@ -59,7 +40,7 @@ function meta(page:WebFetchResult,site:Card['site'],url:string):Card|undefined {
   if (title || description) return {site,url,title,author,description};
 }
 
-export async function parseShareCard(raw:string, fetch:ResearchTools['fetch'], signal:AbortSignal) {
+export async function parseShareCard(raw:string, fetch:PageFetch, signal:AbortSignal) {
   const target=shareTarget(raw);
   const blocked=()=>new BridgeError('WEBFETCH_BLOCKED','Unsupported card destination.');
   if (!target) throw blocked();

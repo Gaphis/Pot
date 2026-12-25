@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { BridgeError, webLinks, webQuery } from '../bridge/protocol.js';
+import { BridgeError } from '../shared/errors.js';
+import { webLinks, webQuery } from '../shared/web-contract.js';
 import { Providers } from '../harness/providers.js';
 import type { Config } from '../harness/contracts.js';
 import type { DrawingProvider, DrawingProviders } from '../harness/drawings.js';

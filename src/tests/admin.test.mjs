@@ -21,7 +21,7 @@ async function instance(t, extra = [], fixture = false, terminal = false, option
   // Put the sandbox below bin so Node can resolve the locked dependencies
   // without a junction (Windows cannot create a junction to a UNC path).
   const cwd = mkdtempSync(root + 'bin/admin-test-');
-  for (const path of ['start.sh','bin/admin', 'bin/network', 'bin/plugin', 'bin/bridge/protocol.js', 'bin/bridge/image-file.js',
+  for (const path of ['start.sh','bin/admin', 'bin/shared', 'bin/network', 'bin/plugin', 'bin/bridge/protocol.js', 'bin/bridge/image-file.js',
     'bin/package.json', 'bin/harness', 'config/harness.defaults.json']) {
     cpSync(root + path, cwd + '/' + path, { recursive: true });
   }
@@ -107,6 +107,19 @@ async function newInstance(api,previous) {
   }
   assert.fail('No replacement worker became ready on the original control port');
 }
+
+test('runtime cleanup is shared by concurrent callers and releases earlier resources after a failure',async()=>{
+  const {CleanupStack}=await import('../../bin/admin/runtime/cleanup.js');
+  const stack=new CleanupStack(),released=[];
+  stack.defer(()=>{released.push('pi');});
+  stack.defer(()=>{released.push('cache');throw new Error('test');});
+  stack.defer(async()=>{await Promise.resolve();released.push('manager');});
+  const pending=stack.close();
+  assert.equal(stack.close(),pending);
+  await assert.rejects(pending,AggregateError);
+  assert.deepEqual(released,['manager','cache','pi']);
+  assert.throws(()=>stack.defer(()=>{}));
+});
 
 test('admin state and health follow Pi worker loss and recovery without restarting the server',async t=>{
   const {cwd,api,raw,until}=await instance(t,['--pi','--onebot-send'],'supervisor');
@@ -585,7 +598,18 @@ test('compact console requests avoid member payloads without changing the full s
   const full=await api();
   assert.ok(Array.isArray(full.members.rows));
   assert.equal(summary.phase,full.phase);
-  assert.equal((await raw('state',undefined,{'X-Pot-Version':String(full.version),'X-Pot-View':'compact'})).status,204);
+  const headers={'X-Pot-Version':String(full.version),'X-Pot-View':'compact'};
+  assert.equal((await raw('state',undefined,headers)).status,204);
+  const reset=await (await raw('state',undefined,{...headers,'X-Pot-Delta':'previous:0'})).json();
+  assert.ok(reset.entries && reset.usage);
+  await api('clear',{channel:'log'});
+  const delta=await (await raw('state',undefined,{...headers,
+    'X-Pot-Delta':full.instanceId+':'+full.usageRevision})).json();
+  assert.equal(delta.entryDelta.base,full.version);
+  assert.deepEqual(delta.entryDelta.log,{keep:0,append:[]});
+  assert.equal(delta.entries,undefined);
+  assert.equal(delta.usage,undefined);
+  assert.equal(delta.usageRevision,full.usageRevision);
 });
 
 test('tool settings persist global choices and reject stale changes, fake groups and unconfigured providers',async t=>{

@@ -1,4 +1,4 @@
-import { BridgeError } from '../../bridge/protocol.js';
+import { BridgeError } from '../../shared/errors.js';
 import { executeCommand, type Command, type DrawAccess, type PersonalityPermit } from '../commands.js';
 import type { Message, Segment } from '../contracts.js';
 import type { DrawingHandler } from './drawing-handler.js';

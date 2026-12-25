@@ -1,4 +1,4 @@
-import { BridgeError } from '../../bridge/protocol.js';
+import { BridgeError } from '../../shared/errors.js';
 import type { ModelRouter } from '../../harness/models.js';
 import type { HarnessPorts } from '../../harness/ports.js';
 import type { WebAgent, WebLookup } from '../../harness/web.js';

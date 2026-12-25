@@ -1,4 +1,4 @@
-import { maxVisionRequests } from '../../bridge/protocol.js';
+import { maxVisionRequests } from '../../shared/model-contract.js';
 import type { Message } from '../contracts.js';
 import type { Conversations } from './conversations.js';
 import { isImage } from '../image-query.js';

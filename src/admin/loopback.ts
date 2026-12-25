@@ -1,5 +1,5 @@
 import { request } from 'node:http';
-import { BridgeError } from '../bridge/protocol.js';
+import { BridgeError } from '../shared/errors.js';
 
 const unavailable = () => new BridgeError('LOCAL_SERVICE','Local service unavailable.');
 

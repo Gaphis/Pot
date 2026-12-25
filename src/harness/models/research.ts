@@ -1,4 +1,4 @@
-import { BridgeError } from '../../bridge/protocol.js';
+import { BridgeError } from '../../shared/errors.js';
 import { today, type ResearchTools } from '../web.js';
 import type { ModelExecutor } from './executor.js';
 

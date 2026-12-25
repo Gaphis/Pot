@@ -1,4 +1,4 @@
-import type { EmbeddedMessage } from '../../harness/contracts.js';
+import type { EmbeddedMessage } from '../../shared/channel.js';
 import { normalizeFaces } from './faces.js';
 
 const privateParams = /[?&](?:amp;)?(?:rkey|auth_token|access_token|signature|skey|token|key)=/i;

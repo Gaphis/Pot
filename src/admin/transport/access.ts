@@ -8,7 +8,7 @@ import {
   type ReceiveScope,
 } from '../../plugin/qq/gateway.js';
 import { InputError } from './lifecycle.js';
-import { atomicText, hash } from '../profile-store.js';
+import { atomicText, hash } from '../../shared/storage.js';
 import { gateLabel, type AdminEvents } from '../events.js';
 
 const modeSchema = z.strictObject({ read: z.boolean(), reply: z.boolean() });

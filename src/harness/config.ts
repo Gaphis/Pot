@@ -67,7 +67,13 @@ export function loadConfig(path: string | URL) {
   if (basename(file) === 'harness.json' && existsSync(resolve(folder, 'harness.defaults.json'))) {
     initLocalConfig(folder);
   }
-  const { personaFile, ...settings } = JSON.parse(readFileSync(path, 'utf8'));
+  return readConfig(file);
+}
+
+// Explicit CLI configuration must not initialize other application files.
+export function readConfig(file:string) {
+  const folder=dirname(file);
+  const { personaFile, ...settings } = JSON.parse(readFileSync(file, 'utf8'));
   const repeatFile=resolve(folder,'repeat.local.json');
   if (basename(file)==='harness.json' && existsSync(repeatFile)) {
     const stat=lstatSync(repeatFile);

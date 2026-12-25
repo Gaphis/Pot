@@ -2,7 +2,7 @@ import { fork, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import type { IncomingHttpHeaders } from 'node:http';
 import type { Socket } from 'node:net';
-import { Unavailable, type ControlMessage, type Health, type Query, type Result, type RuntimeMessage } from './ipc.js';
+import { shutdownBudget, workerLimit, Unavailable, type ControlMessage, type Health, type Query, type Result, type RuntimeMessage } from './ipc.js';
 
 type Phase='starting'|'ready'|'draining'|'saving'|'backoff'|'stopping';
 type Pending={resolve:(r:Result)=>void; reject:(e:Error)=>void; timer:NodeJS.Timeout};
@@ -196,7 +196,7 @@ export class BotSupervisor {
   }
 
   private requestStop(child:ChildProcess,drain:boolean) {
-    this.expire(child,drain ? 32000 : 11000);
+    this.expire(child,workerLimit(drain)+shutdownBudget.margin);
     try {
       const stop:ControlMessage={type:'stop',drain};
       if (child.connected) child.send(stop,err=>{ if (err) child.kill('SIGKILL'); });

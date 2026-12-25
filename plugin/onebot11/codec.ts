@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { Message, Reply } from '../../harness/contracts.js';
+import type { Message, Reply } from '../../shared/channel.js';
 
 export const account = z.string().regex(/^[1-9]\d*$/).refine(id => Number.isSafeInteger(Number(id)));
 export const settings = z.strictObject({
@@ -61,7 +61,7 @@ export function decode(config: Settings, frame: unknown): Message | undefined {
   const result: Message = {
     id: m.message_id, groupId: ['ob11', m.self_id, m.message_type, peer].join(':'),
     userId: m.user_id, isSelf: m.self_id === m.user_id, timestamp: m.time * 1000,
-    explicit: direct, mentionedBot: false, text: '', attachments: [],
+    scopeKind:direct ? 'private' : 'group', explicit: direct, mentionedBot: false, text: '', attachments: [],
   };
   if (typeof m.message === 'string') {
     if (m.message.includes('[CQ:')) return;

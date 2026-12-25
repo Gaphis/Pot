@@ -1,7 +1,8 @@
-import { isGroup } from '../group-archive.js';
+import { gateCapabilities } from './capabilities.js';
+import { snapshotTurn } from './turn-snapshot.js';
 import type { GroupMemory } from './group-memory.js';
 import { researchMode } from './page-targets.js';
-import { permitted, type ToolPolicy } from '../tools.js';
+import type { ToolPolicy } from '../tools.js';
 import { decisionSchema, structured } from '../agents.js';
 import type { Conversations } from './conversations.js';
 import type { DrawingQueues } from '../drawings.js';
@@ -10,7 +11,7 @@ import { imageSources } from '../image-query.js';
 import type { HarnessPorts, Turn, SelectedTurn } from '../ports.js';
 import type { Outcome } from '../scheduler.js';
 import { shortId } from '../gate-history.js';
-import { TopicInterest, type InterestPolicy } from './topic-interest.js';
+import { TopicInterest, type InterestPolicy } from '../topic-interest.js';
 
 type GatePorts = Pick<
   HarnessPorts,
@@ -48,32 +49,15 @@ export class InterestGate {
   ) {}
 
   async run(turn: Turn, signal: AbortSignal, resume: Resume): Promise<Outcome> {
-    const { context, access, repeated } = turn;
+    const { access, repeated } = turn;
+    const context = { ...turn.context };
     let last = context.triggers.at(-1)!;
     const { models, profiles } = this.ports;
     // Capture the policy before the call. A positive decision in observation mode is terminal,
     // including direct mentions and requests for retrieval.
     const gateGroup = this.ports.gateOnly?.(last.groupId);
     const gateHistory = this.history.gates.get(last.groupId);
-    const enabled = (name:string) => permitted(this.policy.tools,last.groupId,name,models.mainModelKey);
-    context.historyEnabled = gateGroup===undefined && !!this.ports.archive && isGroup(last.groupId);
-    context.fuzzyEnabled = context.historyEnabled && models.roleReady('rag');
-    context.profileEnabled = enabled('recall_memory') && this.ports.profileEnabled?.(last.groupId);
-    context.ragEnabled = gateGroup === undefined && enabled('recall_memory') &&
-      ((!!profiles && context.profileEnabled !== false &&
-        context.triggers.some(m=>profiles.available?.(m.groupId,m.userId)!==false)) ||
-        (!!this.ports.search && this.ports.search.available?.(last.groupId)!==false && models.roleReady('rag')));
-    context.scheduleEnabled = gateGroup === undefined && !!this.ports.schedules &&
-      (enabled('schedule_create') || enabled('schedule_list'));
-    context.detailEnabled = gateGroup === undefined && enabled('inspect_image') &&
-      !!this.ports.inspect && models.roleReady('detail');
-    if (gateGroup === undefined && enabled('web_research') && this.ports.researchInChat !== false && this.ports.research)
-      Object.assign(context,researchMode(context.triggers,this.ports.researchAvailable));
-    context.webEnabled = gateGroup === undefined && enabled('web_research') && !this.ports.research && !!this.ports.web;
-    context.drawEnabled =
-      gateGroup === undefined && enabled('draw') &&
-      (this.ports.canDraw?.(last.groupId) ?? true) &&
-      this.drawings.regularAvailable;
+    Object.assign(context,gateCapabilities(context.triggers,gateGroup===undefined,this.policy.tools,this.ports,this.drawings));
     context.groupProfile = this.groups.read(last.groupId);
     const quotes = new Map(context.triggers.filter(m => m.unresolvedQuote || m.replyToId)
       .slice(-4).map(m => [m, this.ports.archive?.quote(m)]));
@@ -170,14 +154,14 @@ export class InterestGate {
         : undefined;
     // If analysis is slower than the gate, let the room handle its next
     // turn now. Re-enter the foreground only to answer this original @.
+    const snapshot = snapshotTurn(context, decision, recentRefs, sources);
     const selected: SelectedTurn = {
-      context, access, repeated, last, decision, suggest, recentRefs, allowed, sources,
+      ...snapshot, access, repeated, last, suggest, allowed,
       trackReply: message => interest.delivered(shortId(message.id, groupId)),
     };
-    const respond = async (signal: AbortSignal): Promise<Outcome> => {
-      context.mention = pendingMention?.value;
-      return this.reply(selected, signal);
-    };
+    const respond = (signal: AbortSignal) => this.reply({
+      ...selected, context: {...snapshot.context,mention:pendingMention?.value},
+    }, signal);
     if (!pendingMention || pendingMention.value) return respond(signal);
     signal.throwIfAborted();
     if (!allowed()) {

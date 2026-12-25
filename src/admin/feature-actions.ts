@@ -1,3 +1,7 @@
+import type { Config } from '../harness/contracts.js';
+import type { ToolSettings } from './tool-settings.js';
+import type { InterestSettings } from './interest-settings.js';
+import { saveProfileLimit } from './profile-settings.js';
 import { factText } from '../harness/profile.js';
 import { z } from 'zod';
 import type { DrawingQueues } from '../harness/drawings.js';
@@ -131,5 +135,25 @@ export function profileActions(
       'profile-edit': (body: unknown) => edit(body, false),
       'profile-delete': (body: unknown) => edit(body, true),
     },
+  };
+}
+
+export function settingsActions(config:Config, configFile:string|undefined, tools:ToolSettings,
+    interest:InterestSettings, events:AdminEvents) {
+  return {
+    'profile-limit': (body: unknown) => {
+      saveProfileLimit(config, configFile, body);
+      events.record('log', 'system', '已更新群内 @ 刷新上限，今日已用次数保留。');
+    },
+    'tool-settings': (body:unknown)=>{
+      tools.save(body);
+      events.record('log','system','工具策略和供应方已更新。');
+    },
+    'interest-settings': (body: unknown) => {
+      interest.save(body);
+      events.record('log', 'system', '已更新兴趣门控阈值，下一次门控判断生效。');
+    },
+    clear: (body: unknown) =>
+      events.clear(z.strictObject({ channel: z.enum(['live', 'log']) }).parse(body).channel),
   };
 }

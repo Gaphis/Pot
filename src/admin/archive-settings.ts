@@ -1,8 +1,7 @@
-import { lstatSync, readFileSync } from 'node:fs';
+import { updateConfig } from '../shared/config-store.js';
 import { z } from 'zod';
 import { configSchema, type Config } from '../harness/contracts.js';
 import type { GroupArchive } from '../harness/group-archive.js';
-import { atomicText } from './profile-store.js';
 import { InputError } from './transport/lifecycle.js';
 
 const archiveSettings=configSchema.shape.groupArchive;
@@ -15,15 +14,13 @@ export function archiveActions(config:Config, file:string|undefined, archive:Gro
   return {
     'archive-retention': (input:unknown)=>{
       const {previous,next}=update.parse(input);
-      if (!file || !lstatSync(file,{throwIfNoEntry:false})?.isFile())
-        throw new InputError('当前没有可写的本机配置。');
-      const disk=JSON.parse(readFileSync(file,'utf8'));
-      if (previous!==config.groupArchive.retentionDays ||
-          archiveSettings.parse(disk.groupArchive).retentionDays!==previous)
-        throw new InputError('群存档保留天数已更改，请重新载入。');
-      disk.groupArchive={retentionDays:next};
-      atomicText(file,JSON.stringify(disk,null,2)+'\n');
-      config.groupArchive.retentionDays=next;
+      updateConfig(file, {
+        previous, current: config.groupArchive.retentionDays,
+        read: disk => archiveSettings.parse(disk.groupArchive).retentionDays,
+        patch: disk => { disk.groupArchive={retentionDays:next}; },
+        apply: () => { config.groupArchive.retentionDays=next; },
+        conflict: '群存档保留天数已更改，请重新载入。',
+      });
       archive.maintain(next);
     },
     'archive-clear': async (input:unknown)=>{

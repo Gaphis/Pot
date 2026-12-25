@@ -24,7 +24,11 @@ export function createClient(render) {
       options.method = 'POST';
       options.headers['Content-Type'] = 'application/json';
       options.body = JSON.stringify(body);
-    } else if (!force && state && !state.runtimeOnly && (!full || membersLoaded)) options.headers['X-Pot-Version'] = String(state.version);
+    } else if (!force && state && !state.runtimeOnly && (!full || membersLoaded)) {
+      options.headers['X-Pot-Version'] = String(state.version);
+      if (state.entries && state.usage && state.instanceId && Number.isSafeInteger(state.usageRevision))
+        options.headers['X-Pot-Delta'] = state.instanceId + ':' + state.usageRevision;
+    }
     let response;
     try {
       response = await fetch('/api/' + action, options);
@@ -49,6 +53,21 @@ export function createClient(render) {
       return;
     }
     const init = !state || state.runtimeOnly || state.instanceId !== data.instanceId;
+    if (data.entryDelta) {
+      const patch = data.entryDelta;
+      const apply = (rows, {keep,append,updates}) => {
+        const next = keep ? rows.slice(-keep).concat(append) : append;
+        for (const {index,row} of updates ?? []) next[index] = row;
+        return next;
+      };
+      if (init || patch.base !== state.version) return request('state',undefined,true);
+      data.entries = {
+        live:apply(state.entries.live,patch.live),
+        log:apply(state.entries.log,patch.log),
+      };
+      if (!data.usage) data.usage = state.usage;
+      delete data.entryDelta;
+    }
     membersLoaded = full && !data.runtimeOnly;
     state = data;
     render(data, init);

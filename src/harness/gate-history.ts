@@ -1,10 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { BridgeError, maxFrameBytes, mediaMaxAge, type TokenUsage } from '../bridge/protocol.js';
+import { BridgeError, type TokenUsage } from '../shared/errors.js';
+import { maxFrameBytes } from '../shared/model-contract.js';
+import { mediaMaxAge } from '../shared/media.js';
 import { historyWindow, type HistoryWindow } from './history-window.js';
 import { mediaDeadline } from './media-retention.js';
 import type { Message, Trigger } from './contracts.js';
-import { savedTopics, TopicInterest } from './chat/topic-interest.js';
+import { savedTopics, TopicInterest } from './topic-interest.js';
 
 import { boundedText, digestHistory, type Compaction, type GateSummary } from './gate-summary.js';
 

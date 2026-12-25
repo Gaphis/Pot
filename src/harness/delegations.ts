@@ -1,4 +1,4 @@
-import { maxBackgroundRequests } from '../bridge/protocol.js';
+import { maxBackgroundRequests } from '../shared/model-contract.js';
 import type { Message, Segment, VoiceProvider } from './contracts.js';
 import { Scheduler, type Outcome, type Task } from './scheduler.js';
 import { passiveUntil } from './qq-reply.js';

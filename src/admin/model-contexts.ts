@@ -4,7 +4,7 @@ import { rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { GateHistory, type Timeline } from '../harness/gate-history.js';
-import { hash } from './profile-store.js';
+import { hash } from '../shared/storage.js';
 import { openForMachine, sealForMachine } from './qq-login.js';
 
 const envelope = z.strictObject({ scheme: z.enum(['dpapi','local-key']), sealed: z.base64().max(16384) });

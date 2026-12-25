@@ -2,7 +2,8 @@ import { readFileSync } from 'node:fs';
 import { Providers } from '../harness/providers.js';
 import { local } from './loopback.js';
 import { z } from 'zod';
-import { BridgeError, maxVoiceBytes } from '../bridge/protocol.js';
+import { BridgeError } from '../shared/errors.js';
+import { maxVoiceBytes } from '../shared/media.js';
 import type { VoiceProvider } from '../harness/contracts.js';
 
 const endpoint = z.strictObject({

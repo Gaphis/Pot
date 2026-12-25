@@ -1,6 +1,7 @@
+import type { TransportContext } from './context.js';
 import { Worker } from 'node:worker_threads';
 import { QQGateway, credentialsSchema, type Credentials, type QQSession } from '../../plugin/qq/gateway.js';
-import { InputError, type History, type TransportContext } from './lifecycle.js';
+import { InputError, type History } from './lifecycle.js';
 import { gateLabel } from '../events.js';
 import type { QQLoginStore } from '../qq-login.js';
 

@@ -3,9 +3,10 @@ import type { Harness } from '../harness/harness.js';
 import type { ModelRouter } from '../harness/models.js';
 import { applyProfile } from '../harness/profile.js';
 import type { QQSender } from '../plugin/qq/gateway.js';
-import { BridgeError } from '../bridge/protocol.js';
+import { BridgeError } from '../shared/errors.js';
 import { memberKey } from './members.js';
-import { GroupProfiles,sourceKey,type Work } from './profile-store.js';
+import { sourceKey } from '../shared/storage.js';
+import { GroupProfiles,type Work } from './profile-store.js';
 
 export function isProfileCommand(text:string) {
   const clean=text.replace(/<@!?[a-zA-Z0-9_-]+>/g,' ').trim();

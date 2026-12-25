@@ -1,13 +1,13 @@
+import { prepareReply } from './capabilities.js';
 import { deliveredText, setFeedback } from './tool-results.js';
-import { BridgeError } from '../../bridge/protocol.js';
+import { BridgeError } from '../../shared/errors.js';
 import { readMainAnswer, type MainAnswer } from '../models/output.js';
-import type { MainActions } from '../main-tools.js';
+import type { ChatHost } from '../tools/host.js';
 import type { Segment } from '../contracts.js';
 import type { Conversations } from './conversations.js';
 import type { Delegations } from '../delegations.js';
 import type { DrawingHandler } from './drawing-handler.js';
 import type { GateHistory } from '../gate-history.js';
-import { isImage } from '../image-query.js';
 import type { HarnessPorts, SelectedTurn } from '../ports.js';
 import type { Retrieval } from './retrieval.js';
 import type { ScheduledReplies } from './scheduled-replies.js';
@@ -24,61 +24,15 @@ export class ChatReplies {
     private readonly timers: Pick<ScheduledReplies, 'handle'>,
   ) {}
 
-  private prepare(turn: SelectedTurn) {
-    const { context, last } = turn;
-    const { userId } = last;
-    context.tools = this.ports.tools;
-    context.shareEnabled = !!this.ports.readCard && this.ports.researchAvailable?.(true)!==false;
-    context.voiceEnabled = !!this.ports.voice && this.ports.voice.available?.() !== false && /^qq:[^:]+:(group|friend):/.test(last.groupId);
-    context.scheduleEnabled =
-      context.scheduleEnabled &&
-      context.triggers.every(
-        (m) =>
-          !m.isSelf &&
-          m.userId === userId &&
-          !m.clipped &&
-          m.text.trim() &&
-          !['@', '〔引用消息〕', '〔聊天记录〕', '〔合并转发〕'].includes(m.text.trim()),
-      );
-    const pending = this.delegations.current(last);
-    if (pending.length) context.pendingTasks = pending;
-    if (context.drawEnabled) {
-      context.drawOptions = context.triggers.flatMap((m, source) => {
-        if (
-          m.clipped ||
-          m.isSelf ||
-          !m.text.trim() ||
-          ['@', '〔引用消息〕', '〔聊天记录〕'].includes(m.text.trim())
-        )
-          return [];
-        const access = turn.access.get(m);
-        if (this.drawing.queues.defaultModel && !access?.registered()) return [];
-        const reference =
-          access?.referenceKind ??
-          (access?.loadReference
-            ? 'quote'
-            : m.unresolvedQuote || m.attachments.some(isImage)
-              ? 'missing'
-              : 'none');
-        if ((reference==='current' || reference==='quote') && !this.drawing.queues.defaultAcceptsReference) {
-          context.unsupportedEdits ??= [];
-          context.unsupportedEdits.push(source);
-          return [];
-        }
-        return [{ source, reference }];
-      });
-    }
-  }
-
   async respond(turn: SelectedTurn, signal: AbortSignal): Promise<Outcome> {
     const { last, context, allowed, suggest, repeated } = turn;
-    const { groupId, userId } = last;
+    const { groupId } = last;
     const { models, output } = this.ports;
     signal.throwIfAborted();
     if (!allowed()) return 'skipped';
     const live = turn.deferred?.live ?? this.conversations.admit(last, context.triggers);
     const history = turn.deferred ? live.resume(turn.deferred.view) : live;
-    this.prepare(turn);
+    prepareReply(turn,this.ports,this.delegations,this.drawing.queues);
     const sourceIds = context.triggers.map((m) => m.id);
     const reference = turn.access.get(last)?.reference;
     const send = async (segments: Segment[], abort: AbortSignal, sequence?: 1 | 2, replyToId = last.id) => {
@@ -129,7 +83,7 @@ export class ChatReplies {
       return answer;
     };
 
-    const { name, delegate, eligible, gather, historyTool, cardTool } = this.retrieval.plan(
+    const { name, delegate, eligible, gather, lookupHost } = this.retrieval.plan(
       turn,
       { history, send, ask: askMain },
       signal,
@@ -151,37 +105,15 @@ export class ChatReplies {
       return 'replied';
     }
     const active=()=>allowed() && invocation.active();
-    const actions: Partial<MainActions> = {
-      history:historyTool,
-      card:cardTool,
-      lookup:ack=>delegate(name+'查询',ack),
-      schedule:async tool=>{
-        const sender=context.triggers[tool.source];
-        if (!context.scheduleEnabled || !this.ports.schedules || !sender ||
-            sender.userId!==userId || sender.id!==sourceIds[tool.source])
-          throw new BridgeError('CAPABILITY_DENIED','Invalid schedule source.');
-        const text=await this.timers.handle(sender,tool,context,history,signal,allowed);
-        await send([{type:'text',text}],signal,undefined,sender.id);
-        return 'replied';
-      },
-      research:async (task,ack)=>{
-        if (!eligible(task)) {
-          await send([{type:'text',text:'这次没法安全地查到公开资料，可以换个公开链接或简短的问题吗？'}],signal);
-          return 'replied';
-        }
-        return delegate('联网查询',ack ?? (task.url ? '我去读一下你发的网页，核对完回你。' : '我去查一下公开资料，核对完回你。'),task);
-      },
-      draw:async ({source,mode,prompt,acknowledgement})=>{
-        const trigger=context.triggers[source];
-        if (!trigger || trigger.id!==sourceIds[source]) throw new BridgeError('CAPABILITY_DENIED','Invalid drawing source.');
-        return this.drawing.submit(
-          {groupId,messageId:trigger.id,userId:trigger.userId,prompt},turn.access.get(trigger),
-          signal,trigger.timestamp,{ack:acknowledgement,history:live,mode,trackReply:turn.trackReply},
-        );
-      },
-      voice:text=>this.delegations.speak({...assignment,allowed:active},this.ports.voice!,text,signal,this.ports.onVoiceFallback),
+    const host: ChatHost = {
+      phase:'initial',...lookupHost(()=>history.fork(context.triggers)),
+      sourceIds,history,live,send,active,eligible,delegate,offer:name,
+      voice:this.ports.voice,onVoiceFallback:this.ports.onVoiceFallback,
+      submitDrawing:this.drawing.submit.bind(this.drawing),
+      schedule:this.ports.schedules && this.timers.handle.bind(this.timers),
+      speak:this.delegations.speak.bind(this.delegations),
     };
-    const result=await invocation.invoke({groupId,triggers:context.triggers,allowed,signal,actions});
+    const result=await invocation.invoke({groupId,triggers:context.triggers,allowed,signal,host});
     if (result.kind==='handled') return result.outcome;
     if (result.kind==='defer') return this.delegations.submit({
       ...assignment,...result,allowed:active,

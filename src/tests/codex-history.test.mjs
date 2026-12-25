@@ -88,6 +88,27 @@ for(const role of ['main','interest','mention'])test(role+' keeps Codex history 
   assert.doesNotMatch(JSON.stringify(stats),/first turn|quoted turn|temporary|fixture/);
 });
 
+test('in-flight work and read-only lookup results change only the final prompt block',async()=>{
+  const h=history('main'),{router,calls,meter}=setup();
+  for(const [id,extra] of [
+    ['a',{pendingTasks:['processing'],unsupportedEdits:[0]}],
+    ['b',{followUp:true}],
+    ['c',{followUp:true,toolFeedback:{name:'history_exact',data:{items:[]}}}],
+  ]){
+    const m=row(id,'question',{explicit:true});
+    h.append(m);
+    await router.ask('main',{kind:'direct',triggers:[m],mainHistory:h,...extra},AbortSignal.timeout(2000));
+  }
+  const [a,b,c]=calls;
+  assert.equal(a.system,b.system);
+  assert.equal(b.system,c.system);
+  assert.equal(b.parts.at(-1).followUp,true);
+  assert.equal(c.parts.at(-1).toolFeedback.name,'history_exact');
+  assert.equal(c.parts.at(-1).pendingTasks,undefined);
+  assert.ok(a.parts.length>1);
+  assert.equal(meter.snapshot().recent[0].historyPrefix.matched,b.parts.length-1);
+});
+
 test('a retry changes only the final message and never replays a later turn',async()=>{
   const h=history('main'), {router,calls,meter}=setup(true);
   const first=row('one','ask'), last=row('two','next');

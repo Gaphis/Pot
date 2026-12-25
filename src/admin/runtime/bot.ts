@@ -4,21 +4,34 @@ import { fileURLToPath } from 'node:url';
 import { loadConfig } from '../../harness/config.js';
 import { ModelRouter } from '../../harness/models.js';
 import { PiProvider } from '../../harness/pi-provider.js';
-import { agentRole,piTargetFor,type PiSelection } from '../../bridge/protocol.js';
+import { agentRole, piTargetFor, type PiSelection } from '../../shared/model-contract.js';
 import { toolProviders } from '../tool-providers.js';
 import { ImageCache } from '../images.js';
 import { WebLookup } from '../../harness/web.js';
 import { Controller } from '../controller.js';
 import { ModelContexts } from '../model-contexts.js';
+import { CleanupStack } from './cleanup.js';
 import { values } from '../launch.js';
-import type { Health } from './ipc.js';
+import type { Health, PollCursor } from './ipc.js';
 
 // This process alone owns the transport, SQLite handles and in-memory chat.
-export async function openBot(hooks: {
+interface RuntimeHooks {
   canRestart(): boolean;
   restart(): void;
   health(data: Health): void;
-}) {
+}
+
+export async function openBot(hooks:RuntimeHooks) {
+  const resources = new CleanupStack();
+  try {
+    return await assembleBot(hooks,resources);
+  } catch (error) {
+    await resources.close().catch(()=>console.error('启动失败，部分资源未能正常关闭。'));
+    throw error;
+  }
+}
+
+async function assembleBot(hooks:RuntimeHooks,resources:CleanupStack) {
   const root = fileURLToPath(new URL('../../../config/', import.meta.url));
   const config = loadConfig(root + 'harness.json');
   const limits = config.profiles[values.profile];
@@ -28,6 +41,7 @@ export async function openBot(hooks: {
   const imageRoot = values['qq-images'] ? cacheFolder : undefined;
   let selection:PiSelection|undefined;
   let pi:PiProvider|undefined;
+  resources.defer(()=>pi?.close());
   if(values.pi){
     try {
       pi=new PiProvider('pi',imageRoot);
@@ -77,6 +91,7 @@ export async function openBot(hooks: {
   // Previously downloaded originals still expire while vision or Pi is offline.
   const managedCache = (imageRoot && pi) || existsSync(cacheFolder)
     ? new ImageCache(cacheFolder, config.imageCache, router) : undefined;
+  if (managedCache) resources.defer(()=>managedCache.close());
   const cache = imageRoot && pi ? managedCache : undefined;
   const manager = new Controller({
     config,
@@ -99,6 +114,7 @@ export async function openBot(hooks: {
       restart: hooks.restart,
     },
   });
+  resources.defer(()=>manager.shutdown());
   const health = () => ({modelReady:router.ready,profile,provider:routes.main.provider,model:routes.main.model});
   let wasReady=router.ready;
   router.onUsage(()=>{
@@ -121,15 +137,9 @@ export async function openBot(hooks: {
   return {
     manager,
     health,
-    snapshot: (full:boolean) => ({
-      ...manager.snapshot(full), ...health(), agentModels:activeModels,
+    snapshot: (full:boolean,cursor?:PollCursor) => ({
+      ...manager.snapshot(full,cursor), ...health(), agentModels:activeModels,
     }),
-    async close() {
-      try { await manager.shutdown(); }
-      finally {
-        managedCache?.close();
-        await pi?.close();
-      }
-    },
+    close: () => resources.close(),
   };
 }

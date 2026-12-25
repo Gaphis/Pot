@@ -1,0 +1,74 @@
+import type { GateHistory } from '../gate-history.js';
+import type { Message, Segment, VoiceProvider } from '../contracts.js';
+import type { DrawAccess, DrawingRequest } from '../commands.js';
+import type { GroupArchive } from '../group-archive.js';
+import type { HistoryHit } from '../history-search.js';
+import type { TurnData } from '../turn-data.js';
+import type { Delegations } from '../delegations.js';
+import type { Outcome } from '../scheduler.js';
+import type { ScheduleTool } from '../timing.js';
+import type { ResearchTask, WebAgent } from '../web.js';
+import { invalidTool, type ToolOutcome, type ToolRegistry } from '../tools.js';
+
+type Send = (segments:Segment[], signal:AbortSignal, sequence?:1|2, replyToId?:string)=>Promise<void>;
+interface ToolTurn {
+  context:TurnData;
+  last:Message;
+  access:ReadonlyMap<Message,DrawAccess>;
+  trackReply:(message:Message)=>void;
+}
+
+export interface LookupHost {
+  readonly turn: ToolTurn;
+  readonly ports: {
+    archive?:Pick<GroupArchive,'withHistory'>;
+    readCard?:(group:string,url:string,signal:AbortSignal)=>ReturnType<WebAgent['readCard']>;
+    rankHistory:(query:string,hits:HistoryHit[],limit:number,signal:AbortSignal)=>Promise<HistoryHit[]>;
+  };
+  readonly view: () => GateHistory;
+  readonly answer: (timeline:GateHistory, name:string, data:unknown, signal:AbortSignal)=>Promise<Segment[]>;
+  readonly check: (name:string, signal:AbortSignal)=>void;
+}
+
+export type ChatHost = LookupHost & {
+  phase:'initial';
+  sourceIds:string[];
+  history:GateHistory;
+  live:GateHistory;
+  send:Send;
+  active:()=>boolean;
+  eligible:(task:ResearchTask)=>boolean;
+  delegate:(name:string,ack:string,task?:ResearchTask)=>Promise<Outcome>;
+  offer:string;
+  voice?:VoiceProvider;
+  onVoiceFallback?:(group:string,reason:string)=>void;
+  submitDrawing:(request:DrawingRequest,access:DrawAccess|undefined,signal:AbortSignal,timestamp:number,
+    delivery:{ack:string;history:GateHistory;mode:'generate'|'edit';trackReply:ToolTurn['trackReply']})=>Promise<Outcome>;
+  schedule?:(sender:Message,task:ScheduleTool,context:TurnData,history:GateHistory,signal:AbortSignal,allowed:()=>boolean)=>Promise<string>;
+  speak:Delegations['speak'];
+};
+
+// A follow-up gets a frozen view and cannot schedule, speak or start a drawing.
+// A timed invocation has no access to current chat history.
+type Research = {research:(task:ResearchTask)=>Promise<Outcome>};
+export type ToolHost = ChatHost
+  | (LookupHost & Research & {phase:'followUp'})
+  | (Research & {phase:'scheduled'})
+  | {phase:'schedule'; commit:(tool:ScheduleTool)=>Promise<Outcome>}
+  | {phase:'internal'; run:()=>Promise<Outcome>};
+
+export type MainToolRegistry = ToolRegistry<ToolHost>;
+
+export function chat(host?:ToolHost):ChatHost {
+  if (host?.phase!=='initial') invalidTool();
+  return host;
+}
+
+export function lookup(host?:ToolHost):LookupHost {
+  if (host?.phase!=='initial' && host?.phase!=='followUp') invalidTool();
+  return host;
+}
+
+export async function handled(work:Promise<Outcome>):Promise<ToolOutcome> {
+  return {kind:'handled',outcome:await work};
+}

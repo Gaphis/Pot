@@ -15,6 +15,7 @@ import {memberPanel} from '../../bin/admin/web/members.js';
 import {connectionPanel} from '../../bin/admin/web/connection.js';
 import {drawingPanel} from '../../bin/admin/web/drawings.js';
 import {createLabels, $} from '../../bin/admin/web/dom.js';
+import {AdminEvents} from '../../bin/admin/events.js';
 import {createClient} from '../../bin/admin/web/client.js';
 import {messagePanel} from '../../bin/admin/web/messages.js';
 import {piLogin} from '../../bin/admin/web/pi-login.js';
@@ -131,6 +132,42 @@ test('member panel separates model usage from the group mention limit and preser
   assert.doesNotMatch($('profileQueue').textContent,/零点恢复/);
   render({dialogues:[]});
   assert.equal($('profileLimitForm').hidden,true);
+});
+
+test('delta polls rotate entries, clear stale media and logs, and preserve unchanged usage',async t=>{
+  page(t);
+  const events=new AdminEvents(),usage={today:{calls:1}},views=[];
+  for(let i=0;i<50;++i) events.record('live','note',String(i));
+  events.record('log','note','log');
+  const client=createClient(data=>views.push(data));
+  t.mock.method(globalThis,'fetch',async(path,{headers})=>{
+    const info={version:events.version,instanceId:'worker',usageRevision:4};
+    if (!views.length) return Response.json({...info,entries:events.entries,usage});
+    assert.equal(headers['X-Pot-Delta'],'worker:4');
+    const base=+headers['X-Pot-Version'];
+    return Response.json({...info,entryDelta:{base,...events.since(base)}});
+  });
+  await client.poll();
+  const images=[];
+  events.record('live','note','new','',images);
+  events.clear('log');
+  assert.equal(events.since(views[0].version).live.append.length,1);
+  await client.poll();
+  assert.equal(views[1].entries.live.length,50);
+  assert.equal(views[1].entries.live[0].text,'1');
+  assert.deepEqual(views[1].entries.live.at(-1).images,[]);
+  events.addImage(images,{digest:'demo'});
+  events.record('live','note','later');
+  assert.equal(events.since(views[1].version).live.updates[0].index,48);
+  await client.poll();
+  assert.equal(views[2].entries.live.at(-2).images[0].digest,'demo');
+  assert.deepEqual(views[1].entries.live.at(-1).images,[]);
+  assert.deepEqual(views[1].entries.log,[]);
+  assert.equal(views[1].usage,views[0].usage);
+  events.expireMedia(Date.now()+8*86400000);
+  await client.poll();
+  assert.equal(views[3].entries.live.at(-2).images,undefined);
+  assert.equal(views[3].entries.live.length,50);
 });
 
 test('a stale admin poll cannot restore a revoked permission after POST',async t=>{

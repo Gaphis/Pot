@@ -1,104 +1,37 @@
+import type { TransportContext } from './transport/context.js';
 import { basename, dirname, join } from 'node:path';
 import type { WebSocket } from 'ws';
-import { z } from 'zod';
-import type { Config, VoiceProvider } from '../harness/contracts.js';
-import { DrawingQueues, type DrawingProviders } from '../harness/drawings.js';
-import { mentionContextTokens } from '../harness/mention.js';
+import type { Config } from '../harness/contracts.js';
+import { DrawingQueues } from '../harness/drawings.js';
+import { mainTools } from '../harness/main-tools.js';
+import type { PollCursor } from './runtime/ipc.js';
 import type { ModelRouter } from '../harness/models.js';
 import { ScheduledTasks } from '../harness/scheduled-tasks.js';
 import { UsageMeter } from '../harness/usage.js';
-import type { WebAgent, WebLookup } from '../harness/web.js';
-import { qqProxy } from '../network/qq.js';
+import type { WebLookup } from '../harness/web.js';
+import { projectState } from './state.js';
 import { ChatSession } from './session/session.js';
-import { Connection, InputError, type TransportContext } from './transport/lifecycle.js';
+import { Connection, InputError } from './transport/lifecycle.js';
 import { connectionActions } from './transport/actions.js';
 import { ConversationAccess } from './transport/access.js';
 import { DrawTokens } from './draw-tokens.js';
 import { AdminEvents, gateLabel } from './events.js';
-import { drawingActions, personalityActions, profileActions } from './feature-actions.js';
+import { drawingActions, personalityActions, profileActions, settingsActions } from './feature-actions.js';
 import type { ImageCache } from './images.js';
 import { MemberDirectory } from './members.js';
 import type { ModelContexts } from './model-contexts.js';
 import { OneBotConnection } from './transport/onebot.js';
-import { PersonalityUpdates, type PersonalityRuntime } from './personality.js';
+import { PersonalityUpdates } from './personality.js';
 import { QQConnection } from './transport/qq.js';
 import { QQLoginStore } from './qq-login.js';
 import { Research } from './session/research.js';
-import { hash } from './profile-store.js';
-import { saveProfileLimit } from './profile-settings.js';
-import { archiveActions, archiveConfirmation } from './archive-settings.js';
+import { options, type ControllerOptions, type LegacyOptions } from './controller-options.js';
+import { ArchiveControl } from './archive-control.js';
 import { ToolSettings } from './tool-settings.js';
 import { InterestSettings } from './interest-settings.js';
 
 export { InputError };
-export interface ControllerOptions {
-  config: Config;
-  configFile?: string;
-  file: string;
-  models: ModelRouter;
-  allowSend: boolean;
-  initialUrl: string;
-  privateOnly?: boolean;
-  images?: ImageCache;
-  voice?: VoiceProvider;
-  tools?: import('../harness/main-tools.js').MainToolRegistry;
-  perPeer?: boolean;
-  web?: WebLookup;
-  draw?: DrawingProviders;
-  contexts?: ModelContexts;
-  webAgent?: WebAgent;
-  personalityRuntime?: PersonalityRuntime;
-}
-
-// Existing embedders can keep passing positional arguments.
-type LegacyOptions = [
-  Config,
-  string,
-  ModelRouter,
-  boolean,
-  string,
-  boolean?,
-  ImageCache?,
-  boolean?,
-  WebLookup?,
-  DrawingProviders?,
-  ModelContexts?,
-  WebAgent?,
-  PersonalityRuntime?,
-];
-function options(args: [ControllerOptions] | LegacyOptions): ControllerOptions {
-  if (args.length === 1) return args[0];
-  const [
-    config,
-    file,
-    models,
-    allowSend,
-    initialUrl,
-    privateOnly,
-    images,
-    perPeer,
-    web,
-    draw,
-    contexts,
-    webAgent,
-    personalityRuntime,
-  ] = args;
-  return {
-    config,
-    file,
-    models,
-    allowSend,
-    initialUrl,
-    privateOnly,
-    images,
-    perPeer,
-    web,
-    draw,
-    contexts,
-    webAgent,
-    personalityRuntime,
-  };
-}
+export type { ControllerOptions } from './controller-options.js';
 
 type Action = (body: unknown) => void | Promise<void>;
 
@@ -113,6 +46,7 @@ export class Controller {
   private readonly chat: ChatSession;
   private readonly qq: QQConnection;
   private readonly onebot: OneBotConnection;
+  private readonly archives:ArchiveControl;
   private readonly handlers: Map<string, Action>;
   private readonly config: Config;
   private readonly interest: InterestSettings;
@@ -222,12 +156,10 @@ export class Controller {
     this.onebot = new OneBotConnection(link, file, initialUrl);
     const profile = profileActions(this.profiles, this.access, models, events);
     this.profileDetail = profile.profileDetail;
-    this.tools=new ToolSettings(config.tools,configFile,()=>this.access.dialogues(true),()=>({
-      reply_voice:[...(voice?.providerIds ?? [])],
-      draw:this.drawings.providerIds(),
-      web_research:webAgent?.providerIds() ?? [],
-    }),tools);
-    const archive=archiveActions(config,configFile,this.chat.archive,key=>this.archiveGroup(key));
+    const registry=tools ?? mainTools;
+    this.tools=new ToolSettings(config.tools,configFile,()=>this.access.dialogues(true),
+      ()=>registry.providerChoices({voice,drawings:this.drawings,webAgent}),registry);
+    this.archives=new ArchiveControl(config,configFile,this.chat,events,()=>this.closing);
     this.chat.archive.maintain();
     this.handlers = new Map<string, Action>(
       Object.entries({
@@ -235,37 +167,8 @@ export class Controller {
         ...drawingActions(this.drawings, this.drawTokens, events),
         ...personalityActions(this.personality, this.members, connection, this.access, events),
         ...profile.actions,
-        'profile-limit': (body: unknown) => {
-          saveProfileLimit(config, configFile, body);
-          events.record('log', 'system', '已更新群内 @ 刷新上限，今日已用次数保留。');
-        },
-        'archive-clear-retained': async (body:unknown)=>{
-          const {group,through}=archiveConfirmation.parse(body);
-          const allowed=()=>!this.closing && this.retainedBounds.get(group)===through &&
-            !this.chat.archiveKeys().some(row=>row.key===group);
-          if (!allowed()) throw new InputError('存档或读取权限已变化，请重新列出存档。');
-          await this.chat.archive.clearRetained(group,through,allowed);
-          this.retainedBounds.delete(group);
-          events.record('log','system','已清空所选未开放群存档。');
-        },
-        'archive-clear': async (body:unknown)=>{
-          await archive['archive-clear'](body);
-          events.record('log','system','已清空所选群的本机消息存档。');
-        },
-        'archive-retention': (body:unknown)=>{
-          archive['archive-retention'](body);
-          events.record('log','system','已更新群消息保留天数。');
-        },
-        'tool-settings': (body:unknown)=>{
-          this.tools.save(body);
-          events.record('log','system','工具策略和供应方已更新。');
-        },
-        'interest-settings': (body: unknown) => {
-          this.interest.save(body);
-          events.record('log', 'system', '已更新兴趣门控阈值，下一次门控判断生效。');
-        },
-        clear: (body: unknown) =>
-          events.clear(z.strictObject({ channel: z.enum(['live', 'log']) }).parse(body).channel),
+        ...this.archives.actions,
+        ...settingsActions(config,configFile,this.tools,this.interest,events),
       }),
     );
     events.record('log', 'system', '管理服务已启动，仅监听本机。');
@@ -324,33 +227,8 @@ export class Controller {
     await result;
   }
 
-  private readonly retainedBounds = new Map<string,number>();
-
-  async retainedArchives(input:unknown) {
-    z.strictObject({}).parse(input);
-    const stored=await this.chat.archive.retained();
-    const active=new Set(this.chat.archiveKeys().map(row=>row.key));
-    const entries=stored.filter(row=>!active.has(row.group));
-    this.retainedBounds.clear();
-    for (const row of entries) this.retainedBounds.set(row.group,row.through);
-    return {entries};
-  }
-
-  private archiveGroup(key:string) {
-    const id=this.chat.archiveGroups().find(g=>hash(g)===key);
-    if (!id) throw new InputError('该群当前未授权读取。');
-    return id;
-  }
-
-  groupMessages(input: unknown) {
-    const {group, ...query} = z.strictObject({
-      group: z.string().regex(/^[a-f0-9]{64}$/),
-      before: z.int().positive().optional(),
-      limit: z.int().min(1).max(100).optional(),
-      query: z.string().trim().max(128).optional(),
-    }).parse(input);
-    return this.chat.archive.page(this.archiveGroup(group), query);
-  }
+  retainedArchives(input: unknown) { return this.archives.retainedArchives(input); }
+  groupMessages(input: unknown) { return this.archives.groupMessages(input); }
 
   async readImage(digest: string) {
     this.events.expireMedia();
@@ -362,78 +240,13 @@ export class Controller {
     return this.images.read(digest).catch(() => undefined);
   }
 
-  snapshot(includeMembers = true) {
-    this.events.expireMedia();
-    const { windowMs, maxBatch, maxWaitMs } = this.config;
-    const { phase, detail, identity } = this.connection;
-    const { access, events, live } = this;
-    const timers = this.schedules.snapshot();
-    return {
-      version: events.version,
-      phase,
-      detail,
-      identity,
-      proxy: qqProxy,
-      counts: events.counts,
-      entries: events.entries,
-      contextWarning: this.contexts?.warning || undefined,
-      interest: this.interest.snapshot(),
-      toolSettings: includeMembers ? this.tools.snapshot() : undefined,
-      aggregation: { windowMs, maxBatch, maxWaitMs, directWindowMs: this.config.directWindowMs, maxDirectWaitMs: this.config.maxDirectWaitMs },
-      usage: this.meter.snapshot(),
-      scheduling: this.config.scheduling,
-      scheduledTasks: {
-        warning: timers.warning,
-        rows: timers.rows.map(({ group, ...r }) => ({ ...r, group: gateLabel(group) })),
-      },
-      personality: this.personality?.snapshot(),
-      background: live?.delegations.snapshot(gateLabel) ?? [],
-      managed: access.managed,
-      archiveGroups: this.chat.archiveKeys(),
-      archiveRetentionDays: this.config.groupArchive.retentionDays,
-      archiveEditable: this.configEditable,
-      voiceEnabled: this.chat.voiceEnabled,
-      revocationOnly: access.revocationOnly,
-      dialogues: access
-        .dialogues(true)
-        .map(({ groupId, ...d }) => ({ ...d, profiles: includeMembers && access.canRead(groupId) ? this.profiles.list(groupId) : [] })),
-      profileRefresh: includeMembers && access.managed ? { ...this.profiles.snapshot(), editable: this.configEditable } : undefined,
-      config: this.onebot.prefs,
-      official: access.official,
-      qq: access.qq,
-      peers: access.peers,
-      qr: this.qq.qr,
-      saved: this.qq.login,
-      modelReady: this.models.ready,
-      sending: access.sending && access.canSend(),
-      suspendedSending: access.suspendedSending,
-      allowSend: access.canSend(),
-      privateOnly: access.privateOnly,
-      historyWindowKiB: this.config.historyWindowKiB,
-      gateContextTokens: this.config.gateContextTokens,
-      mainContextTokens: this.config.mainContextTokens,
-      mainContexts: Array.from(live?.mainHistories ?? [], ([id, h]) => ({
-        label: gateLabel(id),
-        ...h.stats(),
-      })),
-      mentionContextTokens,
-      mentionContexts: Array.from(live?.mentions?.histories ?? [], ([id, h]) => ({
-        label: gateLabel(id),
-        ...h.stats(),
-      })),
-      gateContexts: Array.from(live?.gateHistories ?? [], ([id, h]) => ({
-        label: gateLabel(id),
-        ...h.stats(),
-      })),
-      monitoring: access.monitoring && this.models.ready,
-      canMonitor: access.canMonitor(),
-      observations: access.observations(events.decisions),
-      members: includeMembers ? this.members.snapshot(access.official && identity ? access.knownGroups() : []) : undefined,
-      images: this.images?.snapshot(),
-      webSearch: access.official ? this.research.stats : undefined,
-      drawTokens: this.drawTokens.snapshot(),
-      drawings: this.drawings.snapshot(),
-    };
+  snapshot(includeMembers = true, cursor?:PollCursor) {
+    return projectState({
+      events:this.events,config:this.config,connection:this.connection,access:this.access,chat:this.chat,
+      schedules:this.schedules,contexts:this.contexts,interest:this.interest,tools:this.tools,meter:this.meter,
+      personality:this.personality,configEditable:this.configEditable,onebot:this.onebot,qq:this.qq,models:this.models,
+      members:this.members,images:this.images,research:this.research,drawTokens:this.drawTokens,drawings:this.drawings,
+    },includeMembers,cursor);
   }
 
   async drain() {

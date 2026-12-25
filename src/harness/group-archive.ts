@@ -1,3 +1,4 @@
+import { isGroup } from '../shared/channel.js';
 import { searchHistory, type HistoryRequest } from './history-search.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync } from 'node:fs';
@@ -7,7 +8,8 @@ import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { parseCommand, redactPrivateText } from './commands.js';
 import type { Delivery, Message, Reply } from './contracts.js';
-import { BridgeError, mediaMaxAge } from '../bridge/protocol.js';
+import { BridgeError } from '../shared/errors.js';
+import { mediaMaxAge } from '../shared/media.js';
 import { openDatabase, openReadOnly } from './sqlite.js';
 import { GroupProfile, type GroupWork, type parseGroupNotes } from './group-profile.js';
 import { boundedText } from './gate-summary.js';
@@ -15,7 +17,7 @@ import { boundedText } from './gate-summary.js';
 const digest = (text: string) => createHash('sha256').update(text).digest('hex');
 const scoped = (...ids: string[]) => digest(JSON.stringify(ids));
 const validHash = /^[a-f0-9]{64}$/;
-export const isGroup = (id: string) => /^(?:qq|ob11):[^:]+:group:[^:]+$/.test(id);
+export { isGroup } from '../shared/channel.js';
 
 export interface ArchivedQuote {
   text: string;
@@ -72,7 +74,6 @@ function body(text: string) {
 
 class RoomLog {
   readonly db: DatabaseSync;
-  private nextPrune = 0;
 
   private notes?: GroupProfile;
   get profile() { return this.notes ??= new GroupProfile(this.db, this.folder); }
@@ -118,16 +119,19 @@ class RoomLog {
     }
   }
 
-  // Prune on access in small batches so enabling retention on an old
-  // installation cannot block chat while SQLite deletes the entire backlog.
+  // Only the background sweep deletes rows. Queries apply the same cutoff
+  // immediately, including during an ongoing multi-batch sweep.
   prune(cutoff:number) {
+    const receipts=this.db.prepare('DELETE FROM archive_receipts WHERE id IN '+
+      '(SELECT id FROM archive_receipts WHERE expires<=unixepoch() LIMIT 256)').run();
+    if (!this.retentionDays) return receipts.changes===256;
     const count = this.db.prepare('DELETE FROM messages WHERE seq IN ' +
       '(SELECT seq FROM messages WHERE at < ? ORDER BY at LIMIT 256)').run(cutoff).changes;
     if (count) {
       this.pruned?.();
       this.refreshMarkdown(cutoff);
     }
-    return count === 256;
+    return count === 256 || receipts.changes===256;
   }
 
   get high() {
@@ -140,32 +144,29 @@ class RoomLog {
     this.refreshMarkdown(0);
   }
 
-  expire() {
-    const now = Date.now();
-    const cutoff = now - this.retentionDays * 86400000;
-    if (now >= this.nextPrune) {
-      const receipts=this.db.prepare('DELETE FROM archive_receipts WHERE id IN '+
-        '(SELECT id FROM archive_receipts WHERE expires<=unixepoch() LIMIT 256)').run();
-      const more=this.retentionDays && this.prune(cutoff);
-      this.nextPrune = now + (more || receipts.changes===256 ? 0 : 3600000);
-    }
-    return this.retentionDays ? cutoff : 0;
+  cutoff() {
+    return this.retentionDays ? Date.now()-this.retentionDays*86400000 : 0;
   }
 
   append(entry: Entry) {
     const db = this.db;
-    if (entry.at < this.expire()) return false;
+    const cutoff=this.cutoff();
+    if (entry.at < cutoff) return false;
     const id = scoped(entry.group, entry.id);
-    if (db.prepare('SELECT 1 FROM archive_receipts WHERE id=?').get(id)) return false;
+    const receipt=db.prepare('SELECT expires<=unixepoch() AS expired FROM archive_receipts WHERE id=?').get(id);
+    if (receipt && !receipt.expired) return false;
     const clean = body(entry.text);
     const text = Buffer.byteLength(clean) <= 16384 ? clean : boundedText(clean, 16384);
     let reply = entry.reply ? scoped(entry.group, entry.reply) : null;
     if (!reply && entry.parent && validHash.test(entry.parent)) {
-      const matches = db.prepare('SELECT id FROM messages WHERE reference=? LIMIT 2').all(entry.parent);
+      const matches = db.prepare('SELECT id FROM messages WHERE reference=? AND at>=? LIMIT 2').all(entry.parent,cutoff);
       if (matches.length === 1) reply = String(matches[0]!.id);
     }
     db.exec('BEGIN IMMEDIATE');
     try {
+      // A replay after the receipt window may reuse the ID. Retire only its own
+      // stale marker in the same transaction, leaving bulk cleanup to maintenance.
+      if (receipt) db.prepare('DELETE FROM archive_receipts WHERE id=? AND expires<=unixepoch()').run(id);
       const inserted = db.prepare('INSERT INTO messages(seq,id,sender,at,body,mentioned,clipped,reply,reference) ' +
         'VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING').run(
         this.high+1,id, entry.sender, entry.at, text, Number(!!entry.mentioned), Number(!!entry.clipped || text !== clean),
@@ -185,12 +186,12 @@ class RoomLog {
   }
 
   quote(id: string, sender: string, reference?: string): ArchivedQuote | undefined {
-    const cutoff = this.expire();
+    const cutoff = this.cutoff();
     let parent: string;
     if (reference) {
       // Commands are deliberately absent from messages. Resolve only their explicit QQ link.
       if (!validHash.test(reference)) return;
-      const rows = this.db.prepare('SELECT id FROM messages WHERE reference=? LIMIT 2').all(reference);
+      const rows = this.db.prepare('SELECT id FROM messages WHERE reference=? AND at>=? LIMIT 2').all(reference,cutoff);
       if (rows.length !== 1) return;
       parent = String(rows[0]!.id);
     } else {
@@ -215,7 +216,7 @@ class RoomLog {
   }
 
   page({before = Number.MAX_SAFE_INTEGER, limit = 40, query = ''}: ArchiveQuery) {
-    const cutoff = this.expire();
+    const cutoff = this.cutoff();
     // Limit substring searches even when no row matches. The cursor can
     // advance past an empty page without skipping the next candidate.
     const boundary = query && this.db.prepare(
@@ -272,11 +273,11 @@ export class GroupArchive {
       signal.throwIfAborted();
       if (!isGroup(group) || !this.allowed(group)) throw new BridgeError('QQ_DENIED','Archive unavailable.');
       const room=this.room(group);
-      const cutoff=room.expire();
+      const cutoff=room.cutoff();
       signal.throwIfAborted();
       return {db:room.db,cutoff};
     };
-    current(); // Finish any due cleanup before registering this new reader.
+    current(); // Verify read permission before registering the search.
     const jobs=this.searches.get(group) ?? new Set<AbortController>();
     this.searches.set(group,jobs);
     jobs.add(controller);
@@ -307,13 +308,12 @@ export class GroupArchive {
       this.close();
       this.retentionDays=days;
     }
-    if (!days) return;
     const revision=this.revision;
     const run=async()=>{
       await this.prune(revision);
       if (revision===this.revision) this.maintenance=setTimeout(run,3600000).unref();
     };
-    void run();
+    return run();
   }
 
   stopMaintenance() {
@@ -456,7 +456,7 @@ export class GroupArchive {
     if (!isGroup(group) || !this.allowed(group)) return false;
     try {
       return !!this.room(group).db.prepare(
-        'SELECT 1 FROM archive_receipts WHERE id=? AND withdrawn=1',
+        'SELECT 1 FROM archive_receipts WHERE id=? AND withdrawn=1 AND (expires IS NULL OR expires>unixepoch())',
       ).get(scoped(group,id));
     } catch { this.failure(); return true; }
   }
@@ -465,7 +465,7 @@ export class GroupArchive {
     if (!isGroup(group) || !this.allowed(group)) return;
     try {
       const room = this.room(group);
-      return room.profile.read(room.expire());
+      return room.profile.read(room.cutoff());
     } catch { this.failure(); return; }
   }
 
@@ -473,7 +473,7 @@ export class GroupArchive {
     if (!isGroup(group) || !this.allowed(group)) return;
     try {
       const room = this.room(group);
-      return room.profile.prepare(room.expire());
+      return room.profile.prepare(room.cutoff());
     } catch { this.failure(); return; }
   }
 
@@ -481,7 +481,7 @@ export class GroupArchive {
     if (!isGroup(group) || !this.allowed(group)) return;
     try {
       const room = this.room(group);
-      room.profile.commit(work, items, room.expire());
+      room.profile.commit(work, items, room.cutoff());
     } catch { this.failure(); }
   }
 

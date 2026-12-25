@@ -1,4 +1,4 @@
-import type { AgentRole, PiSelection } from '../bridge/protocol.js';
+import type { AgentRole, PiSelection } from '../shared/model-contract.js';
 import type { ModelTarget } from './contracts.js';
 import { ModelExecutor, type Providers, type UsageEvent } from './models/executor.js';
 import { createOutboundModel } from './models/outbound.js';

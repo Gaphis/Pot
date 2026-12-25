@@ -9,13 +9,13 @@ try {
   for (const path of [
     'start.sh',
     'bin/admin', 'bin/harness', 'bin/plugin/onebot11', 'bin/plugin/qq', 'bin/plugin/comfyui', 'bin/bridge/protocol.js', 'bin/bridge/image-file.js',
-    'bin/network', 'config/harness.defaults.json',
+    'bin/network', 'bin/shared', 'config/harness.defaults.json',
   ]) {
     cpSync(path, stage + '/' + path, { recursive: true });
   }
   writeFileSync(stage + '/bin/package.json', '{"private":true,"type":"module"}\n');
   // Zod uses the ESM export and ws loads a CommonJS implementation from its ESM wrapper.
-  for (const dep of ['ws', 'zod', 'silk-wasm', 'https-proxy-agent', 'agent-base', 'proxy-agent-negotiate', 'debug', 'ms',
+  for (const dep of ['ws', 'zod', '@mixmark-io/domino', 'silk-wasm', 'https-proxy-agent', 'agent-base', 'proxy-agent-negotiate', 'debug', 'ms',
     '@tencent-connect/qqbot-connector', 'qrcode-terminal', 'uqr']) {
     const from = 'bin/node_modules/' + dep;
     cpSync(from, stage + '/' + from, {

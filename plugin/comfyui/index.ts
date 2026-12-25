@@ -6,9 +6,9 @@ import {join} from 'node:path';
 import {request} from 'node:http';
 import {setTimeout as delay} from 'node:timers/promises';
 import {z} from 'zod';
-import {imageType} from '../../bridge/image-file.js';
-import type {DrawingProvider} from '../../harness/drawings.js';
-import type {DrawingRequest} from '../../harness/commands.js';
+import {imageType} from '../../shared/media.js';
+import type {DrawingProvider} from '../../shared/drawing.js';
+import type {DrawingRequest} from '../../shared/drawing.js';
 import {parsePrompt,settings,workflow,type Profile,type Settings} from './workflow.js';
 import {ComfyMemory,type Call} from './memory.js';
 

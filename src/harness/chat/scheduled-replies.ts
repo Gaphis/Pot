@@ -1,6 +1,7 @@
 import { backgroundTool, deliveredText } from './tool-results.js';
 import type { MainAnswer } from '../models/output.js';
-import { BridgeError, webQuery } from '../../bridge/protocol.js';
+import { BridgeError } from '../../shared/errors.js';
+import { webQuery } from '../../shared/web-contract.js';
 import { answerSchema, structured, type ContextInput } from '../agents.js';
 import { messageSchema, type Message, type Segment } from '../contracts.js';
 import type { Conversations } from './conversations.js';
@@ -81,7 +82,7 @@ export class ScheduledReplies {
         if (answer.tool.name!=='schedule_'+feedback.purpose) return clarification;
         await answer.tool.invoke({
           groupId:sender.groupId,triggers:context.triggers,signal,allowed,
-          actions:{schedule:async tool=>{
+          host:{phase:'schedule',commit:async tool=>{
             if (!('id' in tool) || tool.action !== feedback.purpose || tool.source !== action.source ||
                 !feedback.entries?.some(row=>row.id===tool.id))
               throw new BridgeError('INVALID_MAIN_SCHEMA','Schedule target not supplied by host.');
@@ -144,6 +145,7 @@ export class ScheduledReplies {
       beginEffect();
       const allowed=()=>this.ports.gateOnly?.(job.groupId)===undefined && (this.ports.canReply?.(job.groupId) ?? true);
       const segments=await backgroundTool(answer.tool,context,signal,allowed,{
+        phase:'scheduled',
         research:async task=>{
           context.web=this.ports.research && webQuery.safeParse(task.prompt).success &&
             (!task.url || includesPage(message.text,task.url))

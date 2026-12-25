@@ -1,10 +1,9 @@
-import { maxImageBatch } from '../../bridge/protocol.js';
+import { maxImageBatch } from '../../shared/model-contract.js';
 import type { DrawAccess } from '../../harness/commands.js';
 import type { Message, Reply, Delivery } from '../../harness/contracts.js';
 import type { Harness } from '../../harness/harness.js';
 import { isImage, type Detail, type Finding, type ImagePlan } from '../../harness/image-query.js';
-import type { QQSender } from '../../plugin/qq/gateway.js';
-import type { QQImage } from '../../plugin/qq/images.js';
+import type { SenderInfo, ImageSource } from '../../shared/channel.js';
 import { QuoteIndex } from '../../plugin/qq/references.js';
 import { safeText } from '../../plugin/qq/transcript.js';
 import type { DrawTokens } from '../draw-tokens.js';
@@ -15,7 +14,7 @@ import type { ImageCache, ImageView } from '../images.js';
 // only a cancellable loader for the verified original.
 export class SessionMedia {
   readonly quotes = new QuoteIndex();
-  private readonly pendingImages = new WeakMap<Message, QQImage[]>();
+  private readonly pendingImages = new WeakMap<Message, ImageSource[]>();
 
   constructor(
     readonly images: ImageCache | undefined,
@@ -25,20 +24,19 @@ export class SessionMedia {
     private readonly allowedReply: (group: string) => boolean,
   ) {}
 
-  prepare(host: Harness, sources: QQImage[] | undefined, observing: boolean, views: ImageView[]) {
+  prepare(host: Harness, sources: ImageSource[] | undefined, observing: boolean, views: ImageView[]) {
     const cache = this.images;
     if (!cache || !sources?.length) return;
     return (m: Message, signal: AbortSignal) =>
       cache
         .enrich(m, sources, signal, observing ? gateLabel(m.groupId) : undefined, (view) => {
           if (host !== this.current() || signal.aborted) return;
-          views.push(view);
-          this.events.changed();
+          this.events.addImage(views,view);
         })
         .finally(() => this.pendingImages.delete(m));
   }
 
-  track(message: Message, sources: QQImage[]) {
+  track(message: Message, sources: ImageSource[]) {
     this.pendingImages.set(message, sources);
   }
 
@@ -111,8 +109,8 @@ export class SessionMedia {
     official: boolean,
     host: Harness,
     message: Message,
-    sources?: QQImage[],
-    sender?: QQSender,
+    sources?: ImageSource[],
+    sender?: SenderInfo,
     digest?: string,
     named = false,
   ): DrawAccess {

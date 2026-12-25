@@ -47,7 +47,7 @@ const output = 'bin';
 const check = process.argv.includes('--typecheck');
 prepare(stage, true);
 rmSync(stage + '/src', { force: true, recursive: true });
-for (const part of ['bridge', 'harness', 'admin', 'network']) cpSync('src/' + part, stage + '/src/' + part, { recursive: true });
+for (const part of ['bridge', 'harness', 'admin', 'network', 'shared']) cpSync('src/' + part, stage + '/src/' + part, { recursive: true });
 for (const name of ['onebot11', 'qq', 'comfyui']) cpSync('plugin/' + name, stage + '/src/plugin/' + name, { recursive: true });
 copyFileSync('config/tsconfig.json', stage + '/tsconfig.json');
 run(process.execPath, [stage + '/node_modules/typescript/bin/tsc', '-p', stage, ...(check ? ['--noEmit'] : [])]);

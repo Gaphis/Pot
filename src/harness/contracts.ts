@@ -1,36 +1,15 @@
 import { z } from 'zod';
 import { repeatSettings } from './repeat-settings.js';
-import { toolPolicy } from './tools.js';
-import { maxParallelRequests, mediaMaxHours, modelSchema, type TokenUsage, type WebFetchTask, type WebFetchResult, type WebLink, type WebResult } from '../bridge/protocol.js';
+import { toolPolicy } from './tool-policy.js';
+import { maxParallelRequests, modelSchema } from '../shared/model-contract.js';
+import { mediaMaxHours } from '../shared/media.js';
+import { type TokenUsage } from '../shared/errors.js';
+import { type WebFetchTask, type WebFetchResult, type WebLink, type WebResult } from '../shared/web-contract.js';
 
-const id = z.string().min(1).max(128);
-const messageId = z.string().min(1).max(512);
-const path = z.string().max(96).regex(/^\d+(?:\.\d+)*$/);
-const embedded = z.strictObject({
-  path, kind:z.enum(['message','forward','quote']), sender:z.string().max(96).optional(),
-  text:z.string().max(131072),
-});
-export type EmbeddedMessage = z.infer<typeof embedded>;
-const asset = z.strictObject({
-  id: z.string().min(1).max(520), kind: id,
-  description: z.string().max(480).optional(), quoted: z.literal(true).optional(), path:path.optional(),
-});
-export type AssetRef = z.infer<typeof asset>;
+import { channelId as id } from '../shared/channel.js';
+export { messageSchema } from '../shared/channel.js';
+export type { EmbeddedMessage, AssetRef, Message, Segment, Reply, Delivery, OutputAdapter } from '../shared/channel.js';
 
-export const messageSchema = z.strictObject({
-  groupId: id, id: messageId, userId: id, timestamp: z.int().nonnegative().default(Date.now),
-  embedded:z.array(embedded).max(128).optional(), clipped:z.literal(true).optional(),
-  senderName: z.string().min(1).max(96).optional(),
-  unresolvedQuote:z.literal(true).optional(),
-  // Normalization removed part of the original QQ message.
-  noRepeat: z.literal(true).optional(),
-  text: z.string().default(''), replyToId: messageId.optional(),
-  // The inbound trigger behind a quoted, confirmed bot reply. Host routing only.
-  quoteSourceId: messageId.optional(),
-  mentionedBot: z.boolean().default(false), explicit: z.boolean().default(false),
-  isSelf: z.boolean().default(false), attachments: z.array(asset).max(32).default([]),
-}).refine(m => m.text.trim() !== '' || m.attachments.length > 0);
-export type Message = z.infer<typeof messageSchema>;
 export type Trigger = 'command' | 'direct' | 'batch' | 'memory';
 
 const target = modelSchema.extend({
@@ -113,7 +92,7 @@ export type Config = z.infer<typeof configSchema>;
 export interface ModelRequest {
   role: Role | 'vision' | 'detail' | 'compact' | 'mainCompact' | 'web' | 'mention' | 'personality' | 'outbound';
   webSearch?: true;
-  tools?:import('../bridge/protocol.js').ToolSpec[];
+  tools?:import('../shared/tool-contract.js').ToolSpec[];
   onProgress?: () => void;
   cacheSessionId?:string;
   // Host-generated boundaries within the serialized, time-scoped messages.
@@ -128,7 +107,7 @@ export interface ModelRequest {
 }
 export interface ModelResult {
   text: string;
-  toolCall?: import('../bridge/protocol.js').ToolCall;
+  toolCall?: import('../shared/tool-contract.js').ToolCall;
   declaredTools?: string[];
   // Local comparison only. The provider's reported cache reads remain authoritative.
   historyPrefix?: { blocks: number; matched?: number; settingsChanged?: boolean };
@@ -166,22 +145,8 @@ export interface IdentityResolver {
 }
 export interface SocialState { lastReplyAt?: number; topic?: string }
 
-export type Segment =
-  | { type: 'text'; text: string }
-  | { type: 'asset'; asset: AssetRef }
-  | { type: 'image'; data: Buffer }
-  | { type: 'voice'; data: Buffer; transcript?: string };
 export interface VoiceProvider {
   available?(): boolean;
   readonly providerIds?: readonly string[];
   synthesize(text: string, signal: AbortSignal): Promise<Buffer>;
 }
-export type Reply = {
-  groupId: string;
-  repeat?: true;
-  sourceIds: string[];
-  segments: Segment[];
-} & ({proactive?:false;replyToId:string;sequence?:1|2;reference?:string} |
-     {proactive:true;replyToId?:never;sequence?:never;reference?:never});
-export interface Delivery { id:string; reference?:string; voiceFallback?:true }
-export interface OutputAdapter { send(reply: Reply, signal: AbortSignal, beforeDelivery?:()=>void): Promise<void | Delivery> }

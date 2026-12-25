@@ -1,7 +1,7 @@
 import { ProfileSchedule } from './profile-schedule.js';
 import { openDatabase } from '../harness/sqlite.js';
-import {createHash,randomUUID} from 'node:crypto';
-import {existsSync,mkdirSync,readFileSync,renameSync,rmSync,writeFileSync} from 'node:fs';
+import {randomUUID} from 'node:crypto';
+import {existsSync,mkdirSync,readFileSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import type {DatabaseSync} from 'node:sqlite';
 import type {Message} from '../harness/contracts.js';
@@ -10,15 +10,8 @@ import {factText,preferenceText,applyProfile,currentProfile,emptyProfile,emptySt
 import {idFor,memberKey} from './members.js';
 import {isReplyPreference, preferenceLabel} from '../harness/reply-preferences.js';
 
-export const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
-export const sourceKey=(group:string,id:string)=>hash(JSON.stringify([group,id]));
-export function atomicText(file:string,text:string) {
-  const tmp=file+'.'+randomUUID()+'.tmp';
-  try {
-    writeFileSync(tmp,text,{flag:'wx',mode:0o600});
-    renameSync(tmp,file);
-  } finally { rmSync(tmp,{force:true}); }
-}
+import { atomicText, hash, sourceKey } from '../shared/storage.js';
+export { atomicText, hash, sourceKey } from '../shared/storage.js';
 
 interface Request { seq:number; time:number; actor?:string; source?:string }
 interface Draft {

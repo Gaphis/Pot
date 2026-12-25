@@ -1,5 +1,6 @@
+import type { Fact } from './profile-fact.js';
 import { z } from 'zod';
-import { BridgeError } from '../bridge/protocol.js';
+import { BridgeError } from '../shared/errors.js';
 import { isReplyPreference, mergePreference, preferenceLabel, replyBasis, replyGuidance, replyTopic } from './reply-preferences.js';
 
 const short = (n:number) => z.string().regex(/^[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+$/).trim().min(1).max(n);
@@ -30,10 +31,7 @@ const proposal = z.strictObject({
 export interface ProfileEvent {
   seq:number; source:string; at:number; body:string; image:number; forwarded:number; mentioned:number;
 }
-export interface Fact {
-  ref:string; kind:string; topic:string; text:string;
-  evidence:{ source:string; at:number }[];
-}
+export type { Fact } from './profile-fact.js';
 export interface Profile {
   facts:Fact[]; summary:string[]; serial:number;
 }

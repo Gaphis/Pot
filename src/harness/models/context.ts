@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { HistoryHit } from '../history-search.js';
-import { BridgeError } from '../../bridge/protocol.js';
+import { BridgeError } from '../../shared/errors.js';
 import { mentionContextTokens, parseAnalysis } from '../mention.js';
 import type { Config, Message } from '../contracts.js';
 import type { GateHistory } from '../gate-history.js';

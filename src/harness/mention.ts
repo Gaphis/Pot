@@ -1,9 +1,9 @@
 import {z} from 'zod';
-import {BridgeError,maxMentionRequests} from '../bridge/protocol.js';
+import { BridgeError } from '../shared/errors.js';
+import { maxMentionRequests } from '../shared/model-contract.js';
 import type {Config,Message} from './contracts.js';
 import {GateHistory,shortId} from './gate-history.js';
 import {boundedText} from './gate-summary.js';
-import type {ModelRouter} from './models.js';
 import {Scheduler} from './scheduler.js';
 
 export const mentionContextTokens=256000;
@@ -16,6 +16,11 @@ const analysis = z.union([
 export type MentionContext =
   | {mode:'analyzed';summary:string;sourceIds:string[]}
   | {mode:'fallback';messages:{id:string;userId?:string;text:string;replyToId?:string;isSelf?:boolean}[]};
+
+interface MentionModel {
+  roleReady(role:'mention'):boolean;
+  extractMention(history:GateHistory,message:Message,ids:string[],signal:AbortSignal,triggers:Message[]):Promise<MentionContext>;
+}
 
 export function parseAnalysis(text:string,recentIds:string[]):MentionContext {
   let raw: unknown;
@@ -34,7 +39,7 @@ export function parseAnalysis(text:string,recentIds:string[]):MentionContext {
 export class MentionAgent {
   readonly histories=new Map<string,GateHistory>();
   readonly scheduler=new Scheduler(undefined,maxMentionRequests);
-  constructor(private readonly models:Pick<ModelRouter,'roleReady'|'extractMention'>,private readonly config:Config,
+  constructor(private readonly models:MentionModel,private readonly config:Config,
     private readonly open?:(group:string)=>GateHistory,
     private readonly report?:(group:string,mode:MentionContext['mode'],count:number,reason?:string)=>void) {}
 

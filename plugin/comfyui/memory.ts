@@ -3,7 +3,7 @@ import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {z} from 'zod';
-import type {DrawingMemory,MemoryReport} from '../../harness/drawings.js';
+import type {DrawingMemory,MemoryReport} from '../../shared/drawing.js';
 import type {Profile,Settings} from './workflow.js';
 
 export type Call=(path:string,signal:AbortSignal,body?:object,timeout?:number)=>Promise<Buffer>;

@@ -1,5 +1,6 @@
+import type { DrawingRequest } from '../shared/drawing.js';
 import type { Message, Segment } from './contracts.js';
-import type { ModelRouter } from './models.js';
+import type { ModelExecutor } from './models/executor.js';
 import type {ScheduledTasks} from './scheduled-tasks.js';
 
 export type CommandName = 'model' | 'status' | 'help' | 'draw' | 'update' | 'tasks';
@@ -8,16 +9,7 @@ export interface PersonalityPermit {
   valid():boolean;
   apply(request:string,signal:AbortSignal):Promise<{text:string;restart?:()=>void}>;
 }
-export interface DrawingRequest {
-  groupId:string;
-  userId:string;
-  messageId:string;
-  prompt:string;
-  model?:string;
-  size?:{width:number;height:number};
-  referenceImage?:Buffer;
-  referenceMode?:'char'|'style';
-}
+export type { DrawingRequest } from '../shared/drawing.js';
 export interface DrawAccess {
   reference?:string;
   referenceKind?:'current'|'quote'|'missing'|'multiple';
@@ -52,7 +44,7 @@ export function parseCommand(message:Pick<Message,'text'|'mentionedBot'>):Comman
 }
 
 interface CommandContext {
-  models:Pick<ModelRouter,'ready'|'availableModels'>;
+  models:Pick<ModelExecutor,'ready'|'availableModels'>;
   onlineSince:number;
   drawingConfigured:boolean;
   endpoints:string[];

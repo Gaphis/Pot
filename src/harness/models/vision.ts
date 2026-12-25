@@ -1,6 +1,6 @@
 import type { ModelTarget } from '../contracts.js';
 import { z } from 'zod';
-import { BridgeError } from '../../bridge/protocol.js';
+import { BridgeError } from '../../shared/errors.js';
 import { structured } from '../agents.js';
 import { RecognitionContext } from '../recognition.js';
 import type { DetailQuery, Finding } from '../image-query.js';

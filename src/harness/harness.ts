@@ -1,4 +1,4 @@
-import { BridgeError } from '../bridge/protocol.js';
+import { BridgeError } from '../shared/errors.js';
 import { reviewedOutput } from './chat/outbound.js';
 import { ChatReplies } from './chat/replies.js';
 import { CommandHandler } from './chat/command-handler.js';

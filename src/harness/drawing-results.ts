@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { BridgeError } from '../bridge/protocol.js';
+import { BridgeError } from '../shared/errors.js';
 import type { DrawingRequest } from './commands.js';
 
 type Owner = Pick<DrawingRequest, 'groupId' | 'userId'>;

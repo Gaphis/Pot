@@ -95,7 +95,7 @@ WebFetch 支持标准网页端口、HTTP 8080 和 HTTPS 8443。允许 `code=ERR_
 
 ## 新增工具或更换实现
 
-1. 用 `createMainTools()` 保留内置工具，向返回的注册表添加定义。将注册表通过 `ControllerOptions.tools` 或 `HarnessPorts.tools` 注入。工具名和严格的 Zod 参数对象只声明一次。
+1. 用 `createMainTools()` 保留内置工具，向返回的注册表添加定义。将注册表通过 `ControllerOptions.tools` 或 `HarnessPorts.tools` 注入。工具名和严格的 Zod 参数对象只声明一次。内置工具按功能放在 `src/harness/tools/`，由 `main-tools.ts` 组装。`title` 是管理台显示名称，使用 `Providers` 时注册表会自动列出可选供应方。
 2. 通过 `Providers<ToolHandler<参数类型>>` 注册同一契约的不同实现。将它传给定义的 `execute`，通过 `tools.providers.工具名` 选择。未显式选择时使用 `default`。供应方地址和凭据只能由宿主配置。
 3. 使用宿主提供的会话和触发消息。检查 `signal` 和 `allowed()`，尤其是排队后及外部操作前。返回 `deliver` 投递消息，`feedback` 交给主模型生成一次纯文本，或 `defer` 先确认再后台执行。耗时操作放在 `run` 中。
 4. 桥接只传声明和单个结构化调用。工具校验可以重试，执行不得重放。原图补查和记忆读取仅由宿主根据门控结果触发。模型输出的文本 JSON 不能执行工具。

@@ -1,8 +1,22 @@
 import type { IncomingHttpHeaders } from 'node:http';
 
+// The worker owns the first deadline. The supervisor grants two seconds
+// more for the process to close pipes and finish releasing native handles.
+export const shutdownBudget = {
+  drain: 20_000,
+  saveAfterDrain: 10_000,
+  immediate: 9_000,
+  margin: 2_000,
+} as const;
+
+export function workerLimit(drain: boolean) {
+  return drain ? shutdownBudget.drain + shutdownBudget.saveAfterDrain : shutdownBudget.immediate;
+}
+
 export type Health = {modelReady:boolean; profile:string; provider:string; model:string};
+export type PollCursor = { version:number; usage:number };
 export type Query =
-  | {kind:'state'; full:boolean; version?:string}
+  | {kind:'state'; full:boolean; version?:string; cursor?:PollCursor}
   | {kind:'image'; digest:string}
   | {kind:'post'; action:string; body:unknown; full:boolean};
 

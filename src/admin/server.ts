@@ -65,7 +65,16 @@ const server = createServer({ requestTimeout: 10000, headersTimeout: 8000 }, asy
     if (req.method==='GET' && path==='/api/state') {
       if (!runtime.ready) return status();
       const version=req.headers['x-pot-version'];
-      return respond(await runtime.request({kind:'state',full,version:typeof version==='string'?version:undefined}));
+      const delta=req.headers['x-pot-delta'];
+      const [generation,usage]=typeof delta==='string' ? delta.split(':',2) : [];
+      // A worker restart invalidates both the log offsets and the usage revision.
+      const same=delta===undefined || generation===runtime.instanceId;
+      const cursor=same && usage && version && /^\d+$/.test(usage) && typeof version==='string' &&
+        /^\d+$/.test(version) && Number.isSafeInteger(+version) && Number.isSafeInteger(+usage)
+        ? {version:+version,usage:+usage} : undefined;
+      return respond(await runtime.request({
+        kind:'state',full,version:same && typeof version==='string' ? version : undefined,cursor,
+      }));
     }
     const image=/^\/api\/images\/([a-f0-9]{64})$/.exec(path);
     if (image && req.method==='GET') return respond(await runtime.request({kind:'image',digest:image[1]!}));

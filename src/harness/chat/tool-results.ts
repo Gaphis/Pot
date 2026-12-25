@@ -1,8 +1,8 @@
-import { BridgeError } from '../../bridge/protocol.js';
+import { BridgeError } from '../../shared/errors.js';
 import type { ContextInput } from '../agents.js';
 import type { Segment } from '../contracts.js';
 import type { Progress } from '../delegations.js';
-import type { MainActions } from '../main-tools.js';
+import type { ToolHost } from '../tools/host.js';
 import type { Invocation } from '../tools.js';
 
 export function setFeedback(context: ContextInput, name: string, value: unknown) {
@@ -15,11 +15,11 @@ export function setFeedback(context: ContextInput, name: string, value: unknown)
 // Run deferred work there without a second receipt or a nested queue wait.
 // Only a feedback result (or scoped web evidence) may return to Main.
 export async function backgroundTool(
-  tool: Invocation<MainActions>, context: ContextInput, signal: AbortSignal,
-  allowed: () => boolean, actions: Partial<MainActions>, progress: Progress = () => {},
+  tool: Invocation<ToolHost>, context: ContextInput, signal: AbortSignal,
+  allowed: () => boolean, host: ToolHost, progress: Progress = () => {},
 ): Promise<Segment[] | undefined> {
   const result=await tool.invoke({
-    groupId:context.triggers[0]!.groupId,triggers:context.triggers,signal,allowed,actions,
+    groupId:context.triggers[0]!.groupId,triggers:context.triggers,signal,allowed,host,
   });
   switch (result.kind) {
     case 'deliver': return result.segments;

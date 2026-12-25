@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { BridgeError, piTargetFor, type PiSelection, type AgentRole } from '../../bridge/protocol.js';
+import { BridgeError } from '../../shared/errors.js';
+import { piTargetFor, type PiSelection, type AgentRole } from '../../shared/model-contract.js';
 import type { Config, ModelProvider, ModelRequest, ModelResult, ModelTarget } from '../contracts.js';
 
 export type Providers = Partial<Record<ModelTarget['provider'], ModelProvider>>;

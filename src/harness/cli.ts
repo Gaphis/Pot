@@ -3,8 +3,8 @@ import { parseArgs } from 'node:util';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { retryDelay } from '../network/retry.js';
 import type { Message } from './contracts.js';
-import { BridgeError } from '../bridge/protocol.js';
-import { loadConfig } from './config.js';
+import { BridgeError } from '../shared/errors.js';
+import { readConfig, loadConfig } from './config.js';
 import { MentionAgent } from './mention.js';
 import { GroupArchive } from './group-archive.js';
 import { Harness } from './harness.js';
@@ -29,8 +29,8 @@ function emit(event: object) {
 }
 
 async function run() {
-  const path = values.config ?? new URL('../../config/harness.json', import.meta.url);
-  const config = loadConfig(path);
+  const config = values.config ? readConfig(values.config) :
+    loadConfig(new URL('../../config/harness.json', import.meta.url));
   const profile = values.profile;
   const targets = config.profiles[profile];
   if (!Object.hasOwn(config.profiles, profile) || !targets) throw new BridgeError('UNKNOWN_PROFILE', 'Unknown profile.');

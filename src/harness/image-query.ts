@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { maxImageBatch } from '../bridge/protocol.js';
+import { maxImageBatch } from '../shared/model-contract.js';
 import type { AssetRef, Message } from './contracts.js';
 import { shortId } from './gate-history.js';
 

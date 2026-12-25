@@ -8,7 +8,7 @@ import type {Message} from '../harness/contracts.js';
 import type {PersonalityPermit} from '../harness/commands.js';
 import type {ModelRouter} from '../harness/models.js';
 import {memberKey,idFor} from './members.js';
-import {atomicText} from './profile-store.js';
+import {atomicText} from '../shared/storage.js';
 import {recognitionScope} from '../harness/recognition.js';
 
 const digest=z.string().regex(/^[a-f0-9]{64}$/);

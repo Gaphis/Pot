@@ -1,10 +1,7 @@
-import { lstatSync, readFileSync } from 'node:fs';
-import { isDeepStrictEqual } from 'node:util';
+import { updateConfig } from '../shared/config-store.js';
 import { z } from 'zod';
-import { mentionBonus } from '../harness/chat/topic-interest.js';
+import { mentionBonus } from '../harness/topic-interest.js';
 import { configSchema, type Config } from '../harness/contracts.js';
-import { atomicText } from './profile-store.js';
-import { InputError } from './transport/lifecycle.js';
 
 const settings = configSchema.pick({
   proactiveInterestThreshold: true,
@@ -30,13 +27,13 @@ export class InterestSettings {
 
   save(input: unknown) {
     const { previous, next } = change.parse(input);
-    if (!this.file || !lstatSync(this.file, {throwIfNoEntry:false})?.isFile()) throw new InputError('当前没有可写的本机配置文件。');
-    if (!isDeepStrictEqual(settings.parse(this.config), previous))
-      throw new InputError('阈值已在其他页面更新，请重新载入当前值。');
-    const disk = JSON.parse(readFileSync(this.file, 'utf8'));
-    if (!isDeepStrictEqual(settings.parse(disk), previous))
-      throw new InputError('本机配置中的阈值已变化，请重启服务载入文件后再修改。');
-    atomicText(this.file, JSON.stringify({ ...disk, ...next }, null, 2) + '\n');
-    Object.assign(this.config, next);
+    updateConfig(this.file, {
+      previous, current: settings.parse(this.config),
+      read: disk => settings.parse(disk),
+      patch: disk => Object.assign(disk,next),
+      apply: () => Object.assign(this.config,next),
+      conflict: '阈值已在其他页面更新，请重新载入当前值。',
+      diskConflict: '本机配置中的阈值已变化，请重启服务载入文件后再修改。',
+    });
   }
 }

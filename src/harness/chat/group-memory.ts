@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { BridgeError } from '../../bridge/protocol.js';
-import { isGroup } from '../group-archive.js';
+import { BridgeError } from '../../shared/errors.js';
+import { isGroup } from '../../shared/channel.js';
 import { maxWaiting, type HarnessPorts } from '../ports.js';
 import type { Scheduler } from '../scheduler.js';
 import { permitted, type ToolPolicy } from '../tools.js';

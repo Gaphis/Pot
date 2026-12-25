@@ -1,7 +1,8 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { JsonWriter } from './json-writer.js';
 import { z } from 'zod';
-import { agentRole,modelSchema, type TokenUsage } from '../bridge/protocol.js';
+import { agentRole, modelSchema } from '../shared/model-contract.js';
+import { type TokenUsage } from '../shared/errors.js';
 import type { UsageEvent } from './models.js';
 
 const dayFormat = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' });
@@ -73,6 +74,8 @@ function breakdown(rows:Row[]) {
 
 /** Counts only provider-reported usage. The file contains aggregates, never past messages. */
 export class UsageMeter {
+  private revision = 0;
+  get version() { return this.revision; }
   private readonly writer?: JsonWriter;
   private readonly session: Row[] = [];
   private readonly recent: Sample[] = [];
@@ -88,6 +91,7 @@ export class UsageMeter {
       }
     }
     if (file) this.writer = new JsonWriter(file, () => this.data, failed => {
+      this.revision++;
       this.warning = failed ? '统计文件写入失败，正在重试。' : '';
       changed();
     });
@@ -98,6 +102,7 @@ export class UsageMeter {
   rollDay() {
     const current = dayFormat.format(Date.now());
     if (this.data.day === current) return false;
+    this.revision++;
     this.data.day = current;
     this.data.today = [];
     this.writer?.changed();
@@ -106,6 +111,7 @@ export class UsageMeter {
 
   record(event: UsageEvent) {
     this.rollDay();
+    this.revision++;
     const { role, task, gateGroup, target: { provider, model }, durationMs, usage, failed } = event;
     const delta = measure(usage, failed);
     delta.retries=Number((event.attempt ?? 1)>1);

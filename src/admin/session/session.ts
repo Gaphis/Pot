@@ -1,4 +1,4 @@
-import { BridgeError } from '../../bridge/protocol.js';
+import { sessionDelivery } from './delivery.js';
 import type { Config, Message, OutputAdapter, VoiceProvider } from '../../harness/contracts.js';
 import type { DrawingQueues } from '../../harness/drawings.js';
 import { GroupArchive, isGroup } from '../../harness/group-archive.js';
@@ -7,8 +7,7 @@ import { MentionAgent } from '../../harness/mention.js';
 import type { ModelRouter } from '../../harness/models.js';
 import type { ScheduledTasks } from '../../harness/scheduled-tasks.js';
 import { InMemoryMessages } from '../../harness/services.js';
-import type { QQSender } from '../../plugin/qq/gateway.js';
-import type { QQImage } from '../../plugin/qq/images.js';
+import type { SenderInfo, ImageSource } from '../../shared/channel.js';
 import type { Connection, History } from '../transport/lifecycle.js';
 import type { ConversationAccess } from '../transport/access.js';
 import type { DrawTokens } from '../draw-tokens.js';
@@ -18,7 +17,7 @@ import type { MemberDirectory } from '../members.js';
 import { MessageIngress } from './ingress.js';
 import type { ModelContexts } from '../model-contexts.js';
 import type { PersonalityUpdates } from '../personality.js';
-import { hash } from '../profile-store.js';
+import { hash } from '../../shared/storage.js';
 import { ProfileManager } from '../profiles.js';
 import type { Research } from './research.js';
 import { SessionMedia } from './media.js';
@@ -124,7 +123,7 @@ export class ChatSession {
     return { messages, gateHistories, mainHistories };
   }
 
-  receive(message: Message, sources?: QQImage[], sender?: QQSender) {
+  receive(message: Message, sources?: ImageSource[], sender?: SenderInfo) {
     if (this.host) this.inbox.receive(this.host, message, sources, sender, this.draining);
   }
 
@@ -243,42 +242,10 @@ export class ChatSession {
         }
         events.task(task);
       },
-      output: {
-        send: async (reply, signal) => {
-          const transport = this.adapter;
-          if (!transport || signal.aborted || !canReply(reply.groupId))
-            throw new BridgeError('QQ_DENIED', 'Reply no longer permitted.');
-          events.counts.replies++;
-          events.changed();
-          let delivered;
-          let voiceFallback = false;
-          try {
-            delivered = await transport.send(reply, signal);
-          } catch (error) {
-            const audio = reply.segments[0];
-            // These failures happen before /messages. A missing or ambiguous
-            // final QQ receipt must never result in a second delivery.
-            if (!official || audio?.type !== 'voice' || !audio.transcript || signal.aborted ||
-                !canReply(reply.groupId) || this.adapter !== transport ||
-                !(error instanceof BridgeError) || !['QQ_VOICE_FORMAT','QQ_VOICE_UPLOAD'].includes(error.code)) throw error;
-            events.record('log','note',gateLabel(reply.groupId) + ' · 语音转文字回复 · ' + error.code);
-            voiceFallback = true;
-            reply = {...reply,segments:[{type:'text',text:audio.transcript}]};
-            delivered = await transport.send(reply,signal);
-          }
-          const receipt = this.host === host && this.adapter === transport
-            ? this.archive.sent(reply, delivered) : delivered;
-          if (official && receipt?.reference && !signal.aborted) {
-            await this.media.remember(reply, receipt, () => !signal.aborted && canReply(reply.groupId));
-          }
-          events.counts.sent++;
-          const text = reply.segments.map(seg => seg.type === 'text' ? seg.text :
-            seg.type === 'voice' ? seg.transcript ?? '〔语音〕' : '〔附件〕').join(' ');
-          const action = reply.repeat ? '自动复读' : reply.segments.some(s=>s.type==='voice') ? '已发送语音' : '已发送';
-          events.record('live', 'bot', text, managed ? action + ' · ' + gateLabel(reply.groupId) : action);
-          return voiceFallback && receipt ? {...receipt,voiceFallback:true as const} : receipt;
-        },
-      },
+      output: sessionDelivery({
+        adapter:()=>this.host===host ? this.adapter : undefined,
+        canReply,archive:this.archive,media:this.media,events,official,managed,
+      }),
     });
     this.host = host;
     this.sync();

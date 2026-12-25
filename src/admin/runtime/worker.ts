@@ -3,7 +3,7 @@ import { Socket } from 'node:net';
 import { WebSocketServer } from 'ws';
 import { z } from 'zod';
 import { InputError } from '../transport/lifecycle.js';
-import type { ControlMessage, Query, Result, RuntimeMessage } from './ipc.js';
+import { shutdownBudget, workerLimit, type ControlMessage, type Query, type Result, type RuntimeMessage } from './ipc.js';
 import type { openBot } from './bot.js';
 
 if (!process.send) throw new Error('Start Pot through the admin server.');
@@ -34,7 +34,7 @@ async function handle(query:Query):Promise<Result> {
       if (query.action==='profile-read') return {kind:'data',data:manager.profileDetail(query.body)};
       await manager.action(query.action,query.body);
     }
-    return {kind:'state',data:bot.snapshot(query.full)};
+    return {kind:'state',data:bot.snapshot(query.full,query.kind==='state' ? query.cursor : undefined)};
   } catch (error) {
     if (error instanceof InputError) return {kind:'error',status:400,error:error.message};
     if (error instanceof SyntaxError || error instanceof z.ZodError)
@@ -65,14 +65,14 @@ async function stop(drain:boolean) {
     return;
   }
   closing=true;
-  const force=setTimeout(()=>process.exit(1),drain?30000:9000);
+  const force=setTimeout(()=>process.exit(1),workerLimit(drain));
   force.unref();
   try {
     if (drain && bot) {
       let timer:NodeJS.Timeout | undefined;
       const limit=new Promise<boolean>(resolve=>{
         interruptDrain=()=>resolve(true);
-        timer=setTimeout(interruptDrain,20000);
+        timer=setTimeout(interruptDrain,shutdownBudget.drain);
       });
       try {
         const expired=await Promise.race([bot.manager.drain().then(()=>false),limit]);

@@ -7,7 +7,7 @@ import type { Task } from '../harness/scheduler.js';
 import type { UsageEvent } from '../harness/models.js';
 import type { ImageView } from './images.js';
 import { recognitionScope } from '../harness/recognition.js';
-import { mediaMaxAge } from '../bridge/protocol.js';
+import { mediaMaxAge } from '../shared/media.js';
 
 export const gateLabel = recognitionScope;
 
@@ -30,6 +30,28 @@ type Entry = {
 
 export class AdminEvents {
   version = Date.now();
+  private readonly added = new WeakMap<Entry,number>();
+  private readonly edited = new WeakMap<Entry,number>();
+
+  // Retain only the common suffix. Clearing a list or rotating its 50 rows
+  // cannot reintroduce events, even when multiple polls were skipped.
+  since(version:number) {
+    const diff=(rows:Entry[])=>{
+      const start=rows.findIndex(row=>(this.added.get(row) ?? Infinity)>version);
+      const keep=start<0 ? rows.length : start;
+      const updates=rows.slice(0,keep).flatMap((row,index)=>
+        (this.edited.get(row) ?? 0)>version ? [{index,row}] : []);
+      return {keep,append:rows.slice(keep),...(updates.length && {updates})};
+    };
+    return {live:diff(this.entries.live),log:diff(this.entries.log)};
+  }
+
+  addImage(views:ImageView[],image:ImageView) {
+    views.push(image);
+    const event=this.entries.live.find(row=>row.images===views);
+    if (event) this.edited.set(event,++this.version);
+  }
+
   readonly counts = { received: 0, replies: 0, sent: 0 };
   readonly entries = { live: [] as Entry[], log: [] as Entry[] };
   readonly decisions = new Map<string, { passed: number; skipped: number; messages: number }>();
@@ -49,7 +71,7 @@ export class AdminEvents {
         delete event.images;
         delete event.check;
         if (event.nested) event.nested.attachments = [];
-        this.changed();
+        this.edited.set(event,++this.version);
       }
     }
   }
@@ -66,7 +88,7 @@ export class AdminEvents {
     const list = this.entries[channel];
     list.push({ time: Date.now(), type, text: text.slice(0, 1600), label, images, nested, ...extra });
     if (list.length > 50) list.shift();
-    this.version++;
+    this.added.set(list.at(-1)!,++this.version);
   }
 
   readonly drawingIssue = ({stage, id, groupId, code, retained}: DrawingIssue) => {

@@ -1,5 +1,6 @@
+import { channelFor } from '../shared/channel.js';
 import { ruleFor,repeatSettings,type RepeatSettings } from './repeat-settings.js';
-import { imageType } from '../bridge/image-file.js';
+import { imageType } from '../shared/media.js';
 import type { Message, Reply, Segment } from './contracts.js';
 import { isImage } from './image-query.js';
 import { sameRepeatImage } from './repeat-image.js';
@@ -55,7 +56,7 @@ export class GroupRepeater {
 
   observe(m: Message): Message | undefined {
     const { groupId, text, attachments } = m;
-    if (!/^qq:[^:]+:group:[^:]+$/.test(groupId)) return;
+    if (!channelFor(groupId).repeat) return;
     const asset = attachments[0];
     const rule=this.rule(groupId);
     if (!rule.enabled || rule.ignores(m.userId) || (this.cooldown.get(groupId) ?? 0)>Date.now() ||

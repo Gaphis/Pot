@@ -1,5 +1,6 @@
 import { Worker } from 'node:worker_threads';
-import { BridgeError, maxVoiceBytes } from '../../bridge/protocol.js';
+import { BridgeError } from '../../shared/errors.js';
+import { maxVoiceBytes } from '../../shared/media.js';
 
 const header = Buffer.from('#!SILK_V3');
 const seconds = 60;

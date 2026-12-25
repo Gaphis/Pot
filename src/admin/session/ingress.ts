@@ -2,8 +2,7 @@ import { parseCommand, redactPrivateCommands } from '../../harness/commands.js';
 import type { Message } from '../../harness/contracts.js';
 import type { DrawingQueues } from '../../harness/drawings.js';
 import type { Harness } from '../../harness/harness.js';
-import type { QQSender } from '../../plugin/qq/gateway.js';
-import type { QQImage } from '../../plugin/qq/images.js';
+import type { SenderInfo, ImageSource } from '../../shared/channel.js';
 import type { ConversationAccess } from '../transport/access.js';
 import { gateLabel, type AdminEvents } from '../events.js';
 import type { ImageView } from '../images.js';
@@ -34,7 +33,7 @@ export class MessageIngress {
     if (this.passiveIds.size > 2048) this.passiveIds.delete(this.passiveIds.values().next().value!);
   }
 
-  receive(host: Harness, message: Message, sources?: QQImage[], sender?: QQSender, draining=false) {
+  receive(host: Harness, message: Message, sources?: ImageSource[], sender?: SenderInfo, draining=false) {
     const { access: policy, events, members, personality, profiles, media, drawings, ready } = this.options;
     if (!host || message.isSelf) return;
     const archivedImage = (reference?: string) => {

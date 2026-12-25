@@ -1,10 +1,9 @@
 import { retryDelay } from '../../network/retry.js';
-import type { ChatSession } from '../session/session.js';
-import type { ConversationAccess } from './access.js';
 import type { Harness } from '../../harness/harness.js';
 import type { AdminEvents } from '../events.js';
 
-export class InputError extends Error {}
+import { InputError } from '../../shared/errors.js';
+export { InputError };
 export type History = Pick<Harness, 'messages' | 'gateHistories' | 'mainHistories'>;
 export type Phase =
   | 'idle'
@@ -58,12 +57,4 @@ export class Connection {
       if (this.phase === 'retrying') connect();
     }, delay);
   }
-}
-
-export interface TransportContext {
-  state: Connection;
-  events: AdminEvents;
-  access: ConversationAccess;
-  chat: Pick<ChatSession, 'history' | 'receive' | 'withdraw' | 'recordVoice' | 'start' | 'live' | 'sync' | 'forget' | 'forgetSchedules' | 'cancelGroups'>;
-  disconnect: (reason?: string, resume?: () => void) => Promise<void>;
 }

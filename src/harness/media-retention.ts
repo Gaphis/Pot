@@ -1,4 +1,4 @@
-import { mediaMaxAge } from '../bridge/protocol.js';
+import { mediaMaxAge } from '../shared/media.js';
 import type { Message } from './contracts.js';
 
 // Start the clock once at local admission. Caption refreshes, reads and

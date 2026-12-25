@@ -1,11 +1,11 @@
-import { BridgeError } from '../../bridge/protocol.js';
+import { BridgeError } from '../../shared/errors.js';
 import { answerSchema, buildContext, decisionSchema, structured, type ContextInput } from '../agents.js';
 import type { Role } from '../contracts.js';
 import { permitted } from '../tools.js';
 import { mainTools } from '../main-tools.js';
 import { readMainAnswer, type MainAnswer } from './output.js';
 import { falseVoiceDependency } from '../voice-tool.js';
-import { considersReply } from '../chat/topic-interest.js';
+import { considersReply } from '../topic-interest.js';
 import type { ModelExecutor } from './executor.js';
 
 export function createChatModel(

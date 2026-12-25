@@ -7,7 +7,7 @@ import type { DrawAccess, DrawingRequest } from '../commands.js';
 import type { DrawingQueues } from '../drawings.js';
 import type { HarnessPorts, SelectedTurn } from '../ports.js';
 import type { Outcome } from '../scheduler.js';
-import { BridgeError } from '../../bridge/protocol.js';
+import { BridgeError } from '../../shared/errors.js';
 import { passiveUntil } from '../qq-reply.js';
 
 type DrawingPorts = Pick<HarnessPorts, 'models' | 'output' | 'gateOnly' | 'canDraw' | 'drawingImages'>;

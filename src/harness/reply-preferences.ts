@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import type { Fact } from './profile.js';
-import { BridgeError } from '../bridge/protocol.js';
+import type { Fact } from './profile-fact.js';
+import { BridgeError } from '../shared/errors.js';
 
 export const preferenceBasis = {
   replyExplicit: '本人明确要求',

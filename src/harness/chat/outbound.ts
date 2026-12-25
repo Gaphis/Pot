@@ -1,4 +1,4 @@
-import { BridgeError } from '../../bridge/protocol.js';
+import { BridgeError } from '../../shared/errors.js';
 import type { OutputAdapter, Segment } from '../contracts.js';
 import type { ReviewVerdict } from '../models/outbound.js';
 import type { HarnessPorts } from '../ports.js';

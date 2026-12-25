@@ -1,7 +1,8 @@
+import type { DrawingProvider, DrawingMemory, MemoryReport } from '../shared/drawing.js';
 import {Providers} from './providers.js';
 import {createHash} from 'node:crypto';
-import {imageType} from '../bridge/image-file.js';
-import {BridgeError} from '../bridge/protocol.js';
+import { imageType } from '../shared/media.js';
+import {BridgeError} from '../shared/errors.js';
 import {DrawingResults, type DrawingIssue} from './drawing-results.js';
 import type {Config,Message} from './contracts.js';
 import type {DrawingRequest} from './commands.js';
@@ -12,22 +13,7 @@ export function drawOwner({groupId,userId}:Pick<Message,'groupId'|'userId'>) {
   return createHash('sha256').update(JSON.stringify(['Pot/draw/owner',platform,bot,userId])).digest('hex');
 }
 
-export interface DrawingProvider {
-  available?():boolean;
-  readonly supportsReference?:boolean;
-  prepare?(value:string, signal:AbortSignal,withReference?:boolean):Promise<{
-    size:{width:number;height:number};prompt:string;referenceMode?:DrawingRequest['referenceMode'];
-  }|{error:string}>;
-  generate(request:DrawingRequest,signal:AbortSignal):Promise<Buffer>;
-}
-export type MemoryReport={
-  mode:'vram'|'all';status:'done'|'busy'|'failed';time:number;
-  vramBefore?:number;vramFree?:number;ramFree?:number;rssReleased?:number;
-};
-export interface DrawingMemory {
-  snapshot():MemoryReport|undefined;
-  release(mode:MemoryReport['mode']):Promise<void>;
-}
+export type { DrawingProvider, DrawingMemory, MemoryReport } from '../shared/drawing.js';
 export interface DrawingProviders {
   providers?:Providers<DrawingProvider>;
   defaultId?:string;
