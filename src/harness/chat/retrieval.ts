@@ -87,10 +87,15 @@ export class Retrieval {
           if (query && valid()) context.evidence = await search!.search(groupId, query, abort);
         }
         abort.throwIfAborted();
-        if (readableProfile && valid()) context.profile = await profiles.get(
-          groupId,userId,context.profileEnabled ? (decision.needRag ? 2 : 1) : decision.needRag ? 1 : 0,
-          last.text,recentRefs,
-        );
+        if (readableProfile && valid()) {
+          context.profile = await profiles.get(
+            groupId,userId,context.profileEnabled ? (decision.needRag ? 2 : 1) : decision.needRag ? 1 : 0,
+            last.text,recentRefs,context.triggers.some(m=>m.userId!==userId),
+          );
+          // Ordinary replies use the brief directly. Offer an extra query only
+          // during an acknowledged memory lookup, without a second receipt.
+          context.profileLookup = !!(memory && profiles.lookup && context.profileEnabled && valid());
+        }
       });
     };
     const eligible = (task: ResearchTask) => {
@@ -115,6 +120,7 @@ export class Retrieval {
         turn,view,check,
         ports:{
           archive:this.ports.archive,readCard:this.ports.readCard,
+          lookupProfile:profiles?.lookup && (topic=>profiles.lookup!(groupId,userId,topic)),
           rankHistory:(...args)=>models.rankHistory(...args),
         },
         answer:async (timeline,name,data,abort)=>{

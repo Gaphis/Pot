@@ -27,6 +27,7 @@ export interface TurnData {
   profile?: string;
   detail?: Detail;
   profileEnabled?: boolean;
+  profileLookup?: boolean;
   ragEnabled?: boolean;
   recentTopics?: TopicOption[];
   detailEnabled?: boolean;

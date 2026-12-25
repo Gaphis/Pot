@@ -7,17 +7,33 @@ import type { Message } from './contracts.js';
 import { boundedText } from './gate-summary.js';
 import { beijing, parseTime } from './timing.js';
 
-const localTime = z.string().regex(/^\d{4}-\d\d-\d\d[ T]\d\d:\d\d(?::\d\d)?$/);
 const limit = z.int().min(1).max(10).optional();
+const clock = /^\d\d:\d\d(?::\d\d)?$/;
+const dated = /^\d{4}-\d\d-\d\d[ T]\d\d:\d\d(?::\d\d)?$/;
+
+// Both clocks without dates mean the day of the question in Beijing, even
+// if a queued lookup runs after midnight. A cross-day range needs both dates.
+function bounds(from:string,to:string,at:number) {
+  if (clock.test(from) && clock.test(to)) {
+    const day=beijing(at).slice(0,10)+' ';
+    return [parseTime(day+from),parseTime(day+to)] as const;
+  }
+  if (!dated.test(from) || !dated.test(to)) throw new RangeError('Invalid time range.');
+  return [parseTime(from),parseTime(to)] as const;
+}
+
 export const exactArgs = z.strictObject({
-  sender: z.string().trim().min(1).max(128).describe('me 表示提问者，bot 表示机器人，其他成员填本群消息中的 userId'),
-  from: localTime.describe('北京时间起点，含该时刻'), to: localTime.describe('北京时间终点，不含该时刻'),
-  limit,
-}).refine(a => { try { return parseTime(a.from) < parseTime(a.to); } catch { return false; } });
+  sender:z.string().trim().refine(s=>s.length>0 && s.length<=128).optional(),
+  from:z.string(), to:z.string(), limit,
+}).refine(({from,to})=>{
+  try {
+    const [start,end]=bounds(from,to,0);
+    return start<end;
+  } catch { return false; }
+});
 export const fuzzyArgs = z.strictObject({
   query: z.string().trim().min(1).max(180),
-  terms: z.array(z.string().trim().min(1).max(32)).max(6).optional()
-    .describe('聊天中可能出现的关键词、简称和近义词，供本地召回'),
+  terms: z.array(z.string().trim().min(1).max(32)).max(6).optional(),
   limit,
 });
 export type HistoryRequest =
@@ -52,9 +68,19 @@ function ranker(input:z.infer<typeof fuzzyArgs>) {
   };
 }
 
-function actor(db:DatabaseSync, requester:Message, sender:string) {
+function actor(db:DatabaseSync, requester:Message, sender:string, until:number, cutoff:number) {
   if (sender==='bot') return null;
   if (sender==='me') return scoped(requester.groupId,requester.userId);
+  if (sender==='quoted') {
+    // Resolve the actual reply edge of the focused message inside this room.
+    // Never trust a quoted name, forwarded text or an ID from the model.
+    const row=db.prepare('SELECT p.sender FROM messages c JOIN messages p ON c.reply=p.id '+
+      'WHERE c.id=? AND c.sender=? AND c.seq>=? AND p.seq<? AND c.at>=? AND p.at>=? '+
+      'AND NOT EXISTS (SELECT 1 FROM archive_receipts WHERE id IN (p.id,c.id) AND withdrawn=1)')
+      .get(scoped(requester.groupId,requester.id),scoped(requester.groupId,requester.userId),
+        until,until,cutoff,cutoff);
+    return row?.sender as string|null|undefined;
+  }
   if (/^#[\w-]{12}$/.test(sender)) {
     // GateHistory exposes a 9-byte prefix of the scoped sender digest.
     const prefix=Buffer.from(sender.slice(1),'base64url').toString('hex');
@@ -92,11 +118,12 @@ export async function searchHistory(open:()=>{db:DatabaseSync; cutoff:number}, r
   };
   if (request.name==='history_exact') {
     const {sender,from,to}=request.args;
-    const key=actor(db,requester,sender);
+    const [start,end]=bounds(from,to,requester.timestamp);
+    const key=actor(db,requester,sender ?? 'me',until,cutoff);
     if (key===undefined) return {items:[],status:'unknown_sender'};
     const rows=db.prepare('SELECT seq,id,at,sender,body,clipped FROM messages m WHERE sender IS ? '+
       'AND at>=? AND at<? AND seq<? AND '+live+' ORDER BY at DESC,seq DESC LIMIT ?')
-      .all(key,Math.max(cutoff,parseTime(from)),parseTime(to),until,count+1) as unknown as Row[];
+      .all(key,Math.max(cutoff,start),end,until,count+1) as unknown as Row[];
     return {items:rows.slice(0,count).reverse().map(row=>project(row)),status:rows.length>count?'partial':'complete'};
   }
   const score=ranker(request.args);

@@ -147,7 +147,21 @@ export function selectFacts(profile:Profile) {
   return profile.summary.flatMap(id=>profile.facts.filter(f=>f.kind!=='activity' && f.ref===id));
 }
 
-export function readProfile(profile:Profile, level:0|1|2, query:string, member:string, recentRefs:string[]=[]) {
+// Only published long-term traits are searchable. Never return source text,
+// pending inferences, data from another member, or database identifiers.
+export function lookupProfile(profile:Profile, topic:string):string[] {
+  const normalize=(value:string)=>value.normalize('NFKC').trim().toLowerCase();
+  const term=normalize(topic);
+  if (!term) return [];
+  const {stable}=separateProfile(profile);
+  return stable.map(fact=>{
+    const key=normalize(fact.topic);
+    const rank=key===term ? 3 : key.includes(term) ? 2 : normalize(fact.text).includes(term) ? 1 : 0;
+    return {rank,text:fact.text};
+  }).filter(hit=>hit.rank).sort((a,b)=>b.rank-a.rank).slice(0,2).map(hit=>hit.text);
+}
+
+export function readProfile(profile:Profile, level:0|1|2, query:string, member:string|undefined, recentRefs:string[]=[]) {
   if(!level || !profile.facts.length)return;
   const short=selectFacts(profile);
   const {stable,recent,preferences}=separateProfile(profile);
@@ -155,9 +169,9 @@ export function readProfile(profile:Profile, level:0|1|2, query:string, member:s
   const extra=level===2 ? stable.filter(f=>!short.includes(f) && query.includes(f.topic)).slice(0,2) : [];
   const relevant=recent.filter(f=>recentRefs.includes(f.ref)).slice(0,2);
   if(!short.length&&!extra.length&&!relevant.length&&!replyPreferences)return;
-  return JSON.stringify({member,replyPreferences,summary:short.map(f=>f.text).join('。').slice(0,240),
+  return JSON.stringify({member,replyPreferences,summary:short.length ? short.map(f=>f.text).join('。').slice(0,240) : undefined,
     recent:relevant.length ? relevant.map(f=>({date:shortDate(observedAt(f)),text:f.text})) : undefined,
-    topics:extra.map(f=>({topic:f.topic,text:f.text}))});
+    topics:extra.length ? extra.map(f=>({topic:f.topic,text:f.text})) : undefined});
 }
 
 const md=(s:string)=>s.replace(/[\r\n\p{Cc}]/gu,' ').replaceAll('&','&amp;').replaceAll('<','&lt;')

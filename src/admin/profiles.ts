@@ -151,8 +151,11 @@ export class ProfileManager {
   topics(group:string,user:string) {
     try {return this.store(group)?.topics(user);}catch {this.warn();return;}
   }
-  async get(group:string,user:string,level:0|1|2,query='',recentRefs:string[]=[]) {
-    try {return this.store(group)?.read(user,level,query,recentRefs);}catch {this.warn();return;}
+  async get(group:string,user:string,level:0|1|2,query='',recentRefs:string[]=[],identify=true) {
+    try {return this.store(group)?.read(user,level,query,recentRefs,identify);}catch {this.warn();return;}
+  }
+  lookup(group:string,user:string,topic:string) {
+    try {return this.store(group)?.lookup(user,topic);}catch {this.warn();return;}
   }
   private running(group:string,key:string) {
     return this.scheduled?.group===group && this.scheduled.key===key;

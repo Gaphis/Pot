@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { ToolRegistry, invalidTool } from './tools.js';
 import { handled, type ToolHost } from './tools/host.js';
 import { registerSchedule } from './tools/schedule.js';
+import { registerProfile } from './tools/profile.js';
 import { registerHistory } from './tools/history.js';
 import { registerVoice } from './tools/voice.js';
 import { registerDraw } from './tools/draw.js';
@@ -14,6 +15,7 @@ export function createMainTools() {
   const tools=new ToolRegistry<ToolHost>();
   registerSchedule(tools);
   registerHistory(tools);
+  registerProfile(tools);
   registerVoice(tools);
   registerDraw(tools);
   registerShareCard(tools);

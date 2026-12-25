@@ -14,6 +14,7 @@ export const toolPolicy = z.strictObject({
 }).prefault({});
 export type ToolPolicy = z.infer<typeof toolPolicy>;
 export function permitted(policy: ToolPolicy, group: string, name: string, model?: string) {
+  if (name==='profile_lookup' && !permitted(policy,group,'recall_memory',model)) return false;
   const rules = [policy.byGroup[group], model ? policy.byModel[model] : undefined];
   return !policy.disabled.includes(name) && rules.every(r => !r?.deny?.includes(name) && (!r?.allow || r.allow.includes(name)));
 }

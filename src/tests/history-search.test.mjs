@@ -69,7 +69,8 @@ test('history_exact supports visible scoped aliases and rejects invented scopes,
   const anchor=msg('ask','now',{timestamp:at+3*86400000});
   const turn={historyEnabled:true,triggers:[anchor],kind:'direct'};
   const bind=args=>mainTools.resolve(turn,config.tools,'m').bind({name:'history_exact',arguments:args});
-  for (const fields of [{group:'other'},{from:exact.to},{from:'2026-02-31 12:00'},{to:'yesterday'},{limit:11}])
+  for (const fields of [{group:'other'},{sql:'select 1'},{from:'12:00'},{from:'23:30',to:'00:15'},
+    {from:'17:00',to:'25:00'},{from:exact.to},{from:'2026-02-31 12:00'},{to:'yesterday'},{limit:11}])
     assert.throws(()=>bind({...exact,...fields}),{code:'INVALID_MAIN_SCHEMA'});
   const now=Date.now();
   t.mock.timers.enable({apis:['Date'],now:at+100000});
@@ -83,6 +84,40 @@ test('history_exact supports visible scoped aliases and rejects invented scopes,
   t.mock.timers.setTime(now);
   await ask({groupId:'qq:1:friend:F',explicit:true});
   assert.equal(calls.at(-1).tools,undefined);
+});
+
+test('history_exact anchors short clocks to the original question day, including after midnight',async t=>{
+  const {archive,config}=setup(t);
+  archive.receive(msg('past','past',{timestamp:at-86400000}));
+  archive.receive(msg('today','today'));
+  archive.receive(msg('late','late',{timestamp:at+60000}));
+  const anchor=msg('end','question',{timestamp:at+600000});
+  archive.receive(anchor);
+  const choice={name:'history_exact',args:{from:'12:00',to:'12:01'}};
+  const turn={historyEnabled:true,triggers:[anchor],kind:'direct'};
+  const declared=mainTools.resolve(turn,config.tools,'m');
+  assert.doesNotThrow(()=>declared.bind({name:choice.name,arguments:choice.args}));
+  const items=await archive.withHistory(anchor,anchor.id,choice,AbortSignal.timeout(2000),async r=>r.items);
+  assert.deepEqual(items.map(m=>m.text),['today']);
+});
+
+test('history_exact defaults to self and resolves quoted senders only through live same-room reply edges',async t=>{
+  const {archive}=setup(t);
+  const {from,to}=exact;
+  archive.receive(msg(1,'alice'));
+  archive.receive(msg(2,'bob',{userId:bob}));
+  const anchor=msg('anchor','ask',{replyToId:'2'});
+  archive.receive(anchor);
+  const query=(sender,requester=anchor)=>archive.withHistory(requester,requester.id,
+    {name:'history_exact',args:{from,to,sender}},AbortSignal.timeout(2000),async r=>r);
+  assert.deepEqual((await query()).items.map(i=>i.text),['alice']);
+  assert.deepEqual((await query('quoted')).items.map(i=>i.text),['bob']);
+  assert.equal((await query('quoted',{...anchor,userId:bob})).status,'unknown_sender');
+  archive.withdraw(group,'2');
+  assert.equal((await query('quoted')).status,'unknown_sender');
+  const plain=msg('other','[引用 bob]');
+  archive.receive(plain);
+  assert.equal((await query('quoted',plain)).status,'unknown_sender');
 });
 
 test('history_fuzzy retrieves beyond the active window, then the RAG model can only select actual candidates',async t=>{

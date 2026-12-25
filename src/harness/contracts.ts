@@ -138,7 +138,8 @@ export interface TopicOption {ref:string;topic:string}
 export interface ProfileStore {
   available?(groupId:string,userId:string):boolean;
   topics?(groupId:string,userId:string):TopicOption[] | undefined;
-  get(groupId: string, userId: string, level: 0 | 1 | 2, query?: string, recentRefs?:string[]): Promise<string | undefined>;
+  get(groupId: string, userId: string, level: 0 | 1 | 2, query?: string, recentRefs?:string[], identify?:boolean): Promise<string | undefined>;
+  lookup?(groupId:string,userId:string,topic:string):string[] | undefined;
 }
 export interface IdentityResolver {
   resolve(groupId: string, alias: string): Promise<string[]>;

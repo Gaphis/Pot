@@ -5,7 +5,7 @@ import {existsSync,mkdirSync,readFileSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import type {DatabaseSync} from 'node:sqlite';
 import type {Message} from '../harness/contracts.js';
-import {factText,preferenceText,applyProfile,currentProfile,emptyProfile,emptyStats,profileInput,readProfile,renderProfile,separateProfile,
+import {factText,preferenceText,applyProfile,currentProfile,emptyProfile,emptyStats,profileInput,readProfile,lookupProfile,renderProfile,separateProfile,
   type Profile,type ProfileEvent,type Stats} from '../harness/profile.js';
 import {idFor,memberKey} from './members.js';
 import {isReplyPreference, preferenceLabel} from '../harness/reply-preferences.js';
@@ -173,9 +173,14 @@ export class GroupProfiles {
     if (!s) return [];
     return separateProfile(s.profile,Date.now()-this.recentDays*dateLimit).recent.map(({ref,topic})=>({ref,topic}));
   }
-  read(userId:string,level:0|1|2,query:string,recentRefs:string[]=[]) {
+  read(userId:string,level:0|1|2,query:string,recentRefs:string[]=[],identify=true) {
     const s=this.load(memberKey(this.group,userId));
-    if(s)return readProfile(this.active(s.profile),level,query,idFor(s.key),recentRefs);
+    if(s)return readProfile(this.active(s.profile),level,query,identify ? idFor(s.key) : undefined,recentRefs);
+  }
+
+  lookup(userId:string,topic:string) {
+    const s=this.load(memberKey(this.group,userId));
+    return s ? lookupProfile(this.active(s.profile),topic) : [];
   }
 
   observeRole(user:string,role?:string) {

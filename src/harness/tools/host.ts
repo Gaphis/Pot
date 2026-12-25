@@ -22,6 +22,7 @@ export interface LookupHost {
   readonly turn: ToolTurn;
   readonly ports: {
     archive?:Pick<GroupArchive,'withHistory'>;
+    lookupProfile?:(topic:string)=>string[] | undefined;
     readCard?:(group:string,url:string,signal:AbortSignal)=>ReturnType<WebAgent['readCard']>;
     rankHistory:(query:string,hits:HistoryHit[],limit:number,signal:AbortSignal)=>Promise<HistoryHit[]>;
   };
