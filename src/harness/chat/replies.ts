@@ -1,7 +1,6 @@
 import { deliveredText, setFeedback } from './tool-results.js';
 import { BridgeError } from '../../bridge/protocol.js';
-import { answerSchema, structured } from '../agents.js';
-import type { MainAnswer } from '../models/output.js';
+import { readMainAnswer, type MainAnswer } from '../models/output.js';
 import type { MainActions } from '../main-tools.js';
 import type { Segment } from '../contracts.js';
 import type { Conversations } from './conversations.js';
@@ -123,13 +122,13 @@ export class ChatReplies {
         },
         abort,
       );
-      const answer = result.answer ?? structured(result.text, answerSchema, true);
+      const answer = result.answer ?? readMainAnswer(result.text,{...context,followUp});
       abort.throwIfAborted();
       if (allowed()) suggest(answer.profileHints, result.sourceIds);
       return answer;
     };
 
-    const { name, delegate, eligible, gather } = this.retrieval.plan(
+    const { name, delegate, eligible, gather, historyTool } = this.retrieval.plan(
       turn,
       { history, send, ask: askMain },
       signal,
@@ -144,6 +143,7 @@ export class ChatReplies {
     }
     const answer = await askMain(history, signal);
     if (!allowed() || context.triggers.every((m) => repeated(m))) return 'skipped';
+    if (answer.silent) return 'skipped';
     const invocation=answer.tool;
     if (!invocation) {
       await send([{type:'text',text:answer.text}], signal);
@@ -151,6 +151,7 @@ export class ChatReplies {
     }
     const active=()=>allowed() && invocation.active();
     const actions: Partial<MainActions> = {
+      history:historyTool,
       lookup:ack=>delegate(name+'查询',ack),
       schedule:async tool=>{
         const sender=context.triggers[tool.source];

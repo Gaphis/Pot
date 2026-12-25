@@ -110,6 +110,7 @@ export class AdminEvents {
     }
     if (event.retryCause) {
       const role = {
+        outbound: '出站检查',
         personality: '人格更新',
         mention: '@ 关联抽取',
         interest: '门控',
@@ -145,6 +146,7 @@ export class AdminEvents {
     const score = threshold === undefined ? undefined
       : interestScore === undefined ? '未评分'
       : `兴趣 ${interestScore}/10（${interest?.mode === 'direct' ? '提示线' : '门槛'} ${threshold}）`;
+    const bonus = interest?.mentionBonus ? '点名加 ' + interest.mentionBonus + ' 分' : undefined;
     const hint = !reply || gateGroup ? undefined : interest?.windDown ? '本轮自然收尾' : interest?.lowInterest && interest.mode === 'direct'
       ? '低兴趣，交给主回复决定' : undefined;
     if (gateGroup) {
@@ -155,14 +157,14 @@ export class AdminEvents {
       this.record(
         'live',
         'note',
-        ['仅门控 ' + gateGroup, count + ' 条', reply ? '通过，未回复' : '跳过', reason, score, hint]
+        ['仅门控 ' + gateGroup, count + ' 条', reply ? '通过，未回复' : '跳过', reason, bonus, score, hint]
           .filter(Boolean)
           .join(' · '), '', undefined, undefined, {decision},
       );
       return;
     }
     const action = reply ? '兴趣门控通过' : '兴趣门控跳过了这批消息';
-    this.record('live', 'note', [action, count + ' 条', reason, score, hint].filter(Boolean).join(' · '), '', undefined, undefined, {decision});
+    this.record('live', 'note', [action, count + ' 条', reason, bonus, score, hint].filter(Boolean).join(' · '), '', undefined, undefined, {decision});
   };
 
   readonly onSkip: NonNullable<HarnessPorts['onSkip']> = (group, reason, count) => {
@@ -179,6 +181,7 @@ export class AdminEvents {
     if (task.state === 'failed') {
       const explanations: Record<string, string> = {
         INSUFFICIENT_BALANCE: '模型余额不足，已暂停自动回复。',
+        OUTBOUND_BLOCKED: '出站检查拦截了这条消息。',
         INVALID_MAIN_JSON: '主回复返回的 JSON 无法解析，未调用发送接口。',
         INVALID_MAIN_SCHEMA: '主回复的字段未通过校验，未调用发送接口。',
         INVALID_MODEL_OUTPUT: '门控输出未通过校验，已停止本轮处理。',

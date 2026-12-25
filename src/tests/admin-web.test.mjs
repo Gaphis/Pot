@@ -270,7 +270,7 @@ test('gate sliders keep unsaved changes across polls, preview locally and resolv
   const defaults={proactiveInterestThreshold:8,continuationInterestThreshold:5,directInterestThreshold:5};
   let saved={...defaults};
   const calls=[];
-  const snapshot=()=>({interest:{values:saved,defaults,editable:true}});
+  const snapshot=()=>({interest:{values:saved,defaults,editable:true,mentionBonus:1}});
   const render=interestPanel({async act(action,body){
     calls.push({action,body});
     saved=body.next;
@@ -281,6 +281,10 @@ test('gate sliders keep unsaved changes across polls, preview locally and resolv
   const slider=$('proactiveInterestThreshold');
   assert.equal($('gateSave').disabled,true);
   assert.equal(slider.value,'8');
+  assert.match($('sampleResults').textContent,/@ 或点名 · 新话题7 分，保持旁听/);
+  $('sampleScore').value='7';
+  $('sampleScore').oninput();
+  assert.match($('sampleResults').textContent,/@ 或点名 · 新话题8 分，可参与/);
   slider.value='4';
   slider.oninput();
   assert.match($('sampleResults').textContent,/可以参与/);
@@ -527,12 +531,14 @@ test('tool panel changes providers globally and preserves group exclusions when 
   render(state);
   const select=$('toolProviders').querySelector('select');
   select.value='openai-compatible';
+  $('outboundReview').checked=true;
   $('toolForm').onchange({target:select});
   render(state);
   await $('toolForm').onsubmit({preventDefault(){}});
-  assert.deepEqual(calls[0],['tool-settings',{version:'v1',disabled:['draw'],providers:{reply_voice:'openai-compatible'}}]);
+  assert.deepEqual(calls[0],['tool-settings',{version:'v1',disabled:['draw'],outboundReview:true,providers:{reply_voice:'openai-compatible'}}]);
   $('toolScope').value='A';
   $('toolScope').onchange();
+  assert.equal($('outboundSettings').hidden,true);
   const boxes=$('toolChoices').querySelectorAll('input');
   assert.ok(boxes[0].disabled);
   assert.equal($('toolProviders').children.length,0);

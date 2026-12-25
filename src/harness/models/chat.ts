@@ -3,7 +3,7 @@ import { answerSchema, buildContext, decisionSchema, structured, type ContextInp
 import type { Role } from '../contracts.js';
 import { permitted } from '../tools.js';
 import { mainTools } from '../main-tools.js';
-import type { MainAnswer } from './output.js';
+import { readMainAnswer, type MainAnswer } from './output.js';
 import { falseVoiceDependency } from '../voice-tool.js';
 import { considersReply } from '../chat/topic-interest.js';
 import type { ModelExecutor } from './executor.js';
@@ -113,7 +113,7 @@ export function createChatModel(
         check();
         const decision = role === 'interest' ? structured(text, decisionSchema) : undefined;
         if (
-          decision && considersReply(input.kind, decision) &&
+          decision && considersReply(input, decision) &&
           decision.focus &&
           (!decision.focus.length || decision.focus.some((i) => i >= sourceIds.length))
         ) {
@@ -121,7 +121,7 @@ export function createChatModel(
         }
         let answer:MainAnswer|undefined;
         if (role === 'main') {
-          answer = toolCall ? {text:'',tool:tools!.bind(toolCall)} : structured(text, answerSchema, true);
+          answer = toolCall ? {text:'',tool:tools!.bind(toolCall)} : readMainAnswer(text,input,attempt>engine.config.outputRetries);
           if (input.scheduleFeedback && answer.profileHints)
             throw new BridgeError('INVALID_MAIN_SCHEMA','Unexpected action during follow-up.');
         }

@@ -1,4 +1,6 @@
-import { backgroundTool } from './tool-results.js';
+import type { HistoryRequest } from '../history-search.js';
+import type { ToolOutcome } from '../tools.js';
+import { backgroundTool, setFeedback } from './tool-results.js';
 import { mainTools } from '../main-tools.js';
 import { permitted, type ToolPolicy } from '../tools.js';
 import { BridgeError, webQuery } from '../../bridge/protocol.js';
@@ -12,7 +14,7 @@ import { includesPage } from './page-targets.js';
 import type { HarnessPorts, SelectedTurn } from '../ports.js';
 import type { ResearchTask } from '../web.js';
 
-type RetrievalPorts = Pick<HarnessPorts, 'models' | 'search' | 'profiles' | 'web' | 'inspect' | 'research' | 'researchAvailable'>;
+type RetrievalPorts = Pick<HarnessPorts, 'models' | 'archive' | 'search' | 'profiles' | 'web' | 'inspect' | 'research' | 'researchAvailable'>;
 interface Continuation {
   history: GateHistory;
   send: (segments: Segment[], abort: AbortSignal, sequence?: 1 | 2) => Promise<void>;
@@ -101,6 +103,36 @@ export class Retrieval {
       if (task.url === undefined) return true;
       return context.triggers.some((m) => !m.clipped && includesPage(m.text, task.url!));
     };
+    const historyTool = (request:HistoryRequest):ToolOutcome => {
+      const view=history.fork(context.triggers);
+      const archive=this.ports.archive;
+      if (!archive) throw new BridgeError('HISTORY_UNAVAILABLE','No group archive.');
+      return {
+        kind:'defer', name:'群记录查询', acknowledgement:'我翻一下群里的聊天记录。',
+        run:async (abort,progress)=>{
+          const check=(signal:AbortSignal)=>{
+            signal.throwIfAborted();
+            if (!allowed() || !permitted(this.policy,groupId,request.name,models.mainModelKey))
+              throw new BridgeError('QQ_DENIED','History access revoked.');
+          };
+          check(abort);
+          progress('memory');
+          return archive.withHistory(last,context.triggers[0]!.id,request,abort,async (result,current)=>{
+            check(current);
+            const items=request.name==='history_fuzzy'
+              ? await models.rankHistory(request.args.query,result.items,request.args.limit ?? 6,current)
+              : result.items;
+            check(current);
+            setFeedback(context,request.name,{...result,items});
+            progress('writing');
+            const answer=await askMain(view,current,true);
+            check(current);
+            if (answer.tool || !answer.text) throw new BridgeError('INVALID_MAIN_SCHEMA','Expected history answer.');
+            return [{type:'text',text:answer.text}];
+          });
+        },
+      };
+    };
     const delegate = (name: string, acknowledgement: string, web?: ResearchTask) => {
       const provider=this.policy.providers.web_research ?? 'pi';
       const view = history.fork(context.triggers);
@@ -130,6 +162,7 @@ export class Retrieval {
             // Neither page data nor a previous lookup can start another action.
             if (!web && !context.web && final.tool) {
               const segments=await backgroundTool(final.tool,context,abort,allowed,{
+                history:historyTool,
                 research:async task=>{
                   context.web=await research(task);
                   return 'observed';
@@ -149,6 +182,6 @@ export class Retrieval {
     };
 
     const name = [image && '原图', memory && '聊天记录', legacy && '网页'].filter(Boolean).join('和');
-    return { name, delegate, eligible, gather };
+    return { name, delegate, eligible, gather, historyTool };
   }
 }

@@ -1,3 +1,4 @@
+import { isGroup } from '../group-archive.js';
 import type { GroupMemory } from './group-memory.js';
 import { researchMode } from './page-targets.js';
 import { permitted, type ToolPolicy } from '../tools.js';
@@ -54,6 +55,8 @@ export class InterestGate {
     const gateGroup = this.ports.gateOnly?.(last.groupId);
     const gateHistory = this.history.gates.get(last.groupId);
     const enabled = (name:string) => permitted(this.policy.tools,last.groupId,name,models.mainModelKey);
+    context.historyEnabled = gateGroup===undefined && !!this.ports.archive && isGroup(last.groupId);
+    context.fuzzyEnabled = context.historyEnabled && models.roleReady('rag');
     context.profileEnabled = enabled('recall_memory') && this.ports.profileEnabled?.(last.groupId);
     context.scheduleEnabled = gateGroup === undefined && !!this.ports.schedules &&
       (enabled('schedule_create') || enabled('schedule_list'));
@@ -117,7 +120,7 @@ export class InterestGate {
     const quoted = replyTo ? shortId(replyTo, last.groupId) : undefined;
     const recentSelf = linked ? gateHistory?.priorReplies(last, quoted, result.continueFrom) ?? [] : [];
     const interest = (gateHistory?.topics ?? new TopicInterest()).plan(
-      this.policy, context.kind, result, quoted, recentSelf,
+      this.policy, context, result, quoted, recentSelf,
     );
     const decision = { ...result, reply: interest.reply };
     context.interest = interest.hint;

@@ -16,6 +16,8 @@ export interface ContextInput {
   kind: Trigger;
   canDefer?: boolean;
   groupProfile?: string;
+  historyEnabled?: boolean;
+  fuzzyEnabled?: boolean;
   archivedQuotes?: (Omit<import('./group-archive.js').ArchivedQuote, 'images'> & {triggerId: string})[];
   tools?: import('./main-tools.js').MainToolRegistry;
   toolHints?: string[];
@@ -93,7 +95,7 @@ export function buildContext(config: Config, role: Role, input: ContextInput, ou
           voiceReply: voiceTurn(input) ? {tool:'reply_voice', available:true} : undefined,
           lookupOffer: input.lookupOffer,
           now:
-            input.scheduleEnabled || input.scheduleFeedback || input.scheduled
+            input.scheduleEnabled || input.scheduleFeedback || input.scheduled || input.historyEnabled
               ? beijing(Date.now())
               : undefined,
           scheduleFeedback: input.scheduleFeedback,

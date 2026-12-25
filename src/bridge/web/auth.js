@@ -337,8 +337,8 @@ window.addEventListener('message',async e=>{
 });
 
 const agentNames={
-  main:'主回复',interest:'门控与兴趣',draw:'普通绘图 · GPT Image',memory:'成员画像与记忆',rag:'知识库检索规划',
-  vision:'图像识别',detail:'原图补查',compact:'门控上下文压缩',mainCompact:'主回复上下文压缩',web:'WebFetch · 联网检索',mention:'@ 关联信息抽取',personality:'人格更新',
+  main:'主回复',interest:'门控与兴趣',draw:'普通绘图 · GPT Image',memory:'成员画像与记忆',rag:'RAG · 群消息检索与排序',
+  vision:'图像识别',detail:'原图补查',compact:'门控上下文压缩',mainCompact:'主回复上下文压缩',web:'WebFetch · 联网检索',mention:'@ 关联信息抽取',personality:'人格更新',outbound:'出站消息检查',
 };
 let assignmentData,draft,dirty=false;
 function switchTab(agents){

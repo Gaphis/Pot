@@ -237,7 +237,9 @@ export class ModelExecutor {
         failure = err;
         if (err instanceof BridgeError) {
           usage ??= err.usage;
-          this.noteFailure(target.provider, err.code);
+          // An optional reviewer may use a different model on the same
+          // provider. Its outage must not suspend the chat delivery path.
+          if (role!=='outbound') this.noteFailure(target.provider, err.code);
         }
       } finally {
         options.record?.(usage);
@@ -259,6 +261,7 @@ export class ModelExecutor {
       }
       signal.throwIfAborted();
       if (
+        role === 'outbound' ||
         role === 'mention' ||
         role === 'personality' ||
         original.webSearch ||

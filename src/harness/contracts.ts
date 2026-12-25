@@ -109,7 +109,7 @@ export const configSchema = personaSchema.extend({
 export type Config = z.infer<typeof configSchema>;
 
 export interface ModelRequest {
-  role: Role | 'vision' | 'detail' | 'compact' | 'mainCompact' | 'web' | 'mention' | 'personality';
+  role: Role | 'vision' | 'detail' | 'compact' | 'mainCompact' | 'web' | 'mention' | 'personality' | 'outbound';
   webSearch?: true;
   tools?:import('../bridge/protocol.js').ToolSpec[];
   onProgress?: () => void;
@@ -180,4 +180,4 @@ export type Reply = {
 } & ({proactive?:false;replyToId:string;sequence?:1|2;reference?:string} |
      {proactive:true;replyToId?:never;sequence?:never;reference?:never});
 export interface Delivery { id:string; reference?:string; voiceFallback?:true }
-export interface OutputAdapter { send(reply: Reply, signal: AbortSignal): Promise<void | Delivery> }
+export interface OutputAdapter { send(reply: Reply, signal: AbortSignal, beforeDelivery?:()=>void): Promise<void | Delivery> }

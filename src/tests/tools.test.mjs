@@ -430,13 +430,15 @@ test('direct tool settings save preserves allow rules, scopes changes and clears
   const manager=new ToolSettings(policy,file,()=>[{key,groupId}],()=>({reply_voice:['qwen3-tts']}));
   const change={version:manager.snapshot().version,disabled:['draw'],group:key};
   assert.throws(()=>manager.save({...change,providers:{reply_voice:''}}));
+  assert.throws(()=>manager.save({...change,outboundReview:true}));
   manager.save(change);
   assert.deepEqual(policy.byGroup[groupId],{allow:['reply_voice','draw'],deny:['draw']});
   assert.deepEqual(policy.disabled,[]);
   assert.throws(()=>manager.save(change),/已变化/);
   const version=manager.snapshot().version;
   assert.throws(()=>manager.save({version,disabled:[],providers:{reply_voice:'not-enabled'}}));
-  manager.save({version,disabled:[],providers:{reply_voice:''}});
+  manager.save({version,disabled:[],providers:{reply_voice:''},outboundReview:true});
+  assert.equal(manager.snapshot().outboundReview,true);
   assert.deepEqual(policy.providers,{});
   assert.deepEqual(JSON.parse(readFileSync(file)),{tools:policy,extra:'keep'});
 });

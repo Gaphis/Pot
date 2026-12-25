@@ -220,6 +220,10 @@ export class ChatSession {
               return this.media.inspect(current, plan, signal);
             }
           : undefined,
+      onReview: code => events.record('log',code==='unavailable' ? 'note' : 'error',{
+        credentials:'出站检查已拦截 · 疑似凭据', privacy:'出站检查已拦截 · 敏感个人信息',
+        garbled:'出站检查已拦截 · 乱码', unavailable:'出站检查不可用 · 已按设置放行',
+      }[code]),
       onProgress: events.changed,
       onDecision: events.onDecision,
       onSkip: events.onSkip,

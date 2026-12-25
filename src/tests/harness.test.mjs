@@ -431,13 +431,15 @@ test('proactive and continuation gates enforce their thresholds while directed r
     await bot.flush();
   }
   assert.match(calls[0].system,/interestScore/);
-  assert.deepEqual(replies.map(r=>r.replyToId),['1','6','7','9']);
-  assert.equal(calls.filter(r=>r.role==='main').length,4);
-  assert.deepEqual(decisions.map(d=>d.reply),[false,true,false,false,false,false,true,true,false,true,false]);
+  assert.deepEqual(replies.map(r=>r.replyToId),['1','6','7']);
+  assert.equal(calls.filter(r=>r.role==='main').length,3);
+  assert.deepEqual(decisions.map(d=>d.reply),[false,true,false,false,false,false,true,true,false,false,false]);
   assert.equal(decisions[0].threshold,8);
   assert.equal(decisions[0].interestScore,7);
   assert.equal(decisions[8].threshold,5);
   assert.equal(decisions[9].interest.lowInterest,true);
+  assert.equal(decisions[9].interestScore,1);
+  assert.equal(decisions[9].threshold,8);
 });
 
 test('observation mode reports the actual proactive cutoff without dispatching Main', async()=>{

@@ -1,6 +1,6 @@
 {
   "botId": "pot",
-  "tools": { "disabled": [], "byGroup": {}, "byModel": {}, "providers": {} },
+  "tools": { "outboundReview": false, "disabled": [], "byGroup": {}, "byModel": {}, "providers": {} },
   "personaFile": "persona.local.json",
   "windowMs": 15000,
   "maxBatch": 20,

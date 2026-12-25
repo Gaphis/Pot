@@ -68,7 +68,7 @@ function breakdown(rows:Row[]) {
   return {...report(rows),interest:selected('interest'),main:report(dialogue.filter(r=>r.role==='main')),
     chat:report(dialogue.filter(r=>r.role==='interest'||r.role==='main')),drawingText:report(rows.filter(auxiliary)),
     vision:selected('vision'),detail:selected('detail'),draw:selected('draw'),memory:selected('memory'),
-    personality:selected('personality'),mention:selected('mention'),rag:selected('rag'),web:selected('web'),compact:selected('compact'),mainCompact:selected('mainCompact')};
+    outbound:selected('outbound'),personality:selected('personality'),mention:selected('mention'),rag:selected('rag'),web:selected('web'),compact:selected('compact'),mainCompact:selected('mainCompact')};
 }
 
 /** Counts only provider-reported usage. The file contains aggregates, never past messages. */

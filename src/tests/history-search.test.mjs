@@ -1,0 +1,141 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {loadConfig} from '../../bin/harness/config.js';
+import {GroupArchive} from '../../bin/harness/group-archive.js';
+import {Harness} from '../../bin/harness/harness.js';
+import {ModelRouter} from '../../bin/harness/models.js';
+import {mainTools} from '../../bin/harness/main-tools.js';
+import {shortId} from '../../bin/harness/gate-history.js';
+import {tool} from './tool-fixtures.mjs';
+
+const group='qq:1:group:test';
+const alice='synthetic-member-001', bob='synthetic-member-002';
+const at=Date.parse('2026-12-01T12:00:00+08:00');
+const msg=(id,text,extra={})=>({groupId:group,userId:alice,id:String(id),text,timestamp:at,attachments:[],...extra});
+const exact={sender:'me',from:'2026-12-01 12:00',to:'2026-12-01 12:05'};
+function setup(t,{choice,rank,days,overrides,needRag=false}={}) {
+  const config=loadConfig(new URL('../../config/harness.json',import.meta.url));
+  config.tools={byModel:{},byGroup:{},providers:{},disabled:['recall_memory']};
+  const dir=mkdtempSync(join(tmpdir(),'pot-search-'));
+  const archive=new GroupArchive(dir,()=>true,()=>assert.fail('archive error'),days);
+  const sent=[],calls=[],tasks=[];
+  const models=new ModelRouter(config,'deepseek',{deepseek:{async complete(r) {
+    const data=JSON.parse(r.content);
+    calls.push({...r,data});
+    if (r.role==='interest')return {text:JSON.stringify({reply:true,reason:'直接请求',needRag})};
+    if (r.role==='rag')return {text:JSON.stringify(await rank?.(data) ?? {indexes:[0]})};
+    if (!data.toolFeedback && choice) return choice;
+    return {text:'{"text":"查好了"}'};
+  }}});
+  const host=new Harness(config,{models,archive,output:{async send(r){sent.push(r);}},onTask:t=>tasks.push(t),...overrides});
+  const ask=async(extra={})=>{
+    const m=msg('ask','帮我查查',{mentionedBot:true,timestamp:Date.now(),...extra});
+    archive.receive(m); host.receive(m); await host.flush();
+  };
+  t.after(async()=>{await host.stop();archive.close();rmSync(dir,{recursive:true,force:true});});
+  return {host,archive,config,calls,sent,tasks,ask};
+}
+
+test('history_exact is a scoped native tool with a Beijing half-open interval, one receipt and no replay',async t=>{
+  const {calls,archive,sent,ask}=setup(t,{choice:tool('history_exact',exact)});
+  archive.receive(msg('early','too early',{timestamp:at-1}));
+  archive.receive(msg(1,'刚好十二点'));
+  archive.receive(msg(2,'different speaker',{userId:bob}));
+  archive.receive(msg(3,'different room',{groupId:'qq:1:group:H'}));
+  archive.receive(msg(4,'撤回原文'));
+  archive.withdraw(group,'4');
+  archive.receive(msg(5,'最后一秒',{timestamp:at+299999,attachments:[{id:'temp-secret',kind:'image/png'}]}));
+  archive.receive(msg(6,'exclusive end',{timestamp:at+300000}));
+  archive.close();
+  await ask();
+  assert.deepEqual(calls.map(r=>r.role),['interest','main','main']);
+  assert.deepEqual(calls[1].tools.map(s=>s.name),['history_exact','history_fuzzy']);
+  assert.ok(calls[1].data.now);
+  assert.equal(calls[2].tools,undefined);
+  const {items,status}=calls[2].data.toolFeedback.data;
+  assert.equal(status,'complete');
+  assert.deepEqual(items.map(i=>i.text),['刚好十二点','最后一秒']);
+  assert.deepEqual(items[1].media,['image']);
+  assert.doesNotMatch(JSON.stringify(items),/secret|synthetic-|[0-9a-f]{64}/);
+  assert.deepEqual(sent.map(s=>s.sequence),[1,2]);
+  assert.equal(sent[1].segments[0].text,'查好了');
+});
+
+test('history_exact supports visible scoped aliases and rejects invented scopes, invalid times, private rooms and expired rows',async t=>{
+  const {archive,config,ask,calls}=setup(t,{days:1});
+  const anchor=msg('ask','now',{timestamp:at+3*86400000});
+  const turn={historyEnabled:true,triggers:[anchor],kind:'direct'};
+  const bind=args=>mainTools.resolve(turn,config.tools,'m').bind({name:'history_exact',arguments:args});
+  for (const fields of [{group:'other'},{from:exact.to},{from:'2026-02-31 12:00'},{to:'yesterday'},{limit:11}])
+    assert.throws(()=>bind({...exact,...fields}),{code:'INVALID_MAIN_SCHEMA'});
+  const now=Date.now();
+  t.mock.timers.enable({apis:['Date'],now:at+100000});
+  archive.receive(msg(1,'来自 B',{userId:bob}));
+  archive.receive(anchor);
+  const query=()=>archive.withHistory(anchor,'ask',{name:'history_exact',args:{...exact,sender:shortId(bob,group)}},
+    new AbortController().signal,async r=>r);
+  assert.equal((await query()).items[0].text,'来自 B');
+  t.mock.timers.tick(2*86400000);
+  assert.equal((await query()).items.length,0);
+  t.mock.timers.setTime(now);
+  await ask({groupId:'qq:1:friend:F',explicit:true});
+  assert.equal(calls.at(-1).tools,undefined);
+});
+
+test('history_fuzzy retrieves beyond the active window, then the RAG model can only select actual candidates',async t=>{
+  const {archive,calls,ask,sent}=setup(t,{
+    choice:tool('history_fuzzy',{query:'团建定在哪儿',terms:['聚会','聚餐']}),
+    rank:data=>({indexes:[data.items.findIndex(m=>m.text.includes('东门'))]}),
+  });
+  archive.receive(msg(1,'聚餐地点在东门'));
+  archive.receive(msg(2,'前面'.repeat(200)+'聚会还没定'));
+  archive.receive(msg(3,'聚会隐私记录'));archive.withdraw(group,'3');
+  for(let i=4;i<355;i++)archive.receive(msg(i,'无关发言'+i));
+  await ask();
+  assert.deepEqual(calls.map(c=>c.role),['interest','main','rag','main']);
+  assert.equal(calls[2].tools,undefined);
+  assert.equal(calls[2].data.items.length,2);
+  assert.ok(calls[2].data.items.some(i=>i.clipped && i.text.includes('聚会还没定')));
+  assert.deepEqual(calls.at(-1).data.toolFeedback.data.items.map(i=>i.text),['聚餐地点在东门']);
+  assert.equal(sent.length,2);
+});
+
+test('history tools respect group and model restrictions and do not run at schedule time',async t=>{
+  const {calls,config,ask}=setup(t);
+  config.tools.byGroup[group]={deny:['history_exact']};
+  config.tools.byModel['deepseek/'+config.profiles.deepseek.main.model]={deny:['history_fuzzy']};
+  await ask();
+  assert.equal(calls.at(-1).tools,undefined);
+  const turn={historyEnabled:true,fuzzyEnabled:true,triggers:[msg(1,'a')],scheduled:true,kind:'direct'};
+  assert.equal(mainTools.resolve(turn,{...config.tools,byGroup:{}},'m').specs,undefined);
+});
+
+test('withdrawal invalidates a search during ranking before Main can use its evidence',async t=>{
+  const start=Promise.withResolvers(),finish=Promise.withResolvers();
+  const {archive,calls,ask,sent}=setup(t,{choice:tool('history_fuzzy',{query:'聚会'}),
+    rank:async()=>{start.resolve();await finish.promise;return {indexes:[0]};}});
+  archive.receive(msg('old','聚会的内容'));
+  const work=ask();
+  await start.promise;
+  archive.withdraw(group,'old');
+  finish.resolve();
+  await work;
+  assert.equal(calls.filter(c=>c.role==='main').length,1);
+  assert.doesNotMatch(JSON.stringify(sent),/聚会的内容|查好了/);
+});
+
+test('an acknowledged profile lookup can request history without a second acknowledgement or tool loop',async t=>{
+  const {config,archive,calls,sent,ask}=setup(t,{choice:tool('history_exact',exact),needRag:true,
+    overrides:{profiles:{async get(){return 'profile';}}}});
+  config.tools.disabled=[];
+  archive.receive(msg(1,'当时的发言'));
+  await ask();
+  assert.deepEqual(calls.map(c=>c.role),['interest','main','main']);
+  assert.equal(calls.at(-1).data.toolFeedback.data.items[0].text,'当时的发言');
+  assert.equal(calls.at(-1).tools,undefined);
+  assert.deepEqual(sent.map(r=>r.sequence),[1,2]);
+  assert.equal(sent[1].segments[0].text,'查好了');
+});

@@ -1,3 +1,5 @@
+import { requiresAnswer } from '../chat/topic-interest.js';
+import type { ContextInput } from '../agents.js';
 import { z } from 'zod';
 import { BridgeError } from '../../bridge/protocol.js';
 import { imageHint } from '../image-query.js';
@@ -26,7 +28,25 @@ export const answerSchema = z.strictObject({
   text:z.string().trim().min(1),
   profileHints:hints,
 });
-export type MainAnswer = z.infer<typeof answerSchema> & {tool?: import('../tools.js').Invocation<import('../main-tools.js').MainActions>};
+const voluntary = z.union([answerSchema,z.strictObject({silent:z.literal(true)})]);
+
+export function mayStaySilent(input:ContextInput) {
+  return (input.kind==='batch' || input.kind==='direct') && !requiresAnswer(input) &&
+    input.interest?.mode!=='direct' && !input.followUp && !input.scheduled &&
+    !input.scheduleFeedback && !input.toolFeedback && !input.web;
+}
+
+export function readMainAnswer(text:string,input:ContextInput,finalAttempt=false):MainAnswer {
+  const value=structured(text,voluntary,true);
+  if (!('silent' in value)) return value;
+  if (mayStaySilent(input)) return {text:'',silent:true};
+  if (!finalAttempt || input.scheduleFeedback)
+    throw new BridgeError('INVALID_MAIN_SCHEMA','This turn requires an answer.');
+  return {text: input.scheduled || input.followUp || input.toolFeedback
+    ? '这次没能整理出可靠的结果。' : '我没太明白，可以再说具体一点吗？'};
+}
+
+export type MainAnswer = z.infer<typeof answerSchema> & {silent?:true;tool?: import('../tools.js').Invocation<import('../main-tools.js').MainActions>};
 
 export function structured<T>(text: string, schema: z.ZodType<T>, main = false): T {
   let value: unknown;

@@ -1,6 +1,7 @@
 import type { AgentRole, PiSelection } from '../bridge/protocol.js';
 import type { ModelTarget } from './contracts.js';
 import { ModelExecutor, type Providers, type UsageEvent } from './models/executor.js';
+import { createOutboundModel } from './models/outbound.js';
 import { createChatModel } from './models/chat.js';
 import { createContextModels } from './models/context.js';
 import { createDrawingModel } from './models/drawing.js';
@@ -15,10 +16,12 @@ export class ModelRouter {
   private readonly engine: ModelExecutor;
   private readonly vision: ReturnType<typeof createVisionModel>;
   readonly ask;
+  readonly checkOutbound;
   readonly editPersonality;
   readonly extractMention;
   readonly refreshProfile;
   readonly refreshGroup;
+  readonly rankHistory;
   readonly researchTools;
   readonly drawingProvider;
   readonly drawingText;
@@ -30,6 +33,7 @@ export class ModelRouter {
     const engine = args.length === 1 ? args[0] : new ModelExecutor(...args);
     this.engine = engine;
     this.ask = createChatModel(engine);
+    this.checkOutbound = createOutboundModel(engine);
     this.researchTools = createResearchModel(engine);
     this.vision = createVisionModel(engine);
     this.describeImage = this.vision.describeImage;
@@ -43,6 +47,7 @@ export class ModelRouter {
     this.extractMention = context.extractMention;
     this.refreshProfile = context.refreshProfile;
     this.refreshGroup = context.refreshGroup;
+    this.rankHistory = context.rankHistory;
   }
 
   get mainModelKey() {

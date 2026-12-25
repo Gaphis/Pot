@@ -10,6 +10,7 @@ import { InputError } from './transport/lifecycle.js';
 const change=z.strictObject({
   version:z.string().length(64),
   group:z.string().length(64).optional(),
+  outboundReview:z.boolean().optional(),
   disabled:z.array(toolName).max(maxRegisteredTools),
   providers:z.record(toolName,z.string().max(160)).optional(),
 });
@@ -23,6 +24,7 @@ export class ToolSettings {
     const {disabled,byGroup,providers}=this.policy;
     const choices=this.choices();
     return {
+      outboundReview:!!this.policy.outboundReview,
       editable:!!this.file,version:hash(JSON.stringify(this.policy)),names:this.tools.names(),disabled,choices,
       providers:Object.fromEntries(Object.keys(choices).map(name=>[name,providers[name] ?? ''])),
       groups:Object.fromEntries(this.rooms().map(r=>[r.key,byGroup[r.groupId] ?? {}])),
@@ -42,10 +44,11 @@ export class ToolSettings {
     const preserve=(old:string[]=[])=>[...new Set([...data.disabled,...old.filter(name=>!state.names.includes(name))])];
     if (data.group) {
       const room=this.rooms().find(r=>r.key===data.group);
-      if (!room || data.providers) throw new InputError('请选择有效会话。');
+      if (!room || data.providers || data.outboundReview!==undefined) throw new InputError('请选择有效会话。');
       const rule=next.byGroup[room.groupId] ?? {};
       next.byGroup[room.groupId]={...rule,deny:preserve(rule.deny)};
     } else {
+      if (data.outboundReview!==undefined) next.outboundReview=data.outboundReview;
       next.disabled=preserve(next.disabled);
       for (const [name,id] of Object.entries(data.providers ?? {})) {
         if (id && id===next.providers[name]) continue;

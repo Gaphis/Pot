@@ -98,9 +98,9 @@
             <small id="continuationHint">同一话题逐轮降温，低于门槛后停止接话</small>
           </div>
           <div class="rangeRow">
-            <label for="directInterestThreshold">被点名或明确请求</label><output for="directInterestThreshold" id="directValue">—</output>
+            <label for="directInterestThreshold">私聊或明确请求</label><output for="directInterestThreshold" id="directValue">—</output>
             <input type="range" id="directInterestThreshold" min="0" max="10" step="1" aria-describedby="directHint" disabled>
-            <small id="directHint">仅提示兴趣偏低，是否接受由主模型决定</small>
+            <small id="directHint">低分仍交给主模型，可回应或婉拒</small>
           </div>
         </div>
         <p id="gateNotice" class="warning" hidden role="status"></p>
@@ -110,11 +110,11 @@
       </form>
       <section class="card preview" data-pages="interest" hidden>
         <div class="cardTitle"><h2>阈值试算</h2><span class="chip">不消耗额度</span></div>
-        <p class="hint">拖动下方分数，查看当前阈值对三种发言的影响。这里不调用模型，也不发送消息。</p>
+        <p class="hint">拖动下方分数，查看当前阈值对不同发言的影响。这里不调用模型，也不发送消息。</p>
         <div class="rangeRow"><label for="sampleScore">试算兴趣分</label><output id="sampleValue" for="sampleScore"></output>
           <input id="sampleScore" type="range" min="0" max="10" step="0.5" value="6"></div>
         <div id="sampleResults" aria-live="polite"></div>
-        <p class="hint">续聊按降温后的分数判断。预计下一轮低于门槛时，机器人会自然收尾。设置对所有会话生效，保存后无需重启。</p>
+        <p class="hint">群内单纯 @ 或点名只加 1 分，最多 10 分，单轮不叠加。续聊仍按降温后的分数判断。预计下一轮低于门槛时，机器人会自然收尾。设置对所有会话生效，保存后无需重启。</p>
       </section>
     </div>
     <section class="card" data-pages="interest" hidden>
@@ -197,6 +197,10 @@
           <p class="hint">勾选后仍须满足会话权限、模型能力及本机配置。会话只能缩小全局授权。已创建的定时任务及自动画像更新独立运行。</p>
           <div class="actions" id="toolChoices"></div>
           <div id="toolProviders" class="actions"></div>
+          <div id="outboundSettings">
+            <label><input type="checkbox" id="outboundReview"> 启用出站消息检查</label>
+            <p class="hint">发送前由独立 Agent 检查文字、配文和语音台词。发现风险时拦截，检查不可用时放行。可在 Pi 的 Agent 模型设置中单独选择模型，每次检查会产生模型用量。</p>
+          </div>
           <p id="toolNote" class="hint"></p>
           <button type="submit" class="primary" id="toolSave">保存工具设置</button>
           <button type="button" class="outline" id="toolReset">重新载入</button>
@@ -401,7 +405,7 @@
     <p>连接后先发一条私聊或在群内 @机器人。新会话默认不读不回。开启读取后按会话保存发言增量、更新画像，相关上下文与图片可能发给模型服务并计费。需要回复时再打开允许回复。停止读取会暂停画像和发送。群消息接收范围由群主设置。</p>
     <p>门控和主回复的上下文按会话分别加密保存在本机，重启后按需恢复。关闭读取会删除对应的上下文。恢复条数可在用量统计中查看。</p>
     <p>自动复读仅用于允许回复的 QQ 群。两位不同成员连续发送相同文字、单张图片或相同图文时，机器人跟发一次。静态图片可识别跨格式压缩副本，动图要求原文件相同。指令、@、引用和转发不参与复读。</p>
-    <h3>兴趣门控</h3><p>在运行概览或兴趣门控页拖动滑块，点击保存设置。主动接话与延续对话低于门槛会跳过。被点名时低分只提示主模型，由它决定如何回应。</p><h3>聊天指令</h3><p>在允许回复的会话发送 /model 查看模型列表，/status 查看在线时长和可用状态，/help 查看指令。普通绘图可发送 /draw 提示词，也可直接让主 Agent 画图或修改引用图。指定模型需先发送 /draw auth Token 注册，再发送 /draw #anima 1024x1024 提示词 或 /draw #krea2 1024x1024 提示词，参考尺寸最多 160 万像素。只有首次注册成功才回复。未接入绘图服务时会明确提示。</p>
+    <h3>兴趣门控</h3><p>在运行概览或兴趣门控页拖动滑块，点击保存设置。主动接话与延续对话低于门槛会跳过。群内 @ 和点名只提高基础兴趣，主模型仍可保持安静。私聊或明确请求的低分仅作提示。</p><h3>聊天指令</h3><p>在允许回复的会话发送 /model 查看模型列表，/status 查看在线时长和可用状态，/help 查看指令。普通绘图可发送 /draw 提示词，也可直接让主 Agent 画图或修改引用图。指定模型需先发送 /draw auth Token 注册，再发送 /draw #anima 1024x1024 提示词 或 /draw #krea2 1024x1024 提示词，参考尺寸最多 160 万像素。只有首次注册成功才回复。未接入绘图服务时会明确提示。</p>
     <h3>1　准备 OneBot 11 协议端</h3><p>如果使用 OneBot 模式，请在协议端完成 QQ 登录，开启通用 WebSocket 和数组消息段。</p>
     <h3>2　选择连接方向</h3><p>正向模式下，填写本机协议端的地址和访问令牌。反向模式下，点击开始监听，将显示的地址和相同的令牌配置到协议端，选择 Universal。</p>
     <h3>3　限定会话</h3><p>只填写允许处理的群号或好友 QQ 号。留空时仍可检查账号状态，但不会接收对应消息。连接后请在实时消息中查看。</p>

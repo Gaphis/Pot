@@ -79,8 +79,15 @@ globalThis.fetch = async (url, options) => {
     const system = body.messages[0].content;
     if (system.includes('自然回复') && body.response_format?.type!=='json_object') {
       const tools=body.tools?.map(t=>t.function?.name);
-      if(!tools?.length || !tools.every(name=>/^schedule_(create|list|cancel|result|update)$/.test(name)))
-        throw Error('Missing JSON mode or schedule tools');
+      const permitted=/^(?:schedule_(?:create|list|cancel|result|update)|history_(?:exact|fuzzy))$/;
+      if(!tools?.length || !tools.every(name=>permitted.test(name)))
+        throw Error('Missing JSON mode or unexpected chat tool');
+      if(tools.includes('history_exact') || tools.includes('history_fuzzy')) {
+        const schema=name=>body.tools.find(t=>t.function.name===name)?.function.parameters;
+        if(!['sender','from','to'].every(k=>schema('history_exact')?.required.includes(k)) ||
+            !schema('history_fuzzy')?.required.includes('query') || schema('history_exact').properties.groupId)
+          throw Error('Invalid history tool declarations');
+      }
     }
     if(data.messages)data.triggers=data.messages.filter(m=>data.triggerIds.includes(m.id));
     if (system.includes('自然回复') && data.triggers[0].text === 'truncate-main') truncated = true;

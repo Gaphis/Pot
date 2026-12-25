@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import type { Config, Trigger } from '../contracts.js';
+import type { ContextInput } from '../agents.js';
+import type { Config } from '../contracts.js';
 import type { decisionSchema } from '../models/output.js';
 
 export type InterestPolicy = Pick<Config,
@@ -7,7 +8,8 @@ export type InterestPolicy = Pick<Config,
 >;
 
 export interface InterestHint {
-  mode: 'direct' | 'continuation';
+  mode: 'direct' | 'continuation' | 'mention';
+  mentionBonus?: number;
   score?: number;
   threshold: number;
   lowInterest: boolean;
@@ -27,15 +29,20 @@ export const savedTopics = z.array(z.strictObject({
 type Topic = z.infer<typeof savedTopics>[number];
 type Decision = z.infer<typeof decisionSchema>;
 
-function directed(kind: Trigger, reason: Decision['reason']) {
-  return kind === 'direct' || reason === '被点名' || reason === '直接请求';
+type Turn = Pick<ContextInput,'kind'|'triggers'>;
+export const mentionBonus = 1;
+
+// A group @ affects queue priority, but does not imply a request. Look at
+// the entire merged turn because its last supplement might have no @.
+export function requiresAnswer(turn: Turn, reason?: Decision['reason']) {
+  return reason === '直接请求' ||
+    turn.triggers.some(m => m.explicit || /^(?:qq:[^:]+:friend|ob11:[^:]+:private):/.test(m.groupId)) ||
+    (turn.kind === 'direct' && !turn.triggers.some(m => m.mentionedBot));
 }
 
-// The direct threshold only changes the hint. With a valid assessment Main
-// decides even if the gate itself did not want to participate.
-export function considersReply(kind: Trigger, decision: Decision) {
+export function considersReply(turn: Turn, decision: Decision) {
   return decision.reason !== '明确要求安静' &&
-    (decision.reply || (directed(kind, decision.reason) && decision.interestScore !== undefined));
+    (decision.reply || (requiresAnswer(turn, decision.reason) && decision.interestScore !== undefined));
 }
 
 // Each three follow-ups cost two points, with a small recovery on the third.
@@ -58,13 +65,14 @@ export class TopicInterest {
 
   plan(
     config: InterestPolicy,
-    kind: Trigger,
+    turn: Turn,
     decision: Decision,
     quoted: string | undefined,
     recentSelf: { id: string; timestamp: number }[],
   ) {
     const { reason, interestScore: raw, continueFrom } = decision;
-    const direct = directed(kind, reason);
+    const direct = requiresAnswer(turn, reason);
+    const mentioned = !direct && (reason === '被点名' || turn.triggers.some(m => m.mentionedBot));
     const cutoff = Date.now() - lifetime;
     this.topics = this.topics.filter(t => t.updated > cutoff);
     const anchor = recentSelf.find(m => m.id === quoted) ??
@@ -81,18 +89,22 @@ export class TopicInterest {
     // decay or reopen a closed thread. Do not assume more evidence next turn.
     const adjustment = !topic ? 0 : decision.topicProgress === 'new' ? 1 :
       decision.topicProgress === 'repeat' ? -1 : 0;
-    const score = raw === undefined ? undefined : scoreAt(Math.min(10,raw + adjustment), turns);
+    const bonus = mentioned && raw !== undefined ? Math.min(mentionBonus,10 - raw) : 0;
+    const score = raw === undefined ? undefined : scoreAt(Math.min(10,raw + bonus + adjustment), turns);
     const threshold = direct ? config.directInterestThreshold
       : topic ? config.continuationInterestThreshold : config.proactiveInterestThreshold;
     const lowInterest = score !== undefined && score < threshold;
     const nextScore = topic && raw !== undefined ? scoreAt(raw, turns + 1) : undefined;
     const windDown = !!topic && (topic.closed ||
       (nextScore !== undefined && nextScore < config.continuationInterestThreshold));
-    const hint: InterestHint | undefined = direct || topic
-      ? { mode: direct ? 'direct' : 'continuation', score, threshold, lowInterest, nextScore, windDown }
+    const hint: InterestHint | undefined = direct || topic || mentioned
+      ? { mode: direct ? 'direct' : topic ? 'continuation' : 'mention', score, threshold, lowInterest,
+          nextScore, windDown, ...(mentioned && raw !== undefined && {mentionBonus:bonus}) }
       : undefined;
-    const reply = considersReply(kind, decision) &&
-      (direct || (!topic?.closed && score !== undefined && score >= threshold));
+    // Retain the gate's explicit yes/no for older unscored mentions. A
+    // scored mention always passes the same threshold as the surrounding chat.
+    const meetsThreshold = score === undefined ? mentioned : !lowInterest;
+    const reply = considersReply(turn, decision) && (direct || (!topic?.closed && meetsThreshold));
 
     let counted = false;
     const current: Topic = topic ?? { replies: [], turns: 0, updated: 0, closed: false };

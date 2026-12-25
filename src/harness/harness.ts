@@ -1,4 +1,5 @@
 import { BridgeError } from '../bridge/protocol.js';
+import { reviewedOutput } from './chat/outbound.js';
 import { ChatReplies } from './chat/replies.js';
 import { CommandHandler } from './chat/command-handler.js';
 import { parseCommand, redactPrivateCommands, type DrawAccess } from './commands.js';
@@ -34,6 +35,7 @@ export class Harness {
     private readonly config: Config,
     private readonly ports: HarnessPorts,
   ) {
+    ports = {...ports,output:reviewedOutput(config.tools,ports)};
     this.conversations = new Conversations(config.botId, ports);
     this.delegations = new Delegations(ports.onTask, ports.onProgress);
     this.drawings = ports.drawings ?? new DrawingQueues(config.drawing, ports.draw);

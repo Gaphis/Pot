@@ -10,13 +10,13 @@ import {beijing,frequency,nextRun,resolveMorning,scheduleTool,spokenTime,timing,
 
 type Sender=Pick<Message,'groupId'|'userId'|'id'|'timestamp'> & {text?:string};
 type Result=ScheduleFeedback & {id?:string};
-export type TimedJob={id:string;groupId:string;kind:'reminder'|'agent';text:string;due:number;
+export type TimedJob={id:string;groupId:string;kind:'reminder'|'agent';text:string;prompt?:string;due:number;
   replyTo?:string;expires?:number};
 export type TimedRunner=(job:TimedJob,signal:AbortSignal,save:(text:string)=>void,beginEffect:()=>void)=>Promise<void>;
 const transient = new Set(['BRIDGE_EXIT','DISABLED','BUSY','RATE_LIMITED','TIMEOUT','TOOL_POLICY_CHANGED']);
 const recovering = Symbol('transport-recovery');
 type Row={
-  id:string;scope:string;owner:string;kind:TimedJob['kind'];body:string;rule:string;
+  id:string;scope:string;owner:string;kind:TimedJob['kind'];body:string;prompt:string|null;rule:string;
   retry_count:number;scheduled_due:number|null;
   due:number|null;reply:string|null;expires:number|null;last:number|null;status:string;result:string|null;
 };
@@ -59,6 +59,8 @@ export class ScheduledTasks {
         CREATE INDEX IF NOT EXISTS jobs_owner ON jobs(scope,owner);
         CREATE TABLE IF NOT EXISTS receipts(event TEXT PRIMARY KEY,created INTEGER NOT NULL,job TEXT NOT NULL);`);
       const columns=db.prepare('PRAGMA table_info(jobs)').all().map(row=>row.name);
+      if (!columns.includes('prompt_source')) db.exec('ALTER TABLE jobs ADD COLUMN prompt_source TEXT');
+      if (!columns.includes('prompt')) db.exec('ALTER TABLE jobs ADD COLUMN prompt TEXT');
       if (!columns.includes('source')) db.exec('ALTER TABLE jobs ADD COLUMN source TEXT');
       if (!columns.includes('retry_count')) db.exec('ALTER TABLE jobs ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0');
       if (!columns.includes('scheduled_due')) db.exec('ALTER TABLE jobs ADD COLUMN scheduled_due INTEGER');
@@ -91,8 +93,8 @@ export class ScheduledTasks {
     if (!this.db && !existsSync(this.file)) return;
     const scope=hash(group),owner=hash(group,user),source=hash(scope,owner,messageId);
     try {
-      const row=this.open().prepare("UPDATE jobs SET due=NULL,status='cancelled',last=?,body='',result=NULL,reply=NULL WHERE scope=? AND owner=? AND source=? RETURNING id")
-        .get(Date.now(),scope,owner,source);
+      const row=this.open().prepare("UPDATE jobs SET due=NULL,status='cancelled',last=?,body='',prompt=NULL,result=NULL,reply=NULL WHERE scope=? AND owner=? AND (source=? OR prompt_source=?) RETURNING id")
+        .get(Date.now(),scope,owner,source,source);
       if (!row) return;
       this.running.get(String(row.id))?.controller.abort();
       this.notify();
@@ -197,20 +199,31 @@ export class ScheduledTasks {
           const due=!tool.when?row!.due!:'afterSeconds' in when
             ? Math.max(now+1000,nextRun(when,Math.min(sender.timestamp,now))!) : nextRun(when,now)!;
           const kind=tool.kind??row!.kind,body=tool.text??row!.body;
+          if ((kind==='reminder' && tool.prompt) || (row && kind==='agent' && !tool.prompt &&
+              (tool.text || row.kind!=='agent'))) {
+            db.exec('ROLLBACK');
+            return report('请补充完整的执行指令。');
+          }
+          // A time-only edit preserves the original instructions and their recall link.
+          const prompt=kind==='agent' ? tool.prompt ?? row?.prompt ?? body : null;
           const {reply,expires}=origin(sender,due);
           if(row){
-            db.prepare("UPDATE jobs SET kind=?,body=?,rule=?,due=?,reply=?,expires=?,status='waiting',result=NULL,last=NULL,retry_count=0,scheduled_due=NULL WHERE id=? AND scope=? AND owner=?")
-              .run(kind,body,JSON.stringify(when),due,reply,expires,id,scope,owner);
+            db.prepare("UPDATE jobs SET kind=?,body=?,prompt=?,rule=?,due=?,reply=?,expires=?,status='waiting',result=NULL,last=NULL,retry_count=0,scheduled_due=NULL WHERE id=? AND scope=? AND owner=?")
+              .run(kind,body,prompt,JSON.stringify(when),due,reply,expires,id,scope,owner);
           }else{
-            db.prepare("INSERT INTO jobs(id,scope,owner,kind,body,rule,due,reply,expires,status) VALUES(?,?,?,?,?,?,?,?,?,'waiting')")
-              .run(id,scope,owner,kind,body,JSON.stringify(when),due,reply,expires);
+            db.prepare("INSERT INTO jobs(id,scope,owner,kind,body,prompt,rule,due,reply,expires,status) VALUES(?,?,?,?,?,?,?,?,?,?,'waiting')")
+              .run(id,scope,owner,kind,body,prompt,JSON.stringify(when),due,reply,expires);
           }
           const repeat=frequency(when);
           const moment=spokenTime(due,now);
           const detail=repeat==='一次'?moment:repeat+'，下次是'+moment;
           response=report((row?'改好啦，':'记下啦，')+detail+'，'+(kind==='agent'?'我会处理':'我会提醒你')+'「'+clean(body)+'」',{id,due,repeat,committed:true});
         }
-        if (tool.action!=='cancel') db.prepare('UPDATE jobs SET source=? WHERE id=?').run(event,id);
+        if (tool.action!=='cancel') {
+          db.prepare('UPDATE jobs SET prompt_source=CASE WHEN prompt IS NULL THEN NULL '+
+            'WHEN ? THEN ? ELSE coalesce(prompt_source,source) END,source=? WHERE id=?')
+            .run(Number(!!tool.prompt),event,event,id);
+        }
         db.prepare('INSERT INTO receipts VALUES(?,?,?)').run(event,now,id);
         db.exec('COMMIT');
       }catch(error){db.exec('ROLLBACK');throw error;}
@@ -270,6 +283,7 @@ export class ScheduledTasks {
         if(!claim.changes)continue;
         const controller=new AbortController();
         const job:TimedJob={id:row.id,kind:row.kind,groupId,text:row.body,due,
+          ...(row.kind==='agent' && {prompt:row.prompt ?? row.body}),
           replyTo:row.reply??undefined,expires:row.expires??undefined};
         const done=this.run(job,controller.signal,this.runner,when,row.retry_count).finally(()=>{
           this.running.delete(row.id);

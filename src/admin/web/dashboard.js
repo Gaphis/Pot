@@ -2,7 +2,7 @@ import { $, element, number, stamp } from './dom.js';
 
 const roles = {
   main:'主回复',interest:'兴趣门控',mention:'@ 关联分析',web:'联网检索',vision:'图片识别',
-  detail:'原图补查',draw:'绘图',memory:'成员画像',rag:'检索规划',personality:'人设更新',
+  detail:'原图补查',draw:'绘图',memory:'成员画像',rag:'检索规划',personality:'人设更新',outbound:'出站检查',
   compact:'门控压缩',mainCompact:'主回复压缩',
 };
 
@@ -24,7 +24,7 @@ function recentEntry(entry, labels) {
 function decisionRow(entry) {
   const d = entry.decision;
   const row = element('div', '', 'decisionRow');
-  const category = d.mode === 'direct' ? '直接互动' : d.mode === 'continuation' ? '延续对话' : '主动接话';
+  const category = d.mode === 'direct' ? '私聊或请求' : d.mode === 'mention' ? '群内点名' : d.mode === 'continuation' ? '延续对话' : '主动接话';
   row.append(
     element('time',stamp(entry.time)),
     element('strong',category),

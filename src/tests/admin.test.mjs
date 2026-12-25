@@ -506,7 +506,7 @@ test('interest settings are validated and persisted without publishing the priva
   const before=JSON.parse(readFileSync(config,'utf8'));
   const previous={proactiveInterestThreshold:8,continuationInterestThreshold:5,directInterestThreshold:5};
   const next={proactiveInterestThreshold:9,continuationInterestThreshold:3,directInterestThreshold:7};
-  assert.deepEqual(state.interest,{editable:true,values:previous,defaults:previous});
+  assert.deepEqual(state.interest,{editable:true,values:previous,defaults:previous,mentionBonus:1});
   const oldId=(await api('health')).instanceId;
   for(const invalid of [
     {...next,proactiveInterestThreshold:11},{...next,continuationInterestThreshold:0},

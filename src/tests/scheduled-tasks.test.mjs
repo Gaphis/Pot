@@ -20,7 +20,7 @@ const cfg={ ...loadConfig(new URL('../../config/harness.json',import.meta.url)),
 const start=Date.parse('2026-12-25T23:59:00+08:00');
 const room='qq:123:group:G';
 const sender=(id,fields={})=>({id:String(id),groupId:room,userId:'alice',timestamp:Date.now(),...fields});
-const create=(when,kind='reminder',text='喝水')=>({action:'create',source:0,kind,when,text});
+const create=(when,kind='reminder',text='喝水')=>({action:'create',source:0,kind,when,text,...(kind==='agent' && {prompt:text})});
 const op=(action,id)=>({action,source:0,...(id && {id})});
 const json=modelReply;
 const pick=s=>s.match(/#([a-f0-9]{10})/)[1];
@@ -569,4 +569,59 @@ test('only a temporary disconnect restores a claimed pre-send task',async t=>{
   await tasks.idle();
   assert.deepEqual(deliveries,[start+1000]);
   assert.equal(tasks.snapshot().rows[0].status,'sent');
+});
+
+test('agent creation prepares a private execution prompt once, time edits preserve it across restart',async t=>{
+  const {path,tasks}=fixture(t);
+  tasks.bind([room],async()=>assert.fail('old runner'));
+  const prompt='核对项目 Alpha 的最新稳定版，列两项变化和发布日期';
+  const request={...create({afterSeconds:600},'agent','查版本'),prompt};
+  assert.equal(scheduleTool.safeParse({...request,prompt:undefined}).success,false);
+  assert.equal(scheduleTool.safeParse({...request,kind:'reminder'}).success,false);
+  const result=tasks.invoke(sender('create'),request);
+  assert.ok(result.committed);
+  assert.doesNotMatch(JSON.stringify([result,tasks.snapshot(),tasks.invoke(sender('list'),op('list'))]),/Alpha/);
+  assert.ok(tasks.invoke(sender('update'),{...op('update',result.id),when:{afterSeconds:60}}).committed);
+  tasks.close();
+  const next=new ScheduledTasks(path);
+  t.after(()=>next.close());
+  const jobs=[];
+  next.bind([room],async job=>{jobs.push(job);});
+  t.mock.timers.tick(60000);
+  await next.idle();
+  assert.equal(jobs.length,1);
+  assert.equal(jobs[0].text,'查版本');
+  assert.equal(jobs[0].prompt,prompt);
+});
+
+test('scheduled agent receives the prepared instructions only with no late group lookup or nested timers',async t=>{
+  const prompt='独立任务：查询 Alpha 的最新版本，输出两行摘要';
+  const {tasks,calls,ask,sent}=bot(t,data=>{
+    if (data.triggerIds.includes('plan'))
+      return json({schedule:{...create({afterSeconds:3},'agent','每天查版本'),prompt}});
+    return json({text:'已核对'});
+  });
+  await ask('plan','三秒后处理上面的事，聊天原文不应带过去');
+  t.mock.timers.tick(3000);
+  await tasks.idle();
+  const run=calls.find(c=>c.system.includes('到期的定时任务'));
+  assert.deepEqual(run.data.messages.map(m=>m.text),[prompt]);
+  assert.doesNotMatch(JSON.stringify(run.data),/每天查版本|不应带过去/);
+  assert.equal(run.tools,undefined);
+  assert.equal(sent.at(-1).segments[0].text,'已核对');
+});
+
+test('a prepared task cannot add an unrequested page and withdrawing the source after a time edit cancels it',async t=>{
+  const {tasks,ask,sent}=bot(t,()=>json({schedule:{...create({afterSeconds:3},'agent','查版本'),
+    prompt:'访问 https://example.org/latest'}}));
+  await ask('plan','三秒后查版本');
+  assert.equal(tasks.snapshot().rows.length,0);
+  assert.match(sent[0].segments[0].text,/链接/);
+  const {id}=tasks.invoke(sender(1),create({afterSeconds:60},'agent','核对天气'));
+  tasks.invoke(sender(2),{...op('update',id),when:{afterSeconds:120}});
+  tasks.withdraw(room,'1','alice');
+  t.mock.timers.tick(120000);
+  await tasks.idle();
+  assert.equal(sent.length,1);
+  assert.equal(tasks.snapshot().rows[0].status,'cancelled');
 });

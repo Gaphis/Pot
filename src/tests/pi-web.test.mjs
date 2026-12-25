@@ -226,13 +226,14 @@ test('Pi web frame isolates its login steps, lists native providers and persists
   assert.equal(settings.defaultProvider,'deepseek');
   assert.equal(settings.defaultModel,'deepseek-flash');
   const assignments={main:{thinkingLevel:'high'},interest:{...ds,model:'deepseek-v4-pro'},vision:selected,
-    detail:{thinkingLevel:'off'},compact:{thinkingLevel:'high'},web:selected,mention:selected,personality:selected};
+    detail:{thinkingLevel:'off'},compact:{thinkingLevel:'high'},web:selected,mention:selected,personality:selected,outbound:selected};
   await call('agents/save',{agents:assignments});
   const routes=await call('agents');
   assert.deepEqual(routes.defaultModel,selected);
   assert.deepEqual(routes.agents,assignments);
-  assert.deepEqual(routes.inheritFrom,{compact:'interest',mainCompact:'main',detail:'vision',draw:'main',web:'main',mention:'interest',personality:'main'});
-  assert.equal(routes.roles.length,12);
+  assert.deepEqual(routes.inheritFrom,{compact:'interest',mainCompact:'main',detail:'vision',draw:'main',web:'main',mention:'interest',personality:'main',outbound:'interest'});
+  assert.equal(routes.roles.length,13);
+  assert.ok(routes.roles.includes('outbound'));
   assert.ok(routes.roles.includes('personality'));
   assert.ok(routes.roles.includes('mention'));
   assert.ok(routes.roles.includes('web'));

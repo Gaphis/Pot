@@ -14,7 +14,7 @@ function showScore(input, output) {
 }
 
 export function interestPanel(client) {
-  let current, defaults, original;
+  let current, defaults, original, mentionBonus;
   let editing = false, saving = false, editable = false;
   const sample = $('sampleScore');
   const read = () => Object.fromEntries(fields.map(({id}) => [id, Number($(id).value)]));
@@ -22,10 +22,12 @@ export function interestPanel(client) {
     showScore(sample, $('sampleValue'));
     const value = Number(sample.value);
     const limits = read();
+    const boosted = Math.min(10,value + mentionBonus);
     const rows = [
       ['主动接话', value >= limits.proactiveInterestThreshold, '可以参与', '保持旁听'],
       ['延续对话', value >= limits.continuationInterestThreshold, '可以继续', '停止接话'],
-      ['点名或请求', value >= limits.directInterestThreshold, '正常交给主模型', '提示低兴趣，仍交给主模型'],
+      ['@ 或点名 · 新话题', boosted >= limits.proactiveInterestThreshold, boosted+' 分，可参与', boosted+' 分，保持旁听'],
+      ['私聊或明确请求', value >= limits.directInterestThreshold, '正常交给主模型', '提示低兴趣，仍交给主模型'],
     ];
     $('sampleResults').replaceChildren(...rows.map(([title,pass,yes,no])=>{
       const row = element('div','');
@@ -77,6 +79,7 @@ export function interestPanel(client) {
   };
   return ({interest}) => {
     if (!interest) return;
+    mentionBonus = interest.mentionBonus ?? 1;
     current = interest.values;
     defaults = interest.defaults;
     editable = interest.editable;

@@ -5,6 +5,7 @@ export function usagePanel({ scopeTitle }) {
   const percent = new Intl.NumberFormat('zh-CN', { style: 'percent', maximumFractionDigits: 1 });
   const ranges = { today: '今日合计', session: '本次运行', all: '累计用量' };
   const roles = {
+    outbound: '出站检查',
     personality: '人格更新',
     mention: '@ 关联抽取',
     web: 'WebFetch',
@@ -199,11 +200,12 @@ export function usagePanel({ scopeTitle }) {
       ['检索', 'rag'],
       ['@ 关联抽取', 'mention'],
       ['人格更新', 'personality'],
+      ['出站检查', 'outbound'],
       ['门控压缩', 'compact'],
       ['主回复压缩', 'mainCompact'],
       ['WebFetch', 'web'],
     ]
-      .filter(([,key]) => totals[key].calls > 0)
+      .filter(([,key]) => totals[key]?.calls > 0)
       .map(([name, key]) => name + ' ' + ratio(totals[key]))
       .concat('全部角色 ' + ratio(totals))
       .join(' · ');

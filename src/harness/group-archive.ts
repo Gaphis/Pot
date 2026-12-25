@@ -1,3 +1,4 @@
+import { searchHistory, type HistoryRequest } from './history-search.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
@@ -6,7 +7,7 @@ import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { parseCommand, redactPrivateText } from './commands.js';
 import type { Delivery, Message, Reply } from './contracts.js';
-import { mediaMaxAge } from '../bridge/protocol.js';
+import { BridgeError, mediaMaxAge } from '../bridge/protocol.js';
 import { openDatabase } from './sqlite.js';
 import { GroupProfile, type GroupWork, type parseGroupNotes } from './group-profile.js';
 import { boundedText } from './gate-summary.js';
@@ -91,6 +92,7 @@ class RoomLog {
         'seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, sender TEXT, at INTEGER NOT NULL, ' +
         'body TEXT NOT NULL, mentioned INTEGER NOT NULL, clipped INTEGER NOT NULL, reply TEXT, reference TEXT);' +
         'CREATE INDEX IF NOT EXISTS message_time ON messages(at);' +
+        'CREATE INDEX IF NOT EXISTS message_actor_time ON messages(sender,at,seq);' +
         'CREATE INDEX IF NOT EXISTS message_sender ON messages(sender,seq);' +
         'CREATE INDEX IF NOT EXISTS message_ref ON messages(reference) WHERE reference IS NOT NULL;' +
         'CREATE TABLE IF NOT EXISTS media (' +
@@ -246,6 +248,38 @@ class RoomLog {
 export class GroupArchive {
   private readonly rooms = new Map<string, RoomLog>();
   private warned = false;
+  private readonly searches = new Map<string, Set<AbortController>>();
+
+  private invalidate(group?:string) {
+    for (const [id,controllers] of this.searches)
+      if (!group || group===id) for (const controller of controllers) controller.abort();
+  }
+
+  async withHistory<T>(requester:Message, firstId:string, request:HistoryRequest, parent:AbortSignal,
+      consume:(result:Awaited<ReturnType<typeof searchHistory>>, signal:AbortSignal)=>Promise<T>) {
+    const group=requester.groupId;
+    const controller=new AbortController();
+    const signal=AbortSignal.any([parent,controller.signal]);
+    const current=()=>{
+      signal.throwIfAborted();
+      if (!isGroup(group) || !this.allowed(group)) throw new BridgeError('QQ_DENIED','Archive unavailable.');
+      const room=this.room(group);
+      return {db:room.db,cutoff:room.expire()};
+    };
+    const jobs=this.searches.get(group) ?? new Set<AbortController>();
+    this.searches.set(group,jobs);
+    jobs.add(controller);
+    try {
+      const results=await searchHistory(current,requester,firstId,request,signal);
+      current();
+      const answer=await consume(results,signal);
+      current();
+      return answer;
+    } finally {
+      jobs.delete(controller);
+      if (!jobs.size) this.searches.delete(group);
+    }
+  }
 
   constructor(private readonly root: string, private readonly allowed: (group: string) => boolean,
     private readonly warn: () => void, private retentionDays = 0) {}
@@ -258,6 +292,7 @@ export class GroupArchive {
   maintain(days=this.retentionDays) {
     this.stopMaintenance();
     if (days!==this.retentionDays) {
+      this.invalidate();
       this.close();
       this.retentionDays=days;
     }
@@ -299,6 +334,7 @@ export class GroupArchive {
 
   withdraw(group:string,messageId:string) {
     if (!isGroup(group) || !this.allowed(group)) return;
+    this.invalidate(group);
     try { this.room(group).withdraw(scoped(group,messageId)); }
     catch { this.failure(); }
   }
@@ -313,6 +349,7 @@ export class GroupArchive {
     const room=this.room(group);
     const last=through ?? room.high;
     if (!Number.isSafeInteger(last) || last<0 || last>room.high) throw new Error('Invalid archive boundary.');
+    this.invalidate(group);
     // Delete oldest first and never include traffic arriving during this operation.
     for (;;) {
       if (!this.allowed(group)) throw new Error('Group unavailable.');

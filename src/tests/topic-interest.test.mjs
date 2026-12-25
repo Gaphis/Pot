@@ -83,18 +83,24 @@ test('interleaved threads, other rooms, expired topics and forgetting do not sha
   assert.equal((await turn('gone','延续对话',6)).reply,false);
 });
 
-test('mentions, names and requests pass low interest to Main and honor silence and observation',async()=>{
-  const {turn,main,sent}=setup({settings:{directInterestThreshold:6},respond:data=>({
-    text:data.interest.lowInterest?'这次我就不参加啦':'好啊',
-  })});
-  await turn('at','普通闲聊',1,{mentionedBot:true},{reply:false});
-  await turn('name','被点名',5);
-  await turn('request','直接请求',2,{}, {reply:false});
-  await turn('yes','直接请求',6,{}, {reply:false});
-  await turn('shh','明确要求安静',0,{mentionedBot:true});
-  assert.deepEqual(main.map(c=>c.data.interest.lowInterest),[true,true,true,false]);
-  assert.ok(main.every(c=>c.data.interest.mode==='direct' && c.data.interest.threshold===6));
-  assert.deepEqual(sent.map(s=>s.segments[0].text),['这次我就不参加啦','这次我就不参加啦','这次我就不参加啦','好啊']);
+test('group mentions and names add one point without bypassing the ordinary threshold or gate veto',async()=>{
+  const {turn,main,sent}=setup({settings:{directInterestThreshold:6}});
+  const low=await turn('at','普通闲聊',1,{mentionedBot:true},{needRag:true});
+  assert.equal(low.reply,false);
+  assert.equal(low.interestScore,2);
+  assert.equal(low.threshold,8);
+  assert.equal((await turn('name','被点名',6)).reply,false);
+  assert.equal((await turn('double','被点名',6,{mentionedBot:true})).interestScore,7);
+  assert.equal((await turn('veto','被点名',9,{mentionedBot:true},{reply:false})).reply,false);
+  assert.equal(main.length,0);
+  assert.equal(sent.length,0);
+  assert.equal((await turn('atPass','感兴趣',7,{mentionedBot:true})).reply,true);
+  assert.equal((await turn('namePass','被点名',7)).reply,true);
+  assert.equal((await turn('max','被点名',10)).interestScore,10);
+  assert.equal((await turn('shh','明确要求安静',10,{mentionedBot:true})).reply,false);
+  assert.deepEqual(main.map(c=>c.data.interest.score),[8,8,10]);
+  assert.ok(main.every(c=>c.data.interest.mode==='mention'));
+  assert.deepEqual(sent.map(s=>s.replyToId),['atPass','namePass','max']);
   const watcher=setup({ports:{gateOnly:()=> 'watch'}});
   await watcher.turn('watch','被点名',1,{mentionedBot:true});
   assert.equal(watcher.main.length,0);
@@ -108,7 +114,8 @@ test('a failed wind-down send does not consume a turn, and a later direct reques
   assert.equal(main.at(-1).data.interest.windDown,true);
   assert.equal((await turn('another','延续对话',5)).reply,true);
   assert.equal((await turn('quiet','延续对话',10)).reply,false);
-  await turn('explicit','被点名',3,{mentionedBot:true,replyToId:'s2'});
+  assert.equal((await turn('closed','被点名',10,{mentionedBot:true,replyToId:'s2'})).reply,false);
+  await turn('explicit','直接请求',3,{mentionedBot:true,replyToId:'s2'});
   assert.equal(main.at(-1).data.interest.lowInterest,true);
   assert.deepEqual(sent.map(s=>s.replyToId),['a','another','explicit']);
 });
@@ -184,4 +191,43 @@ test('an active chat uses all three saved thresholds without rebuilding its harn
   assert.equal(directed.reply,true);
   assert.equal(directed.interest.lowInterest,true);
   assert.equal(bot.gateHistories.get(room),history);
+});
+
+test('Main can decline a passing group mention silently, but private and explicit requests require an answer',async()=>{
+  const tasks=[];
+  const {turn,main,sent,bot}=setup({respond:()=>({silent:true}),ports:{onTask:t=>tasks.push(t)}});
+  await turn('chat','感兴趣',10);
+  assert.equal(main.length,1);
+  assert.match(main[0].system,/silent/);
+  assert.equal(tasks.at(-1).outcome,'skipped');
+  assert.equal(sent.length,0);
+  assert.ok(!bot.mainHistories.get(room).snapshot().rows.some(r=>JSON.parse(r).isSelf));
+  await turn('at','普通闲聊',9,{mentionedBot:true});
+  await turn('name','被点名',9);
+  assert.equal(main.length,3);
+  assert.ok(main.every(c=>c.system.includes('silent')));
+  assert.equal(sent.length,0);
+  for (const [id,reason,extra] of [['pm','普通闲聊',{explicit:true}],['request','直接请求',{}],
+    ['atRequest','直接请求',{mentionedBot:true}]]) {
+    const decision=await turn(id,reason,1,extra,{reply:false});
+    assert.equal(decision.interest.lowInterest,true);
+    assert.equal(decision.interest.mode,'direct');
+    assert.doesNotMatch(main.at(-1).system,/silent/);
+    assert.equal(tasks.at(-1).outcome,'replied');
+    assert.equal(sent.at(-1).replyToId,id);
+    assert.ok(sent.at(-1).segments[0].text.trim());
+  }
+  assert.equal(sent.length,3);
+});
+
+test('a mention affects only the current turn and does not reset topic decay',async()=>{
+  const {turn}=setup();
+  await turn('origin','感兴趣',9);
+  const next=await turn('first','被点名',6,{mentionedBot:true,replyToId:'s1'});
+  assert.equal(next.interestScore,7);
+  assert.equal(next.threshold,5);
+  assert.equal(next.interest.mode,'continuation');
+  assert.equal(next.interest.nextScore,4.5);
+  assert.equal(next.interest.windDown,true);
+  assert.equal((await turn('closed','延续对话',10,{mentionedBot:true,replyToId:'s2'})).reply,false);
 });

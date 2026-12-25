@@ -58,7 +58,8 @@ export class ScheduledReplies {
     const clean = (s: string) => !!s.trim() && !/(?:\/tasks\b|#?[a-f0-9]{10}\b|任务编号|schedule_)/i.test(s);
     const call = (tool: ScheduleTool): ScheduleFeedback => {
       check();
-      if ('text' in tool && tool.text && pagesIn(tool.text).some((url) => !includesPage(sender.text, url))) {
+      const inputs = tool.action==='create' || tool.action==='update' ? [tool.text, tool.prompt] : [];
+      if (inputs.some(value=>value && pagesIn(value).some(url => !includesPage(sender.text,url)))) {
         return { action: tool.action, message: '请在这条消息里直接贴出想要定时查看的公开链接。' };
       }
       const { id: _, ...result } = tasks.invoke(sender, tool);
@@ -121,7 +122,7 @@ export class ScheduledReplies {
       id: job.id,
       groupId: job.groupId,
       userId: 'requester',
-      text: job.text,
+      text: job.prompt ?? job.text,
     });
     const mainHistory = new GateHistory('main');
     mainHistory.append(message);
@@ -145,7 +146,7 @@ export class ScheduledReplies {
       const segments=await backgroundTool(answer.tool,context,signal,allowed,{
         research:async task=>{
           context.web=this.ports.research && webQuery.safeParse(task.prompt).success &&
-            (!task.url || includesPage(job.text,task.url))
+            (!task.url || includesPage(message.text,task.url))
             ? await this.ports.research(job.groupId,task,signal,()=>{}) : {status:'blocked',sources:[]};
           return 'observed';
         },
@@ -187,13 +188,12 @@ export class ScheduledReplies {
     check();
     const content = deliveredText(segments);
     if (!content.trim()) throw new BridgeError('TOOL_RESULT','Empty scheduled delivery.');
-    save(content);
     const target =
       job.replyTo && job.expires && Date.now() < job.expires
         ? { replyToId: job.replyTo, sequence: 2 as const }
         : { proactive: true as const };
     const history = this.history.mainFor(groupId);
-    const receipt = await this.ports.output.send({ groupId, ...target, sourceIds: [], segments }, signal);
+    const receipt = await this.ports.output.send({ groupId, ...target, sourceIds: [], segments }, signal, () => save(content));
     this.history.delivered(groupId, history, receipt, content, target.replyToId,
       segments.flatMap(s=>s.type==='asset' ? [s.asset] : []));
   }

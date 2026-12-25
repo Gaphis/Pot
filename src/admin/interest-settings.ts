@@ -1,6 +1,7 @@
 import { lstatSync, readFileSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
+import { mentionBonus } from '../harness/chat/topic-interest.js';
 import { configSchema, type Config } from '../harness/contracts.js';
 import { atomicText } from './profile-store.js';
 import { InputError } from './transport/lifecycle.js';
@@ -24,7 +25,7 @@ export class InterestSettings {
   constructor(private readonly config: Config, private readonly file?: string) {}
 
   snapshot() {
-    return { values: settings.parse(this.config), defaults, editable: !!this.file };
+    return { values: settings.parse(this.config), defaults, editable: !!this.file, mentionBonus };
   }
 
   save(input: unknown) {

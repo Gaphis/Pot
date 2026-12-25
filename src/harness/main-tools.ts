@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { ToolRegistry, invalidTool, type ToolOutcome } from './tools.js';
 import { scheduleDescriptions, scheduleCreateHint, scheduleListHint, scheduleTool, type ScheduleTool } from './timing.js';
+import { exactArgs, fuzzyArgs, type HistoryRequest } from './history-search.js';
 import { voiceArgs, voiceHint, voiceTurn } from './voice-tool.js';
 import type { Outcome } from './scheduler.js';
 import type { ResearchTask } from './web.js';
@@ -21,6 +22,7 @@ const researchArgs = z.strictObject({
 export interface MainActions {
   inspect_image: () => Promise<Outcome>;
   recall_memory: () => Promise<Outcome>;
+  history: (request:HistoryRequest) => ToolOutcome;
   lookup: (acknowledgement:string) => Promise<Outcome>;
   schedule: (action:ScheduleTool) => Promise<Outcome>;
   voice: (text:string) => Promise<Outcome>;
@@ -51,6 +53,20 @@ export function createMainTools() {
       execute:(args,ctx)=>handled(ctx.actions.schedule?.(scheduleTool.parse({...args,action}))),
     });
   }
+  tools.register({
+    name:'history_exact',description:'精确查找本群指定成员在给定北京时间段内的发言，按时间返回。',
+    schema:exactArgs,phases:['initial','followUp'],
+    isAvailable:turn=>!!turn.historyEnabled,
+    promptHint:'查本群指定成员在明确时间的原话用 history_exact。根据 now 确定北京时间，from 和 to 写 YYYY-MM-DD HH:mm:ss，左闭右开。sender 用 me、bot 或本群消息的 userId，不猜身份。',
+    execute:(args,ctx)=>ctx.actions.history?.({name:'history_exact',args}) ?? invalidTool(),
+  });
+  tools.register({
+    name:'history_fuzzy',description:'按语义查找本群过去的相关讨论，返回经 RAG 筛选的原文。',
+    schema:fuzzyArgs,phases:['initial','followUp'],
+    isAvailable:turn=>!!turn.historyEnabled && !!turn.fuzzyEnabled,
+    promptHint:'只知道主题、线索或大意时用 history_fuzzy。query 写要核实的事，terms 写有区分度的词、同义词或简称。仅按当前问题检索，不查其他会话、不汇总个人隐私。',
+    execute:(args,ctx)=>ctx.actions.history?.({name:'history_fuzzy',args}) ?? invalidTool(),
+  });
   tools.register({
     name:'reply_voice',description:'用本机音色回复当前 QQ 会话。text 只填要朗读的自然口语。',
     schema:voiceArgs,promptHint:voiceHint,isAvailable:voiceTurn,
