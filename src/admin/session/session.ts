@@ -48,6 +48,7 @@ export class ChatSession {
   private paused?: Harness;
   private adapter?: OutputAdapter;
   private destinations: string[] = [];
+  private draining = false;
   private readonly media: SessionMedia;
   private readonly inbox: MessageIngress;
   readonly profiles: ProfileManager;
@@ -124,7 +125,14 @@ export class ChatSession {
   }
 
   receive(message: Message, sources?: QQImage[], sender?: QQSender) {
-    if (this.host) this.inbox.receive(this.host, message, sources, sender);
+    if (this.host) this.inbox.receive(this.host, message, sources, sender, this.draining);
+  }
+
+  async drain() {
+    this.draining = true;
+    this.profiles.pause();
+    this.options.schedules.pause();
+    await Promise.all([this.host?.flush(), this.options.schedules.idle()]);
   }
 
   withdraw(group:string,id:string,user:string) {

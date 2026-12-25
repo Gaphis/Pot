@@ -14,7 +14,7 @@ import { includesPage } from './page-targets.js';
 import type { HarnessPorts, SelectedTurn } from '../ports.js';
 import type { ResearchTask } from '../web.js';
 
-type RetrievalPorts = Pick<HarnessPorts, 'models' | 'archive' | 'search' | 'profiles' | 'web' | 'inspect' | 'research' | 'researchAvailable'>;
+type RetrievalPorts = Pick<HarnessPorts, 'models' | 'archive' | 'readCard' | 'search' | 'profiles' | 'web' | 'inspect' | 'research' | 'researchAvailable'>;
 interface Continuation {
   history: GateHistory;
   send: (segments: Segment[], abort: AbortSignal, sequence?: 1 | 2) => Promise<void>;
@@ -45,8 +45,10 @@ export class Retrieval {
     const plan = context.detailEnabled && internal.has('inspect_image')
       ? planImages(sources, decision.imageQuery, context.triggers)
       : undefined;
-    const lookup = internal.has('recall_memory') && decision.needRag && !!search && models.roleReady('rag');
-    const memory = internal.has('recall_memory') && (lookup || (!!profiles && (decision.needRag || !!recentRefs?.length)));
+    const lookup = internal.has('recall_memory') && decision.needRag && !!search &&
+      search.available?.(groupId)!==false && models.roleReady('rag');
+    const readableProfile = profiles && profiles.available?.(groupId,userId)!==false;
+    const memory = internal.has('recall_memory') && (lookup || (readableProfile && (decision.needRag || !!recentRefs?.length)));
     const legacy = context.webEnabled && decision.webQuery != null && this.ports.web;
     const image = plan?.action === 'inspect';
     const gather = async (abort: AbortSignal, progress?: Progress) => {
@@ -76,7 +78,7 @@ export class Retrieval {
         context.web = await legacy(groupId, decision.webQuery!, abort);
       }
       abort.throwIfAborted();
-      if (internal.has('recall_memory') && (memory || profiles)) await run('recall_memory',async valid=>{
+      if (internal.has('recall_memory') && (memory || readableProfile)) await run('recall_memory',async valid=>{
         if (memory) progress?.('memory');
         if (lookup) {
           const retrieval = await models.ask('rag', context, abort);
@@ -85,7 +87,7 @@ export class Retrieval {
           if (query && valid()) context.evidence = await search!.search(groupId, query, abort);
         }
         abort.throwIfAborted();
-        if (valid()) context.profile = await profiles?.get(
+        if (readableProfile && valid()) context.profile = await profiles.get(
           groupId,userId,context.profileEnabled ? (decision.needRag ? 2 : 1) : decision.needRag ? 1 : 0,
           last.text,recentRefs,
         );
@@ -102,6 +104,29 @@ export class Retrieval {
         return false;
       if (task.url === undefined) return true;
       return context.triggers.some((m) => !m.clipped && includesPage(m.text, task.url!));
+    };
+    const cardTool = (url:string):ToolOutcome => {
+      const view=history.fork(context.triggers);
+      return {
+        kind:'defer', name:'分享卡片解析', acknowledgement:'我去看看这条分享。',
+        run:async (abort,progress)=>{
+          const check=()=>{
+            abort.throwIfAborted();
+            if (!allowed() || !permitted(this.policy,groupId,'parse_share_card',models.mainModelKey))
+              throw new BridgeError('QQ_DENIED','Card access revoked.');
+          };
+          check();
+          progress('fetch');
+          const card=await this.ports.readCard!(groupId,url,abort);
+          check();
+          setFeedback(context,'parse_share_card',card ?? {status:'unavailable'});
+          progress('writing');
+          const answer=await askMain(view,abort,true);
+          check();
+          if (answer.tool || !answer.text) throw new BridgeError('INVALID_MAIN_SCHEMA','Expected card response.');
+          return [{type:'text',text:answer.text}];
+        },
+      };
     };
     const historyTool = (request:HistoryRequest):ToolOutcome => {
       const view=history.fork(context.triggers);
@@ -163,6 +188,7 @@ export class Retrieval {
             if (!web && !context.web && final.tool) {
               const segments=await backgroundTool(final.tool,context,abort,allowed,{
                 history:historyTool,
+                card:cardTool,
                 research:async task=>{
                   context.web=await research(task);
                   return 'observed';
@@ -182,6 +208,6 @@ export class Retrieval {
     };
 
     const name = [image && '原图', memory && '聊天记录', legacy && '网页'].filter(Boolean).join('和');
-    return { name, delegate, eligible, gather, historyTool };
+    return { name, delegate, eligible, gather, historyTool, cardTool };
   }
 }

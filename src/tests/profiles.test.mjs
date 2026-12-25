@@ -1225,3 +1225,23 @@ test('removed local settings return an actionable input error for both edit pane
   await assert.rejects(panel.action('interest-settings',{previous,next:previous}),/本机配置文件/);
   await assert.rejects(panel.action('profile-limit',{previous:8,next:9}),/本机配置文件/);
 });
+
+test('historical profile hints flag a self-described bot for review without auto-exclusion or publishing evidence',t=>{
+  const base=dir(t);
+  let store=new GroupProfiles(base,group,6,7);
+  t.after(()=>store.close());
+  const evidence='我是自动回复机器人';
+  store.append(input('bot',evidence),undefined,now);
+  assert.equal(store.available(uid),false);
+  const w=store.prepare(key,now+six);
+  const statement={kind:'address',topic:'身份',text:'自称是自动回复机器人',evidence:[{source:'s1',excerpt:evidence}]};
+  assert.equal(store.commit(w,result([statement]),now+six),'published');
+  store.close();
+  store=new GroupProfiles(base,group,6,7);
+  assert.equal(store.list()[0].botCandidate,true);
+  assert.equal(store.available(uid),true);
+  assert.doesNotMatch(JSON.stringify(store.list()),/自动回复机器人|repeatExcluded/);
+  store.withdraw('bot');
+  assert.ok(!store.list()[0]?.botCandidate);
+  assert.equal(store.available(uid),false);
+});

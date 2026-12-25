@@ -172,7 +172,7 @@ export class Controller {
     });
     this.drawings = new DrawingQueues(config.drawing, draw, events.changed, events.drawingIssue);
     this.drawTokens = new DrawTokens(memoryRoot);
-    this.members = new MemberDirectory(join(dir, 'qq-members.local.json'), undefined, events.changed);
+    this.members = new MemberDirectory(join(dir, 'qq-members.local.json'), undefined, events.changed,config.repeat);
     if (personalityRuntime)
       this.personality = new PersonalityUpdates(
         join(dir, 'personality-access.local.json'),
@@ -413,6 +413,11 @@ export class Controller {
       drawTokens: this.drawTokens.snapshot(),
       drawings: this.drawings.snapshot(),
     };
+  }
+
+  async drain() {
+    this.closing = true;
+    await Promise.all([this.chat.drain(), this.mutations]);
   }
 
   async shutdown() {

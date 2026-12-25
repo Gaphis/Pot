@@ -1,3 +1,4 @@
+import { ruleFor,repeatSettings,type RepeatSettings } from './repeat-settings.js';
 import { imageType } from '../bridge/image-file.js';
 import type { Message, Reply, Segment } from './contracts.js';
 import { isImage } from './image-query.js';
@@ -13,22 +14,52 @@ function caption(m: Message) {
 // Capture adjacency at receive time, independent of batching, task priority and
 // download latency. Only the most recent eligible message is held per QQ group.
 export class GroupRepeater {
-  private readonly last = new Map<string, Message>();
+  private readonly last = new Map<string, {message:Message; speakers:Set<string>}>();
   private readonly repeated = new WeakSet<Message>();
+  private readonly matches = new WeakMap<Message, Map<string, Message>>();
+  private readonly cooldown = new Map<string,number>();
+  private readonly rules = new Map<string,ReturnType<typeof ruleFor>>();
 
-  constructor(private readonly original?: Original, private readonly quiet: readonly string[] = []) {}
+  constructor(private readonly original?: Original, private readonly quiet: readonly string[] = [],
+      private readonly config:RepeatSettings=repeatSettings.parse({})) {}
+
+  private rule(group:string) {
+    let rule=this.rules.get(group);
+    if (!rule) {
+      rule=ruleFor(this.config,group);
+      this.rules.set(group,rule);
+    }
+    return rule;
+  }
+
+  ready(group:string) {
+    return (this.last.get(group)?.speakers.size ?? 0)>=this.rule(group).minMembers;
+  }
+
+  delivered(group:string) {
+    const seconds=this.rule(group).cooldownSeconds;
+    if (seconds) this.cooldown.set(group,Date.now()+seconds*1000);
+  }
+
+  covered(message:Message) { return this.repeated.has(message); }
 
   interrupt(groupId: string) { this.last.delete(groupId); }
 
   clear(matches: (id: string) => boolean) {
-    for (const id of this.last.keys()) if (matches(id)) this.interrupt(id);
+    for (const id of this.rules.keys()) if (matches(id)) {
+      this.interrupt(id);
+      this.cooldown.delete(id);
+      this.rules.delete(id);
+    }
   }
 
   observe(m: Message): Message | undefined {
     const { groupId, text, attachments } = m;
     if (!/^qq:[^:]+:group:[^:]+$/.test(groupId)) return;
     const asset = attachments[0];
-    if (m.noRepeat || m.explicit || m.mentionedBot || m.isSelf || m.clipped || m.embedded?.length ||
+    const rule=this.rule(groupId);
+    if (!rule.enabled || rule.ignores(m.userId) || (this.cooldown.get(groupId) ?? 0)>Date.now() ||
+        m.noRepeat || m.explicit || m.mentionedBot || m.isSelf || m.clipped || m.embedded?.length ||
         m.replyToId || m.unresolvedQuote || m.quoteSourceId || attachments.length > 1 ||
         this.quiet.some(phrase => text.includes(phrase)) ||
         (asset && (!this.original || !isImage(asset) || asset.quoted || asset.path)) ||
@@ -36,11 +67,14 @@ export class GroupRepeater {
       this.interrupt(groupId);
       return;
     }
-    const previous = this.last.get(groupId);
-    this.last.set(groupId, m);
-    if (previous && previous.attachments.length === attachments.length && caption(previous) === caption(m)) {
+    const prior = this.last.get(groupId);
+    const previous=prior?.message;
+    if (prior && previous && previous.attachments.length === attachments.length && caption(previous) === caption(m)) {
+      if (prior.speakers.size<rule.minMembers) prior.speakers.add(m.userId);
+      prior.message=m;
       return previous;
     }
+    this.last.set(groupId,{message:m,speakers:new Set([m.userId])});
   }
 
   // Only batch tasks compare images. A signed URL, display label or model
@@ -48,7 +82,9 @@ export class GroupRepeater {
   async match({ previous, message }: Pending, signal: AbortSignal): Promise<Reply | 'continued' | undefined> {
     if (!previous) return;
     const continued = this.repeated.has(previous);
-    if (!continued && previous.userId === message.userId) return;
+    const prior=this.matches.get(previous);
+    this.matches.delete(previous);
+    if (!continued && !prior && previous.userId === message.userId) return;
     const segments: Segment[] = [];
     const text = caption(message);
     if (text) segments.push({ type: 'text', text });
@@ -66,9 +102,25 @@ export class GroupRepeater {
         return;
       }
     }
-    this.repeated.add(message);
-    if (continued) return 'continued';
-    return { groupId: message.groupId, replyToId: message.id, sourceIds: [previous.id, message.id],
+    signal.throwIfAborted();
+    if (continued) {
+      this.repeated.add(message);
+      return 'continued';
+    }
+    // Caption adjacency only wakes the batch. Count distinct senders after
+    // checking the original bytes for each consecutive pair in the chain.
+    const members=new Map(prior ?? [[previous.userId,previous]]);
+    members.delete(message.userId);
+    members.set(message.userId,message);
+    if (members.size<this.rule(message.groupId).minMembers) {
+      this.matches.set(message,members);
+      return;
+    }
+    const sources=[...members.values()];
+    if (sources.some(m=>m.noRepeat)) return;
+    for (const source of sources) this.repeated.add(source);
+    if ((this.cooldown.get(message.groupId) ?? 0)>Date.now()) return 'continued';
+    return { groupId: message.groupId, replyToId: message.id, sourceIds:sources.map(m=>m.id),
       repeat: true, segments };
   }
 }

@@ -625,3 +625,31 @@ test('a prepared task cannot add an unrequested page and withdrawing the source 
   assert.equal(sent.length,1);
   assert.equal(tasks.snapshot().rows[0].status,'cancelled');
 });
+
+test('a worker drain lets claimed timers finish and leaves later occurrences for the next instance',async t=>{
+  const {tasks,path}=fixture(t);
+  const started=[],release=Promise.withResolvers();
+  tasks.bind([room],async(job,signal)=>{
+    started.push(job.text);
+    await release.promise;
+    assert.equal(signal.aborted,false);
+  });
+  tasks.invoke(sender(1),create({afterSeconds:1},'reminder','first'));
+  tasks.invoke(sender(2),create({afterSeconds:3},'reminder','next'));
+  t.mock.timers.tick(1000);
+  assert.deepEqual(started,['first']);
+  tasks.pause();
+  t.mock.timers.tick(5000);
+  tasks.tick();
+  release.resolve();
+  await tasks.idle();
+  assert.deepEqual(started,['first']);
+  assert.equal(tasks.snapshot().rows.find(row=>row.due!==null).due,start+3000);
+  await tasks.close();
+  const replacement=new ScheduledTasks(path);
+  t.after(()=>replacement.close());
+  replacement.bind([room],async job=>{started.push(job.text);});
+  replacement.tick();
+  await replacement.idle();
+  assert.deepEqual(started,['first','next']);
+});

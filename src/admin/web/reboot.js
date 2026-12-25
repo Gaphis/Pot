@@ -15,10 +15,11 @@ export async function requestRestart() {
   return result.instanceId;
 }
 
-export async function waitForRestart(previous) {
-  const deadline = Date.now() + 35000;
+export async function waitForRestart(previous, progress = () => {}) {
+  const deadline = Date.now() + 65000;
   while (Date.now() < deadline) {
     await new Promise(resolve => setTimeout(resolve, 400));
+    let data;
     try {
       const response = await fetch('/api/health', {
         headers: { 'X-Pot': 'admin' },
@@ -26,16 +27,23 @@ export async function waitForRestart(previous) {
         signal: AbortSignal.timeout(2000),
       });
       if (!response.ok) continue;
-      const { instanceId } = await response.json();
-      if (instanceId && instanceId !== previous) return;
+      data = await response.json();
     } catch {
-      // The listener is briefly unavailable during exec.
+      continue;
     }
+    const { instanceId, runtime } = data;
+    if (runtime?.phase === 'backoff')
+      throw new Error('机器人启动失败，管理台会自动重试。请检查运行日志。');
+    if (runtime?.phase && runtime.phase !== 'ready') {
+      progress(runtime.events?.at(-1)?.text ?? '正在切换机器人实例…');
+      continue;
+    }
+    if (instanceId && instanceId !== previous) return;
   }
   throw new Error('暂未确认新实例上线。请检查启动终端，或重新检查服务状态。');
 }
 
-export function restartPanel(client, reload = () => location.reload()) {
+export function restartPanel(client, reload = client.refresh ?? (() => location.reload())) {
   const dialog = $('restartPanel');
   const open = $('restart');
   const cancel = $('restartCancel');
@@ -46,7 +54,7 @@ export function restartPanel(client, reload = () => location.reload()) {
 
   function reset() {
     status.classList.remove('error');
-    status.textContent = available ? '' : '当前系统不支持在管理台重启，请在启动终端重新运行服务。';
+    status.textContent = available ? '' : '机器人进程正在切换，请稍后再试。';
     cancel.textContent = available && !previous ? '取消' : '关闭';
     confirm.hidden = !available;
     confirm.textContent = previous ? '重新检查' : '确认重启';
@@ -68,9 +76,11 @@ export function restartPanel(client, reload = () => location.reload()) {
       try {
         previous ??= await requestRestart();
         confirm.textContent = '等待上线…';
-        status.textContent = '服务正在重启，确认新实例上线后将自动刷新。';
-        await waitForRestart(previous);
-        reload();
+        status.textContent = '正在等待机器人重新上线…';
+        await waitForRestart(previous,message=>{status.textContent=message;});
+        previous=undefined;
+        await reload();
+        dialog.close();
       } catch (error) {
         reset();
         status.classList.add('error');
@@ -83,8 +93,10 @@ export function restartPanel(client, reload = () => location.reload()) {
   };
 
   return state => {
+    if (previous && (state.runtime?.phase==='backoff' || state.instanceId!==previous))
+      previous=undefined;
     available = state.canRestart === true;
-    open.disabled = false;
+    open.disabled = !!state.runtimeOnly && !available;
     const lanes = [state.drawings?.regular, state.drawings?.named];
     const drawings = lanes.reduce((n, lane) => n + Number(!!lane?.running) + (lane?.waiting ?? 0), 0);
     const background = state.background?.length ?? 0;

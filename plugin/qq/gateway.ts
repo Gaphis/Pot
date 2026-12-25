@@ -1,6 +1,7 @@
 import https from 'node:https';
 import { WebSocket } from 'ws';
 import { z } from 'zod';
+import { shareTarget } from '../../harness/share-card.js';
 import { references, type QQReferences } from './references.js';
 import { safeText, transcript } from './transcript.js';
 import { normalizeFaces } from './faces.js';
@@ -66,7 +67,29 @@ const element = z.object({
 });
 const displayName = z.string().transform(text => safeText(text.replace(/[\p{Cc}\p{Cf}]/gu,' ').trim()))
   .pipe(z.string().min(1).max(96)).optional().catch(undefined);
+const ark = z.object({
+  kv:z.array(z.object({key:z.string(),value:z.string().max(2048).optional()})).max(64).optional(),
+  meta:z.object({
+    detail_1:z.object({qqdocurl:z.string().max(2048).optional()}).optional(),
+    news:z.object({jumpUrl:z.string().max(2048).optional()}).optional(),
+  }).optional(),
+});
+
+// Keep only a recognized public destination. A card's description, template
+// and embedded fields cannot become user instructions or launch a fetch.
+function cardLink(value:unknown) {
+  const card=ark.safeParse(value).data;
+  if (!card) return;
+  const targets=[card.meta?.detail_1?.qqdocurl,card.meta?.news?.jumpUrl,
+    ...(card.kv ?? []).filter(k=>k.key==='#LINK#').map(k=>k.value)];
+  for (const raw of targets) {
+    const link=raw && shareTarget(raw);
+    if (link) return link.url;
+  }
+}
+
 const incoming = element.extend({
+  ark:z.unknown().optional(),
   id: z.string().min(1).max(512), timestamp: z.string(),
   group_openid: openid.optional(), content: z.string().default(''),
   author: z.object({
@@ -156,7 +179,17 @@ export function translate(appId: string, type: string, payload: unknown, voice?:
     }
     return bundle ? '〔合并转发〕' : safeText(normalizeFaces(body,images.length > 0));
   }
-  const body = collect(m,'',0,false);
+  let body = collect(m,'',0,false);
+  if (m.message_type!==103 && !embedded.length) {
+    const link=cardLink(m.ark);
+    if (link && !body.includes(link)) body=[body,link].filter(Boolean).join(' ');
+    if (m.content.trimStart().startsWith('{') && m.content.length<=32768) {
+      try {
+        const target=cardLink(JSON.parse(m.content));
+        if (target) body=target;
+      } catch { /* ordinary message containing a brace */ }
+    }
+  }
   const text = body || (embedded.length ? (m.message_type === 103 ? '〔引用消息〕' : '〔聊天记录〕') : '');
   if (!text && !attachments.length && m.attachments?.length) {
     // Voice-only events never reach chat, recognition, or the text profile.
@@ -179,7 +212,7 @@ export function translate(appId: string, type: string, payload: unknown, voice?:
   if (m.message_type===103 && !refs?.parent) message.unresolvedQuote = true;
   // A mention, voice transcript or native face label cannot be sent back as plain text.
   const sticker = images.length === 1 && text === '〔表情包〕' && /^<faceType\s*=[^<>]+>$/i.test(m.content.trim());
-  if (refs?.parent || m.mentions?.length || m.message_type || m.msg_elements?.length ||
+  if (m.ark || refs?.parent || m.mentions?.length || m.message_type || m.msg_elements?.length ||
       (m.attachments?.length ?? 0) !== images.length || (!sticker && text !== m.content.trim())) {
     message.noRepeat = true;
   }

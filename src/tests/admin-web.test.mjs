@@ -364,7 +364,7 @@ test('unavailable restart and rejected requests keep the console usable',async t
   render({canRestart:false});
   $('restart').onclick();
   assert.ok($('restartConfirm').hidden);
-  assert.match($('restartStatus').textContent,/不支持/);
+  assert.match($('restartStatus').textContent,/正在切换/);
   await $('restartConfirm').onclick();
   assert.equal(request.mock.callCount(),0);
   $('restartCancel').onclick();
@@ -592,4 +592,65 @@ test('a tool save consumes its own state update without a conflict or a redundan
   render(state);
   assert.equal($('toolChoices').querySelector('input'),saved);
   assert.equal(saved.checked,false);
+});
+
+test('repeat review separates manual exclusions, profile suggestions and aliases from ordinary members',t=>{
+  page(t);
+  const render=memberPanel({act:async()=>assert.fail('read-only hint')},createLabels());
+  const names=['alice','profile','alias','excluded'];
+  const data={official:true,phase:'online',identity:{id:'123'},personality:{available:false,accounts:[]},
+    dialogues:[{key:'room',scope:'G',read:true,profiles:[{id:'profile',key:'profile',revision:2,pending:0,botCandidate:true}]}],
+    members:{rows:names.map(id=>({id,scope:'G',count:2,card:id,repeatExcluded:id==='excluded',
+      aliases:id==='alias'?['历史机器人名']:[]}))}};
+  $('members').open=true;
+  render(data);
+  const rows=()=>$('memberTable').querySelectorAll('tbody tr');
+  assert.equal(rows().length,4);
+  $('botCandidates').checked=true;
+  $('botCandidates').onchange();
+  assert.equal(rows().length,3);
+  assert.match($('memberTable').textContent,/画像提示，待核实/);
+  assert.match($('memberTable').textContent,/名称提示，待核实/);
+  assert.match($('memberTable').textContent,/已手动排除/);
+  assert.doesNotMatch($('memberTable').textContent,/alice/);
+});
+
+test('the restart dialog shows worker progress without reloading or treating a starting worker as ready',async t=>{
+  let refreshed=0;
+  const render=rebootPage(t,()=>++refreshed);
+  const phases=['draining','saving','starting','ready'];
+  t.mock.method(globalThis,'fetch',async path=>{
+    if (path==='/api/restart')return Response.json({restarting:true,instanceId:'old'},{status:202});
+    const phase=phases.shift();
+    return Response.json({instanceId:phase==='ready'?'fresh':'old',runtime:{phase,events:[{text:'phase-'+phase}]}});
+  });
+  render({canRestart:true});
+  $('restart').onclick();
+  const work=$('restartConfirm').onclick();
+  await tick();
+  for (const phase of ['draining','saving','starting']) {
+    t.mock.timers.tick(400);
+    await tick();
+    assert.equal($('restartStatus').textContent,'phase-'+phase);
+    assert.equal(refreshed,0);
+  }
+  t.mock.timers.tick(400);
+  await work;
+  assert.equal(refreshed,1);
+  assert.equal($('restartPanel').open,false);
+});
+
+test('a client reloads the entire active view when a worker recovers after a control-only response',async t=>{
+  page(t);
+  const incoming=[{instanceId:'a',version:3},{runtimeOnly:true,instanceId:'a',runtime:{phase:'backoff'}},
+    {instanceId:'b',version:3}];
+  const renders=[],requests=[];
+  t.mock.method(globalThis,'fetch',async(path,opts)=>{
+    requests.push(opts.headers['X-Pot-Version']);
+    return Response.json(incoming.shift());
+  });
+  const client=createClient((data,init)=>renders.push([data.instanceId,!!init]));
+  for(let i=0;i<3;i++)await client.poll();
+  assert.deepEqual(requests,[undefined,'3',undefined]);
+  assert.deepEqual(renders,[['a',true],['a',false],['b',true]]);
 });

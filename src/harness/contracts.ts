@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { repeatSettings } from './repeat-settings.js';
 import { toolPolicy } from './tools.js';
 import { maxParallelRequests, mediaMaxHours, modelSchema, type TokenUsage, type WebFetchTask, type WebFetchResult, type WebLink, type WebResult } from '../bridge/protocol.js';
 
@@ -70,6 +71,7 @@ const profileRefresh = z.strictObject({
 export const configSchema = personaSchema.extend({
   botId: id,
   tools: toolPolicy,
+  repeat: repeatSettings,
   windowMs: z.int().min(1).max(60000), maxBatch: z.int().min(1).max(64),
   directWindowMs: z.int().min(0).max(60000).default(3000),
   maxDirectWaitMs: z.int().min(1).max(60000).default(9000),
@@ -149,11 +151,13 @@ export interface MemoryWriter {
   propose(groupId: string, proposal: Evidence): Promise<void>;
 }
 export interface SearchBackend {
+  available?(groupId:string):boolean;
   search(groupId: string, query: string, signal: AbortSignal): Promise<Evidence[]>;
 }
 export interface EmbeddingProvider { embed(text: string): Promise<number[]> }
 export interface TopicOption {ref:string;topic:string}
 export interface ProfileStore {
+  available?(groupId:string,userId:string):boolean;
   topics?(groupId:string,userId:string):TopicOption[] | undefined;
   get(groupId: string, userId: string, level: 0 | 1 | 2, query?: string, recentRefs?:string[]): Promise<string | undefined>;
 }

@@ -1,7 +1,7 @@
 import { $ } from './dom.js';
 import { requestRestart, waitForRestart } from './reboot.js';
 
-export function piLogin({ exclusive }) {
+export function piLogin({ exclusive, refresh }) {
   let state;
   // Login takes place on the separate loopback origin owned by Pi. Only pass
   // the session ticket to this frame, and accept a restart from this frame alone.
@@ -74,14 +74,17 @@ export function piLogin({ exclusive }) {
 
     if (event.data !== 'pi-apply') return;
     await exclusive(async () => {
-      $('piLoading').textContent = 'Pi 配置已更新，正在重启 Pot…';
+      $('piLoading').textContent = 'Pi 配置已更新，正在重启机器人…';
       $('piLoading').hidden = false;
       piFrame.hidden = true;
       try {
         const previous = await requestRestart();
         piSession = undefined;
-        await waitForRestart(previous);
-        location.reload();
+        await waitForRestart(previous,message=>{ $('piLoading').textContent=message; });
+        if (refresh) {
+          await refresh();
+          piPanel.close();
+        } else location.reload();
       } catch (e) {
         $('piLoading').textContent = e.message;
       }

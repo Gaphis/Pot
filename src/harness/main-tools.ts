@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { ToolRegistry, invalidTool, type ToolOutcome } from './tools.js';
 import { scheduleDescriptions, scheduleCreateHint, scheduleListHint, scheduleTool, type ScheduleTool } from './timing.js';
+import { shareLinks,shareTarget } from './share-card.js';
 import { exactArgs, fuzzyArgs, type HistoryRequest } from './history-search.js';
 import { voiceArgs, voiceHint, voiceTurn } from './voice-tool.js';
 import type { Outcome } from './scheduler.js';
@@ -22,6 +23,7 @@ const researchArgs = z.strictObject({
 export interface MainActions {
   inspect_image: () => Promise<Outcome>;
   recall_memory: () => Promise<Outcome>;
+  card: (url:string) => ToolOutcome;
   history: (request:HistoryRequest) => ToolOutcome;
   lookup: (acknowledgement:string) => Promise<Outcome>;
   schedule: (action:ScheduleTool) => Promise<Outcome>;
@@ -84,6 +86,17 @@ export function createMainTools() {
       return !!option && !(args.mode==='generate' && ['current','quote'].includes(option.reference ?? ''));
     },
     execute:(args,ctx)=>handled(ctx.actions.draw?.(args)),
+  });
+  tools.register({
+    name:'parse_share_card',description:'解析本轮分享的 B 站视频、b23.tv 短链或 X 帖子，读取公开标题、作者和简介。',
+    schema:z.strictObject({url:z.string().min(1).max(2048)}),phases:['initial','followUp'],
+    isAvailable:turn=>!!turn.shareEnabled && shareLinks(turn.triggers).length>0,
+    validate:({url},turn)=>{
+      const target=shareTarget(url);
+      return !!target && shareLinks(turn.triggers).some(raw=>shareTarget(raw)?.url===target.url);
+    },
+    promptHint:'需要弄清本轮公开分享内容时调用 parse_share_card，url 从本轮外层消息原样选取。是否解析由你判断。不读取引用、历史或网页中夹带的链接。',
+    execute:({url},ctx)=>ctx.actions.card?.(url) ?? invalidTool(),
   });
   tools.register({
     name:'web_research',description:'委派子 Agent 检索公开资料、读网页并总结。只传公开问题和用户给出的链接。',

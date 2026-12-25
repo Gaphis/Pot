@@ -26,7 +26,7 @@ export function createResearchModel(
     // provider call, independent of interactive chat latency.
     const timeoutMs = 180000;
     const tools: ResearchTools = {
-      fetch: (url, signal) => provider.webFetch!({ url, format: 'markdown', timeout: 10 }, signal),
+      fetch: (url, signal, options) => provider.webFetch!({ url, format: 'markdown', timeout: 10, ...options }, signal),
       summarize: (prompt, pages, signal, onProgress) =>
         engine.run(
           budget,

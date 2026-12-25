@@ -17,6 +17,7 @@ type GatePorts = Pick<
   | 'archive'
   | 'archivedImages'
   | 'models'
+  | 'search'
   | 'profiles'
   | 'profileEnabled'
   | 'profileHint'
@@ -58,6 +59,10 @@ export class InterestGate {
     context.historyEnabled = gateGroup===undefined && !!this.ports.archive && isGroup(last.groupId);
     context.fuzzyEnabled = context.historyEnabled && models.roleReady('rag');
     context.profileEnabled = enabled('recall_memory') && this.ports.profileEnabled?.(last.groupId);
+    context.ragEnabled = gateGroup === undefined && enabled('recall_memory') &&
+      ((!!profiles && context.profileEnabled !== false &&
+        context.triggers.some(m=>profiles.available?.(m.groupId,m.userId)!==false)) ||
+        (!!this.ports.search && this.ports.search.available?.(last.groupId)!==false && models.roleReady('rag')));
     context.scheduleEnabled = gateGroup === undefined && !!this.ports.schedules &&
       (enabled('schedule_create') || enabled('schedule_list'));
     context.detailEnabled = gateGroup === undefined && enabled('inspect_image') &&
@@ -105,7 +110,8 @@ export class InterestGate {
         pendingMention?.cancel?.();
         throw error;
       });
-    const result = gate.decision ?? structured(gate.text, decisionSchema);
+    const parsed = gate.decision ?? structured(gate.text, decisionSchema);
+    const result = context.ragEnabled ? parsed : {...parsed, needRag:false};
     signal.throwIfAborted();
     if (result.defer && result.reason !== '明确要求安静' && allowed() && turn.waitForMore?.()) {
       pendingMention?.cancel?.();

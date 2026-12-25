@@ -56,6 +56,8 @@ code { font:13px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;color:var(--
 .hint { margin-top:10px }
 .positive { color:var(--brand) }
 .error { color:var(--danger) }
+body.runtime-down .workspace > :not(header):not(#runtimeNotice):not(#offline) {display:none!important}
+#runtimeEvents {margin-top:14px}
 .warning,#saveWarning,#usageWarning { color:#89501d;background:#fff6e4;border:1px solid #f2dfba;border-radius:10px;margin:10px 0;padding:9px 13px;font-size:13px }
 .skip { position:fixed;left:8px;top:-100px;background:white;padding:10px 20px;z-index:55 }
 .skip:focus { top:8px }

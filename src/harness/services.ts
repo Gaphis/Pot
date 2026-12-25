@@ -94,6 +94,8 @@ export class InMemoryKnowledge implements SearchBackend, MemoryWriter {
     this.proposals.set(groupId, entries);
   }
 
+  available(groupId:string) { return !!this.facts.get(groupId)?.length; }
+
   async search(groupId: string, query: string) {
     return (this.facts.get(groupId) ?? []).filter(f => f.text.includes(query)).slice(0, 3);
   }

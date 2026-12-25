@@ -6,6 +6,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Controller } from '../../bin/admin/controller.js';
 import { ImageCache } from '../../bin/admin/images.js';
+import { idFor,memberKey } from '../../bin/harness/member-id.js';
+import { repeatSettings } from '../../bin/harness/repeat-settings.js';
+import { recognitionScope } from '../../bin/harness/recognition.js';
 import { loadConfig } from '../../bin/harness/config.js';
 import { Harness } from '../../bin/harness/harness.js';
 import { sameRepeatImage } from '../../bin/harness/repeat-image.js';
@@ -20,12 +23,12 @@ const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'bas
 const image = id => ({attachments:[{id,kind:'image/png'}]});
 const post = (id, userId, text = '早上好 🌞', extra = {}) => ({groupId,id,userId,text,...extra});
 
-function setup(t, ports = {}) {
+function setup(t, ports = {},repeat={}) {
   const calls = [], sent = [];
   const models = new ModelRouter(config, 'deepseek', {deepseek:{
     async complete(r) { calls.push(r); return gate(false, '普通闲聊'); },
   }});
-  const host = new Harness(config,{models,output:{async send(r) { sent.push(r); }}, ...ports});
+  const host = new Harness({...config,repeat:repeatSettings.parse(repeat)},{models,output:{async send(r) { sent.push(r); }}, ...ports});
   t.after(() => host.stop());
   return {host,calls,sent,models};
 }
@@ -260,4 +263,50 @@ test('QQ controller repeats the original sticker despite different CDN tokens, w
   assert.deepEqual(sent[0].segments,[{type:'image',data:gif}]);
   assert.doesNotMatch(JSON.stringify(panel.snapshot()),/rkey=/);
   assert.equal(panel.snapshot().entries.live.some(item=>item.label?.includes('自动复读')),true);
+});
+
+test('repeat settings use distinct speakers, group overrides and manual scoped IDs, including short user IDs',async t=>{
+  const group2='qq:123:group:G2',ignored=idFor(memberKey(groupId,'b'));
+  const {host,sent}=setup(t,{},{
+    minMembers:3,ignoredMembers:[ignored],groups:{[recognitionScope(group2)]:{minMembers:2}},
+  });
+  for(const [id,u] of [['1','a'],['2','b'],['3','c'],['4','a'],['5','a']])host.receive(post(id,u));
+  await host.scheduler.idle();
+  assert.equal(sent.length,0);
+  host.receive(post('6','d'));
+  await host.flush();
+  assert.deepEqual(sent[0].sourceIds,['3','5','6']);
+  for (const u of ['a','b'])host.receive(post(u,u,'hi',{groupId:group2}));
+  await host.flush();
+  assert.equal(sent.length,2);
+  assert.equal(sent[1].groupId,group2);
+  for (const invalid of [{minMembers:1},{cooldownSeconds:-1},{ignoredMembers:['Alice']},{unknown:true}])
+    assert.equal(repeatSettings.safeParse(invalid).success,false);
+});
+
+test('cooldown starts at confirmed delivery and does not cross groups or survive a disabled rule',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:1777000000000});
+  const off='qq:123:group:disabled';
+  const {host,sent}=setup(t,{}, {cooldownSeconds:30,groups:{[recognitionScope(off)]:{enabled:false}}});
+  const pair=async (label,group=groupId)=>{
+    for(const user of ['x','y'])host.receive(post(label+user,user,label,{groupId:group}));
+    await host.flush();
+  };
+  await pair('one');
+  await pair('two');
+  await pair('three','qq:123:group:other');
+  await pair('off',off);
+  t.mock.timers.tick(30000);
+  await pair('four');
+  assert.deepEqual(sent.map(r=>r.replyToId),['oney','threey','foury']);
+});
+
+test('three-person image repeats require a complete chain of matching originals',async t=>{
+  const {host,sent}=setup(t,{repeatImage:async m=>m.id==='1'?gif:png},{minMembers:3});
+  for (const id of ['1','2','3'])host.receive(post(id,'member'+id,'',image(id)));
+  await host.flush();
+  assert.equal(sent.length,0);
+  host.receive(post('4','member4','',image('4')));
+  await host.flush();
+  assert.deepEqual(sent[0].sourceIds,['2','3','4']);
 });

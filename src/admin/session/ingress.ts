@@ -34,7 +34,7 @@ export class MessageIngress {
     if (this.passiveIds.size > 2048) this.passiveIds.delete(this.passiveIds.values().next().value!);
   }
 
-  receive(host: Harness, message: Message, sources?: QQImage[], sender?: QQSender) {
+  receive(host: Harness, message: Message, sources?: QQImage[], sender?: QQSender, draining=false) {
     const { access: policy, events, members, personality, profiles, media, drawings, ready } = this.options;
     if (!host || message.isSelf) return;
     const archivedImage = (reference?: string) => {
@@ -43,15 +43,16 @@ export class MessageIngress {
     };
     try {
       const observing = policy.gateOnly(message.groupId);
-      const active = policy.managed
+      const active = !draining && (policy.managed
         ? ready() && policy.canRead(message.groupId)
         : observing
           ? policy.monitoring && policy.canMonitor()
-          : policy.allowedReply(message.groupId);
+          : policy.allowedReply(message.groupId));
       const key = JSON.stringify([message.groupId, message.id]);
       if (this.passiveIds.has(key) || host.messages.get(message.groupId, message.id)) return;
       const command = parseCommand(message);
       if (command) {
+        if (draining) return;
         if (this.options.archive.recalled(message.groupId,message.id)) return;
         host.repeater.interrupt(message.groupId);
         // Remember received IDs across automatic reconnects without keeping the
@@ -91,13 +92,14 @@ export class MessageIngress {
       redactPrivateCommands(message);
       // Persist before the gate, profile extraction and overload checks. A
       // replay after reconnect or restart must not trigger a second answer.
+      if (draining && policy.managed && isProfileCommand(message.text)) return;
       if (!(policy.managed && isProfileCommand(message.text)) &&
           !this.options.archive.receive(message, sender?.refs, sender?.audioCount)) return;
       const member = policy.official
         ? members.observe(message.groupId, message.userId, message.timestamp ?? Date.now(), sender)
         : undefined;
       if (member?.name) message.senderName = member.name;
-      if (policy.managed && profiles.accept(message, sender)) {
+      if (!draining && policy.managed && profiles.accept(message, sender)) {
         host.repeater.interrupt(message.groupId);
         this.remember(key);
         events.counts.received++;

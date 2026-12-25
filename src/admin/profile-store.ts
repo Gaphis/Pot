@@ -47,7 +47,14 @@ function nextRefresh(s:State) {
   return Math.max(s.retry,Math.min(s.nextDue,...Object.values(s.requests).map(r=>r.time)));
 }
 
+// A local review hint only. Never grant or refuse any capability from a profile.
+function botCandidate(profile:Profile) {
+  return profile.facts.some(f=>!isReplyPreference(f) &&
+    /(?:自称|自述|身份为|自己是|我是|本[机人]是|作为).{0,8}(?:机器人|自动回复程序|聊天助手|\bbot\b)|(?:机器|自动)回复(?:账号|程序|机器人)/iu.test(f.text) &&
+    !/(?:不是|并非|否认|不再是)/u.test(f.text));
+}
 const display=(s:State)=>({key:s.key,id:idFor(s.key),name:s.name,revision:s.revision,
+  ...(botCandidate(s.profile) && {botCandidate:true}),
   last:s.success,due:nextRefresh(s),pending:s.seq-s.done,requested:Object.keys(s.requests),gap:s.gap,error:s.error,
   cursor:s.done,draft:s.draft?.next,dirty:s.dirty});
 
@@ -109,14 +116,20 @@ export class GroupProfiles {
     this.summaries=undefined;
     const manual=Math.min(s.requests.manual?.time??Infinity,s.requests.admin?.time??Infinity);
     const pending=s.seq>s.done;
+    let availableUntil=0;
     let repair=s.dirty ? 0 : pending ? Infinity : s.nextDue;
     for(const fact of s.profile.facts) {
-      if(fact.kind!=='activity' && fact.kind!=='replyPending')continue;
+      if(fact.kind!=='activity' && fact.kind!=='replyPending') {
+        availableUntil=Number.MAX_SAFE_INTEGER;
+        continue;
+      }
       const last=Math.max(...fact.evidence.map(e=>e.at));
-      repair=Math.min(repair,last+this.recentDays*dateLimit+1);
+      const until=last+this.recentDays*dateLimit+1;
+      if (fact.kind==='activity') availableUntil=Math.max(availableUntil,until);
+      repair=Math.min(repair,until);
     }
     this.schedule.save({
-      key:s.key,summary:JSON.stringify(display(s)),due:pending?nextRefresh(s):undefined,
+      key:s.key,availableUntil,summary:JSON.stringify(display(s)),due:pending?nextRefresh(s):undefined,
       manual:Number.isFinite(manual)?manual:undefined,hint:s.requests.hint?.time,
       periodic:s.nextDue,served:s.draft?.lastSlice,actor:s.requests.admin?.actor,
       repair:Number.isFinite(repair)?repair:undefined,lo:s.draft?.next??s.done+1,hi:s.draft?.hi??s.seq,
@@ -158,6 +171,9 @@ export class GroupProfiles {
     // evidence fields through the detail API.
     return {...display(s),markdown:s.revision?renderProfile(s.profile,info(s,this.scope)):'',
       facts:s.profile.facts.map(({ref,kind,topic,text})=>({ref,kind,topic,text,basisLabel:preferenceLabel(kind)}))};
+  }
+  available(userId:string) {
+    return this.schedule.hasMemory(memberKey(this.group,userId),Date.now());
   }
   topics(userId:string) {
     const s=this.load(memberKey(this.group,userId));

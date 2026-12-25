@@ -38,6 +38,7 @@ export class ProfileManager {
   private readonly roleSeen=new Map<string,string>();
   private scheduled?:{id:string;group:string;key:string;host:Harness};
   private timer?:NodeJS.Timeout;
+  private paused=false;
   private error='';
   private readonly lastRun=new Map<string,number>();
 
@@ -55,7 +56,14 @@ export class ProfileManager {
     return store;
   }
 
+  pause() {
+    this.paused=true;
+    clearInterval(this.timer);
+    this.timer=undefined;
+  }
+
   sync() {
+    if(this.paused)return;
     const groups=this.hooks.groups();
     for(const [group,store] of this.stores)if(!groups.includes(group)){
       if(this.scheduled?.group===group)this.scheduled.host.background.cancel(this.scheduled.id);
@@ -136,6 +144,9 @@ export class ProfileManager {
     try {if(this.store(m.groupId)?.hint(m,now))this.kick();}
     catch {this.warn();}
   }
+  available(group:string,user:string) {
+    try {return this.store(group)?.available(user) ?? false;}catch {this.warn();return false;}
+  }
   topics(group:string,user:string) {
     try {return this.store(group)?.topics(user);}catch {this.warn();return;}
   }
@@ -165,6 +176,7 @@ export class ProfileManager {
 
   private kick(){setImmediate(()=>this.tick()).unref();}
   tick(now=Date.now()) {
+    if(this.paused)return;
     const host=this.hooks.host();
     // The background scheduler already serializes work in a conversation.
     // Foreground chat, including activity in other groups, need not be idle.

@@ -15,7 +15,7 @@ export function createClient(render) {
     el.classList.toggle('down', !up);
     el.lastChild.textContent = up ? '本地服务正常' : '服务离线';
   }
-  async function request(action, body) {
+  async function request(action, body, force=false) {
     const n = ++requestNo;
     const full = wantsMembers();
     const options = { headers: { 'X-Pot': 'admin' }, signal: AbortSignal.timeout(10000) };
@@ -24,7 +24,7 @@ export function createClient(render) {
       options.method = 'POST';
       options.headers['Content-Type'] = 'application/json';
       options.body = JSON.stringify(body);
-    } else if (state && (!full || membersLoaded)) options.headers['X-Pot-Version'] = String(state.version);
+    } else if (!force && state && !state.runtimeOnly && (!full || membersLoaded)) options.headers['X-Pot-Version'] = String(state.version);
     let response;
     try {
       response = await fetch('/api/' + action, options);
@@ -44,8 +44,8 @@ export function createClient(render) {
     if (n !== requestNo) return;
     if (!response.ok) throw new Error(data.error || '操作失败');
 
-    const init = !state;
-    membersLoaded = full;
+    const init = !state || state.runtimeOnly || state.instanceId !== data.instanceId;
+    membersLoaded = full && !data.runtimeOnly;
     state = data;
     render(data, init);
   }
@@ -67,6 +67,7 @@ export function createClient(render) {
   async function exclusive(action) {
     if (busy || !state) return false;
     busy = true;
+    ++requestNo;
     const full = wantsMembers();
     try {
       return await action();
@@ -95,6 +96,7 @@ export function createClient(render) {
   return {
     start,
     poll,
+    refresh: () => request('state', undefined, true),
     act,
     exclusive,
     get busy() {

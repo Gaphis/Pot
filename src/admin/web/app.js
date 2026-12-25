@@ -1,4 +1,4 @@
-import { decorate, createLabels } from './dom.js';
+import { $, decorate, createLabels, element, stamp } from './dom.js';
 import { createClient } from './client.js';
 import { connectionPanel } from './connection.js';
 import { drawingPanel } from './drawings.js';
@@ -19,7 +19,10 @@ decorate();
 const labels = createLabels();
 const client = createClient(update);
 const connection = connectionPanel(client, labels);
-const globalPanels = [archivePanel(labels,client), piLogin(client), systemPanels(client, labels), interestPanel(client), restartPanel(client)];
+const reboot = restartPanel(client);
+const pi = piLogin(client);
+const globalPanels = [archivePanel(labels,client), systemPanels(client, labels), interestPanel(client)];
+$('runtimePi').onclick = () => $('piOpen').click();
 const overview = dashboard(labels);
 const members = memberPanel(client, labels);
 const tools = toolPanel(client,labels);
@@ -36,6 +39,26 @@ let latest;
 let active = 'overview';
 
 function update(data, init) {
+  reboot(data);
+  pi(data);
+  const down = !!data.runtimeOnly;
+  document.body.classList.toggle('runtime-down',down);
+  $('runtimeNotice').hidden = !down;
+  if (down) {
+    latest = undefined;
+    const runtime = data.runtime;
+    $('runtimeTitle').textContent = {
+      starting:'正在启动机器人', draining:'正在完成在途任务', saving:'正在保存会话',
+      backoff:'机器人已退出，管理台仍在线',
+    }[runtime.phase] ?? '机器人暂不可用';
+    $('runtimeDetail').textContent = runtime.retryAt
+      ? '将在 ' + stamp(runtime.retryAt) + ' 自动重试。也可以点击右上角的重启按钮。'
+      : '请稍候，机器人就绪后将自动恢复显示。';
+    $('runtimePi').hidden = !data.piWeb;
+    $('runtimeEvents').replaceChildren(...runtime.events.toReversed().map(e=>
+      element('p',stamp(e.time)+' · '+e.text)));
+    return;
+  }
   latest = data;
   labels.refresh(data.dialogues);
   connection(data, init);

@@ -31,7 +31,7 @@ export function createChatModel(
     // Evidence may have been gathered before a route change. Recheck access
     // before serializing the request, including a resumed or scheduled turn.
     const can=(name:string)=>permitted(policy,group,name,mainModel());
-    if (!can('recall_memory')) input={...input,profileEnabled:false,profile:undefined,groupProfile:undefined,recentTopics:undefined,evidence:undefined};
+    if (!can('recall_memory')) input={...input,ragEnabled:false,profileEnabled:false,profile:undefined,groupProfile:undefined,recentTopics:undefined,evidence:undefined};
     if (!can('inspect_image')) input={...input,detailEnabled:false,detail:undefined,imageOptions:undefined};
     if (!can('web_research')) input={...input,webEnabled:false,researchEnabled:false,web:undefined};
     if (input.toolFeedback && !can(input.toolFeedback.name))

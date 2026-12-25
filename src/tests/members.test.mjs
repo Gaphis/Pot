@@ -122,3 +122,16 @@ test('unreadable member file is not overwritten',t=>{
   assert.ok(directory.snapshot([gid]).warning);
   assert.equal(readFileSync(file,'utf8'),'broken');
 });
+
+test('manual repeat exclusion uses the same group-scoped short ID as the member list',t=>{
+  const file=join(workspace(t),'member.json');
+  const candidate=new MemberDirectory(join(workspace(t),'source.json'));
+  const code=candidate.observe(gid,id,Date.now(),{username:'Bot'}).id;
+  const directory=new MemberDirectory(file,100,()=>{},{...config.repeat,ignoredMembers:[code]});
+  directory.observe(gid,id,Date.now(),{username:'Bot'});
+  const other='qq:123:group:else';
+  directory.observe(other,id,Date.now(),{username:'Bot'});
+  assert.equal(directory.snapshot([gid]).rows[0].repeatExcluded,true);
+  assert.equal(directory.snapshot([other]).rows[0].repeatExcluded,undefined);
+  return Promise.all([candidate.flush(),directory.flush()]);
+});

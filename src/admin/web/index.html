@@ -40,13 +40,19 @@
       <div class="tools">
         <span id="updated"></span>
         <button class="icon" id="refreshState" aria-label="刷新状态" title="刷新状态"><i data-i="refresh"></i></button>
-        <button id="restart" class="outline" aria-haspopup="dialog" aria-controls="restartPanel" disabled><i data-i="power"></i>重启服务</button>
+        <button id="restart" class="outline" aria-haspopup="dialog" aria-controls="restartPanel" disabled><i data-i="power"></i>重启机器人</button>
         <span class="divider"></span>
         <button id="help" aria-label="接入指南" title="接入指南"><i data-i="help"></i><span>接入指南</span></button>
       </div>
     </header>
     <div id="offline" class="warning" role="alert" hidden>本地服务连接中断，正在尝试恢复。当前显示上次同步的数据。</div>
 
+    <section class="card" id="runtimeNotice" hidden aria-live="polite">
+      <h2 id="runtimeTitle">正在启动机器人</h2>
+      <p id="runtimeDetail" class="hint"></p>
+      <button id="runtimePi" class="outline" hidden>Pi 登录与模型</button>
+      <div id="runtimeEvents" class="lines"></div>
+    </section>
     <section class="overview" data-pages="overview" aria-label="机器人状态">
       <div class="hero">
         <img class="landscape" src="/landscape.svg" alt="">
@@ -209,10 +215,11 @@
       <div class="card membersCard"><details id="members" open hidden>
         <summary id="memberStatus">发言者</summary>
         <p class="hint" id="memberHint"></p>
+        <label><input type="checkbox" id="botCandidates"> 只看疑似机器人和已排除成员</label>
         <div id="memberTable" class="tableWrap"></div></details><p id="membersEmpty" class="muted">当前还没有成员记录。</p></div>
       <div class="card"><details id="personalityAccess" open hidden>
         <summary>人格更新授权 <small id="personalityCount"></small></summary>
-        <p class="hint">授权账号可在本机器人允许回复的会话中发送 <code>/update personality 新人设或修改要求</code>。保存后将重启服务，影响所有会话。</p>
+        <p class="hint">授权账号可在本机器人允许回复的会话中发送 <code>/update personality 新人设或修改要求</code>。保存后将重启机器人，影响所有会话。</p>
         <p class="hint" id="personalityHint"></p>
         <form id="personalityForm" autocomplete="off">
           <div class="input"><input id="personalityUser" required maxlength="80" autocomplete="off" aria-label="授权账号"></div>
@@ -366,8 +373,8 @@
   </div>
 </main>
 <dialog id="restartPanel" aria-labelledby="restartTitle" aria-describedby="restartImpact restartWork">
-  <h2 id="restartTitle">重启 Pot 服务？</h2>
-  <p id="restartImpact">连接会短暂中断，正在执行的任务会被取消。未保存的修改和未领取的成图会丢失。已保存的配置和会话历史会保留。</p>
+  <h2 id="restartTitle">重启机器人？</h2>
+  <p id="restartImpact">管理台保持在线。机器人暂停接单，最多等 20 秒完成在途任务，超时后取消剩余任务并保存状态。连接会短暂中断，未领取的成图会丢失。</p>
   <p id="restartWork" class="warning" hidden></p>
   <p id="restartStatus" role="status"></p>
   <div class="actions">

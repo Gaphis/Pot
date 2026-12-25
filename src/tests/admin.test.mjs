@@ -2,8 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import { createServer } from 'node:http';
-import { mkdtempSync, readFileSync, rmSync, symlinkSync, cpSync, writeFileSync } from 'node:fs';
+import { createServer, request as httpRequest } from 'node:http';
+import { mkdtempSync, readFileSync, rmSync, existsSync, cpSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -18,12 +18,13 @@ const fakeEnv = {
 const prefs = { mode: 'forward', url: 'ws://127.0.0.1:6700/', groups: ['22'], friends: [], token: 'demo-access' };
 
 async function instance(t, extra = [], fixture = false, terminal = false) {
-  const cwd = mkdtempSync(root + 'tmp/admin-test-');
+  // Put the sandbox below bin so Node can resolve the locked dependencies
+  // without a junction (Windows cannot create a junction to a UNC path).
+  const cwd = mkdtempSync(root + 'bin/admin-test-');
   for (const path of ['start.sh','bin/admin', 'bin/network', 'bin/plugin', 'bin/bridge/protocol.js', 'bin/bridge/image-file.js',
     'bin/package.json', 'bin/harness', 'config/harness.defaults.json']) {
     cpSync(root + path, cwd + '/' + path, { recursive: true });
   }
-  symlinkSync(root + 'bin/node_modules', cwd + '/bin/node_modules', 'junction');
   writeFileSync(cwd + '/config/qq-network.json', '{"proxy":"direct"}');
   if (fixture) {
     // These transport tests wait for individual deliveries, independent of the collection clock.
@@ -33,13 +34,18 @@ async function instance(t, extra = [], fixture = false, terminal = false) {
   if (fixture === 'supervisor') {
     writeFileSync(cwd + '/local-bridge.mjs', [
       "import {createInterface} from 'node:readline';",
-      "import {writeFileSync,appendFileSync} from 'node:fs';",
+      "import {writeFileSync,appendFileSync,existsSync} from 'node:fs';",
+      "writeFileSync('runtime.pid',String(process.ppid));",
       "writeFileSync('bridge.pid',String(process.pid));",
       "for await(const line of createInterface({input:process.stdin})){",
       " const {id,method,params}=JSON.parse(line);",
       " let result=method==='selection'?{provider:'openai-codex',model:'fixture',ready:true,images:false,search:false,reasoning:'none'}:[];",
       " if(method==='complete'){",
       "   const data=JSON.parse(params.messages[0].content);",
+      "   if(params.role==='main' && existsSync('hold-main')){",
+      "     writeFileSync('working','1');",
+      "     while(existsSync('hold-main'))await new Promise(r=>setTimeout(r,10));",
+      "   }",
       "   if(params.role==='mention')await new Promise(resolve=>setTimeout(resolve,60));",
       "   appendFileSync('fixture-requests',JSON.stringify({role:params.role,id:params.sessionId,rows:data.messages?.length})+'\\n');",
       "   result={stopReason:'stop',text:JSON.stringify(params.role==='interest'?{reply:true,needRag:false}:params.role==='mention'?{summary:'',sourceIds:[]}:{text:'fixture reply'})};",
@@ -49,7 +55,9 @@ async function instance(t, extra = [], fixture = false, terminal = false) {
       "}",
     ].join('\n'));
   }
-  const command=terminal==='sh'?['sh',cwd+'/start.sh']:terminal?[cwd+'/start.sh']:[process.execPath,'bin/admin/server.js'];
+  const command=terminal && process.platform==='win32'
+    ? [process.execPath,'bin/admin/server.js','--pi','--onebot-send','--qq-images','--qq-search']
+    : terminal==='sh'?['sh',cwd+'/start.sh']:terminal?[cwd+'/start.sh']:[process.execPath,'bin/admin/server.js'];
   const proc = spawn(command[0], [...command.slice(1), '--port', '0', ...extra], {
     cwd, env: fixture==='supervisor' ? {...fakeEnv,POT_PI_BRIDGE:cwd+'/local-bridge.mjs'}
       : terminal ? {...fakeEnv,POT_PI_BRIDGE:root+'bin/bridge/bridge.js',PI_OFFLINE:'1',
@@ -58,7 +66,7 @@ async function instance(t, extra = [], fixture = false, terminal = false) {
       NODE_OPTIONS: '--import=' + new URL('./offline-http.mjs', import.meta.url).href,
       NODE_USE_ENV_PROXY: '0' } : fakeEnv, timeout: 15000,
   });
-  const closed = once(proc, 'exit');
+  const closed = once(proc, 'close');
   t.after(async () => {
     proc.kill();
     await closed;
@@ -96,7 +104,7 @@ async function newInstance(api,previous) {
     const state=await api('health').catch(()=>undefined);
     if(state?.instanceId && state.instanceId!==previous)return state;
   }
-  assert.fail('Restart did not bind the original port');
+  assert.fail('No replacement worker became ready on the original control port');
 }
 
 test('admin state and health follow Pi worker loss and recovery without restarting the server',async t=>{
@@ -121,7 +129,7 @@ test('admin state and health follow Pi worker loss and recovery without restarti
 });
 
 test('a full admin restart restores separate Codex IDs and prefixes before the next message',
-  {skip:!process.execve || process.platform==='win32'},async t=>{
+  async t=>{
     const {cwd,api,raw,until}=await instance(t,['--pi','--onebot-send'],'supervisor');
     const server=new WebSocketServer({host:'127.0.0.1',port:0});
     await once(server,'listening');
@@ -160,7 +168,7 @@ test('a full admin restart restores separate Codex IDs and prefixes before the n
   });
 
 test('restart requires same-origin admin POST, reloads code and preserves terminal and port',
-  {skip:!process.execve || process.platform==='win32'},async t=>{
+  async t=>{
   const {cwd,raw,api,proc}=await instance(t,[],false,'sh');
   const before=await api('health');
   assert.equal(before.modelReady,false);
@@ -170,24 +178,29 @@ test('restart requires same-origin admin POST, reloads code and preserves termin
   assert.equal((await raw('restart',{}, {'Content-Type':'text/plain'})).status,403);
   assert.equal((await raw('restart',{args:['--port','12']})).status,400);
   assert.equal((await api('health')).instanceId,before.instanceId);
-  const file=cwd+'/bin/admin/server.js';
+  const file=cwd+'/bin/admin/runtime/worker.js';
   writeFileSync(file,readFileSync(file,'utf8')+"\nimport {writeFileSync as mark} from 'node:fs'; mark('reloaded',String(process.pid));\n");
   const res=await raw('restart',{});
   assert.equal(res.status,202);
   assert.deepEqual(await res.json(),{restarting:true,instanceId:before.instanceId});
   const after=await newInstance(api,before.instanceId);
-  assert.equal(readFileSync(cwd+'/reloaded','utf8'),String(proc.pid));
+  const runtimePid=Number(readFileSync(cwd+'/reloaded','utf8'));
+  assert.ok(runtimePid>1);
+  assert.notEqual(runtimePid,proc.pid);
+  assert.equal(before.runtime.controlId,after.runtime.controlId);
+  assert.equal(after.runtime.phase,'ready');
   assert.equal(after.modelReady,false);
   assert.equal(proc.exitCode,null);
   assert.equal((await api()).proxy,'direct');
 });
 
 test('restart client runs outside the launch terminal and retains the running Pi environment',
-  {skip:!process.execve || process.platform==='win32'},async t=>{
+  async t=>{
   const {cwd,api,url,proc}=await instance(t,[],'key',true);
   const before=await api('health');
   assert.equal(before.modelReady,true);
-  const message=execFileSync(cwd+'/start.sh',['restart','--port',new URL(url).port],
+  const [command,...args]=process.platform==='win32' ? [process.execPath,cwd+'/bin/admin/restart.js'] : [cwd+'/start.sh','restart'];
+  const message=execFileSync(command,[...args,'--port',new URL(url).port],
     {cwd:root,env:fakeEnv,encoding:'utf8',timeout:8000});
   assert.match(message,/已重启/);
   const after=await api('health');
@@ -198,7 +211,7 @@ test('restart client runs outside the launch terminal and retains the running Pi
 });
 
 test('Pi owns model selection and OAuth, and a restart picks up login, model selection and logout',
-  {skip:!process.execve || process.platform==='win32'},async t=>{
+  async t=>{
   const {cwd,raw,api}=await instance(t,[],false,true);
   const profile=cwd+'/pi-agent/';
   assert.equal((await api('health')).modelReady,false);
@@ -427,7 +440,7 @@ test('QQ network policy overrides inherited proxies without changing the host en
 });
 
 test('a locally authorized personality command publishes Markdown, confirms delivery then actually reboots',
-  {skip:!process.execve || process.platform==='win32',timeout:15000},async t=>{
+  {timeout:15000},async t=>{
   const {cwd,api,raw,until}=await instance(t,['--pi','--onebot-send'],'supervisor');
   const server=new WebSocketServer({host:'127.0.0.1',port:0});
   await once(server,'listening');
@@ -494,7 +507,7 @@ test('console serves the complete ES module graph without publishing server code
     }
   }
   assert.ok(visited.size > 1);
-  for (const path of ['/server.js', '/controller.js', '/session/ingress.js', '/transport/qq.js']) {
+  for (const path of ['/server.js', '/runtime/worker.js', '/runtime/bot.js', '/runtime/supervisor.js', '/controller.js', '/session/ingress.js', '/transport/qq.js']) {
     assert.equal((await fetch(new URL(path, url))).status, 403);
   }
 });
@@ -605,4 +618,113 @@ test('archive retention changes require confirmation and preserve unrelated loca
   assert.deepEqual(JSON.parse(readFileSync(file)),{...disk,groupArchive:{retentionDays:30}});
   assert.equal((await raw('archive-retention',{...change,confirmed:true})).status,400);
   assert.equal((await api('archive-retention',{previous:30,next:0,confirmed:true})).archiveRetentionDays,0);
+});
+
+test('control stays online during drain, rejects a second restart and finishes the admitted reply once',async t=>{
+  const {cwd,api,url,raw,until,proc}=await instance(t,['--pi','--onebot-send'],'supervisor');
+  const peer=new WebSocketServer({host:'127.0.0.1',port:0});
+  await once(peer,'listening');
+  t.after(()=>{for (const ws of peer.clients) ws.terminate();peer.close();});
+  const calls=[];
+  peer.on('connection',ws=>login(ws,calls));
+  const first=await api('health');
+  const connected=once(peer,'connection');
+  await api('connect',{...prefs,url:'ws://127.0.0.1:'+peer.address().port+'/'});
+  const [ws]=await connected;
+  await until(s=>s.phase==='online');
+  await api('send-mode',{enabled:true});
+  const hold=cwd+'/hold-main';
+  writeFileSync(hold,'1');
+  try {
+    ws.send(event(101));
+    await until(()=>existsSync(cwd+'/working'));
+    assert.equal((await raw('restart',{})).status,202);
+    const during=await api('health');
+    assert.equal(during.runtime.phase,'draining');
+    assert.equal(during.instanceId,first.instanceId);
+    assert.equal((await fetch(url)).status,200);
+    assert.equal((await api()).runtimeOnly,true);
+    assert.equal((await raw('restart',{})).status,409);
+    assert.equal((await raw('connect',prefs)).status,503);
+    ws.send(event(102));
+    await delay(60);
+    assert.equal(calls.filter(c=>c.action==='send_group_msg').length,0);
+  } finally {rmSync(hold,{force:true});}
+  const next=await newInstance(api,first.instanceId);
+  assert.equal(next.runtime.controlId,first.runtime.controlId);
+  assert.equal(next.runtime.phase,'ready');
+  assert.equal(proc.exitCode,null);
+  assert.equal(calls.filter(c=>c.action==='send_group_msg').length,1);
+  const rows=readFileSync(cwd+'/fixture-requests','utf8').trim().split('\n').map(line=>JSON.parse(line));
+  assert.deepEqual(rows.map(row=>row.role),['interest','main']);
+});
+
+test('a crashed Bot Worker is replaced automatically while Web Control retains its port and diagnostics',async t=>{
+  const {cwd,api,url,proc}=await instance(t,['--pi','--onebot-send'],'supervisor');
+  const first=await api('health');
+  const pid=()=>Number(readFileSync(cwd+'/runtime.pid','utf8'));
+  const old=pid();
+  assert.ok(old>1 && old!==proc.pid && old!==process.pid);
+  process.kill(old,'SIGKILL');
+  for(let i=0;i<100 && (await api('health')).runtime.phase==='ready';i++)await delay(10);
+  const offline=await api();
+  assert.equal(offline.runtimeOnly,true);
+  assert.equal(offline.modelReady,false);
+  assert.equal((await fetch(new URL('app.js',url))).status,200);
+  const next=await newInstance(api,first.instanceId);
+  assert.notEqual(pid(),old);
+  assert.equal(first.runtime.controlId,next.runtime.controlId);
+  assert.ok(next.runtime.events.some(e=>e.text.includes('自动重试')));
+  assert.equal(next.modelReady,true);
+  assert.equal(proc.exitCode,null);
+});
+
+test('a malformed runtime configuration leaves the console available for a manual retry without leaking its contents',async t=>{
+  const {cwd,api,raw,url}=await instance(t);
+  const before=await api('health');
+  const file=cwd+'/config/harness.json';
+  const config=readFileSync(file,'utf8');
+  writeFileSync(file,'{"private-fixture-secret":');
+  assert.equal((await raw('restart',{})).status,202);
+  let state;
+  for(let i=0;i<150;i++) {
+    state=await api();
+    if (state.runtime.phase==='backoff') break;
+    await delay(25);
+  }
+  assert.equal(state.runtime.phase,'backoff');
+  assert.equal(state.canRestart,true);
+  assert.equal(state.instanceId,before.instanceId);
+  assert.doesNotMatch(JSON.stringify(state),/private-fixture-secret/);
+  assert.equal((await fetch(url)).status,200);
+  writeFileSync(file,config);
+  assert.equal((await raw('restart',{})).status,202);
+  const restored=await newInstance(api,before.instanceId);
+  assert.equal(restored.runtime.controlId,before.runtime.controlId);
+  assert.equal((await api()).phase,'idle');
+});
+
+test('a POST started before worker handover cannot write to the replacement',async t=>{
+  const {api,url,raw,cwd}=await instance(t);
+  const initial=await api('health');
+  const input=JSON.stringify(prefs);
+  const request=httpRequest(new URL('/api/save',url),{
+    method:'POST',agent:false,
+    headers:{Origin:new URL(url).origin,'X-Pot':'admin','Content-Type':'application/json',
+      'Content-Length':Buffer.byteLength(input),Expect:'100-continue'},
+  });
+  t.after(()=>request.destroy());
+  const ready=once(request,'continue');
+  const response=once(request,'response');
+  request.flushHeaders();
+  await ready;
+  request.write(input.slice(0,12));
+  assert.equal((await raw('restart',{})).status,202);
+  const current=await newInstance(api,initial.instanceId);
+  assert.equal(current.runtime.controlId,initial.runtime.controlId);
+  request.end(input.slice(12));
+  const [res]=await response;
+  res.resume();
+  assert.equal(res.statusCode,409);
+  assert.equal(existsSync(cwd+'/config/admin.local.json'),false);
 });

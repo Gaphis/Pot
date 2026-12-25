@@ -186,13 +186,14 @@ export function memberPanel({ act }, { scopeTitle }) {
     $('memberPreferences').replaceChildren();
     $('facts').replaceChildren();
   };
+  $('botCandidates').onchange = showMembers;
   function showMembers() {
     const rows = state.members?.rows ?? [];
     const warning = state.members?.warning;
     $('members').hidden = !state.official || (!rows.length && !warning);
     const named = rows.filter((r) => r.card || r.username).length;
     $('memberStatus').textContent = '发言者 · ' + rows.length + ' 人 · 已知名称 ' + named + ' 人';
-    $('memberHint').textContent = warning || '按会话单独统计。名称来自 QQ 消息，缺少资料时使用短 ID。';
+    $('memberHint').textContent = warning || '机器人线索仅供人工核对。确认后把成员短 ID 填入 config/repeat.local.json 的 ignoredMembers，重启后生效。';
     if ($('members').hidden || !$('members').open) return;
     const table = document.createElement('table');
     const header = table.createTHead().insertRow();
@@ -206,17 +207,25 @@ export function memberPanel({ act }, { scopeTitle }) {
       '头像字段',
       '发言数',
       '历史名称',
+      '复读排查',
     ]) {
       header.append(element('th', title));
     }
     const body = table.createTBody();
     const role = { owner: '群主', admin: '管理员', member: '成员' };
     for (const r of rows) {
-      const tr = body.insertRow();
-      tr.insertCell().textContent = scopeTitle(r.scope);
-      tr.insertCell().textContent = [r.card, r.username].filter(Boolean).join(' / ') || '—';
       const d = rooms.get(r.scope);
       const profile = profiles.get(memberKey(r.scope, r.id));
+      const nameHint = [r.card,r.username,...r.aliases].some(n=>n && /(?:机器人|自动回复|bot$|\bbot\b)/iu.test(n));
+      const hint = r.repeatExcluded ? '已手动排除' : profile?.botCandidate ? '画像提示，待核实' :
+        nameHint ? '名称提示，待核实' : '';
+      if ($('botCandidates').checked && !hint) continue;
+      const tr = body.insertRow();
+      const scope = tr.insertCell();
+      scope.textContent = scopeTitle(r.scope);
+      scope.title = '复读配置中的群标识 ' + r.scope;
+      if ($('botCandidates').checked) scope.append(element('code',' ' + r.scope));
+      tr.insertCell().textContent = [r.card, r.username].filter(Boolean).join(' / ') || '—';
       const cell = tr.insertCell();
       if (profile)
         cell.append(
@@ -241,7 +250,7 @@ export function memberPanel({ act }, { scopeTitle }) {
           ),
         );
       else access.textContent = '—';
-      for (const v of [role[r.role], r.avatar ? '有' : null, r.count, r.aliases.join('、')])
+      for (const v of [role[r.role], r.avatar ? '有' : null, r.count, r.aliases.join('、'), hint])
         tr.insertCell().textContent = v || '—';
     }
     $('memberTable').replaceChildren(table);

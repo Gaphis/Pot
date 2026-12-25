@@ -21,7 +21,7 @@ export const decisionSchema = z.strictObject({
   interestScore: z.int().min(0).max(10).optional().catch(undefined),
   continueFrom: z.string().min(1).max(64).optional().catch(undefined),
   topicProgress: z.enum(['new', 'repeat']).optional().catch(undefined),
-  needRag: z.boolean(),
+  needRag: z.boolean().default(false),
   reason: z.enum(reasons).optional().catch(undefined),
 });
 export const answerSchema = z.strictObject({

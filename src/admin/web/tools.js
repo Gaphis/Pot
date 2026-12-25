@@ -3,6 +3,7 @@ import { $, element } from './dom.js';
 const titles = {
   schedule_create:'创建定时任务',schedule_list:'查询定时任务',schedule_update:'修改定时任务',
   schedule_cancel:'取消定时任务',schedule_result:'查询执行结果',reply_voice:'语音回复',
+  parse_share_card:'分享卡片解析',
   history_exact:'群记录 · 时间和成员',history_fuzzy:'群记录 · 模糊检索',
   draw:'绘图',web_research:'联网检索',inspect_image:'原图补查',recall_memory:'查阅记忆',confirm_lookup:'低兴趣查询确认',
 };

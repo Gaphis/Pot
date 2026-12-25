@@ -4,7 +4,7 @@ import { parseArgs } from 'node:util';
 
 // The control client never reads a PID file, login data or provider credentials.
 async function call(port:number,restart:boolean) {
-  return new Promise<{id:string;ready:boolean}>((resolve,reject)=>{
+  return new Promise<{id:string;ready:boolean;running:boolean}>((resolve,reject)=>{
     const req=request({
       hostname:'127.0.0.1',port,agent:false,signal:AbortSignal.timeout(3000),
       method:restart?'POST':'GET',path:restart?'/api/restart':'/api/health',
@@ -22,7 +22,7 @@ async function call(port:number,restart:boolean) {
           const result=JSON.parse(data);
           if(res.statusCode!==(restart?202:200) || typeof result.instanceId!=='string' ||
             (restart && result.restarting!==true))throw new Error('Unexpected response');
-          resolve({id:result.instanceId,ready:result.modelReady===true});
+          resolve({id:result.instanceId,ready:result.modelReady===true,running:!result.runtime || result.runtime.phase==='ready'});
         } catch(err){reject(err);}
       });
     });
@@ -37,16 +37,16 @@ async function restart() {
   if(!Number.isInteger(port)||port<1||port>65535)throw new Error('端口必须在 1 到 65535 之间。');
   const previous=await call(port,true).catch(()=>undefined);
   if(!previous)throw new Error('未能确认 Pot 接受重启请求，请检查端口和服务版本。');
-  const deadline=Date.now()+30000;
+  const deadline=Date.now()+65000;
   while(Date.now()<deadline){
     await delay(250);
     const current=await call(port,false).catch(()=>undefined);
-    if(current && current.id!==previous.id){
+    if(current?.running && current.id!==previous.id){
       console.log('Pot 已重启 · http://127.0.0.1:'+port+'/ · '+(current.ready?'模型已配置':'模型未配置'));
       return;
     }
   }
-  throw new Error('重启请求已接受，30 秒内未确认新实例就绪。请检查启动终端。');
+  throw new Error('重启请求已接受，65 秒内未确认新实例就绪。请检查启动终端。');
 }
 
 restart().catch(err=>{console.error(err.message);process.exitCode=1;});

@@ -32,10 +32,12 @@ export interface ContextInput {
   profile?: string;
   detail?: Detail;
   profileEnabled?: boolean;
+  ragEnabled?: boolean;
   recentTopics?: TopicOption[];
   detailEnabled?: boolean;
   imageOptions?: ImageOption[];
   webEnabled?: boolean;
+  shareEnabled?: boolean;
   researchEnabled?: boolean;
   directResearchOnly?: boolean;
   scheduleEnabled?: boolean;

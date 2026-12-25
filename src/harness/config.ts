@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { repeatSettings } from './repeat-settings.js';
 import { configSchema, personaSchema } from './contracts.js';
 import {z} from 'zod';
 
@@ -25,6 +26,7 @@ export function initLocalConfig(folder: string) {
   createMissing(resolve(folder, 'onebot.json'), {
     url: 'ws://127.0.0.1:6700/', selfId: '', groups: [], friends: [],
   });
+  createMissing(resolve(folder, 'repeat.local.json'), repeatSettings.parse({}));
   createMissing(resolve(folder, 'voice.local.json'), {enabled:false, provider:'qwen3-tts', profiles:{}, port:8091, voice:'', timeoutSeconds:60});
   createMissing(resolve(folder, 'search.local.json'), {searxng:null});
   createMissing(resolve(folder, 'qq-network.json'), { proxy: 'direct' });
@@ -66,6 +68,12 @@ export function loadConfig(path: string | URL) {
     initLocalConfig(folder);
   }
   const { personaFile, ...settings } = JSON.parse(readFileSync(path, 'utf8'));
+  const repeatFile=resolve(folder,'repeat.local.json');
+  if (basename(file)==='harness.json' && existsSync(repeatFile)) {
+    const stat=lstatSync(repeatFile);
+    if (!stat.isFile() || stat.size>262144) throw new Error('Invalid repeat configuration.');
+    settings.repeat=JSON.parse(readFileSync(repeatFile,'utf8'));
+  }
   if (personaFile === undefined) return configSchema.parse(settings);
   return configSchema.parse({ ...settings, ...readPersonality(file).card });
 }

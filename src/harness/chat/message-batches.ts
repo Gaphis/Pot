@@ -38,7 +38,7 @@ export class MessageBatches {
   constructor(
     private readonly config: Pick<
       Config,
-      'participation' | 'windowMs' | 'directWindowMs' | 'maxDirectWaitMs' | 'maxWaitMs' | 'maxBatch' | 'recentMessages' | 'scheduling' | 'tools'
+      'participation' | 'repeat' | 'windowMs' | 'directWindowMs' | 'maxDirectWaitMs' | 'maxWaitMs' | 'maxBatch' | 'recentMessages' | 'scheduling' | 'tools'
     >,
     private readonly ports: BatchPorts,
     private readonly history: Pick<Conversations, 'recent' | 'position'>,
@@ -50,7 +50,7 @@ export class MessageBatches {
       if (this.scheduler.pendingCount >= maxWaiting) this.overloaded(group, items.length);
       else this.enqueue(kind, items, final, true);
     });
-    this.repeater = new GroupRepeater(ports.repeatImage, config.participation?.quiet);
+    this.repeater = new GroupRepeater(ports.repeatImage, config.participation?.quiet, config.repeat);
     this.scheduler = new Scheduler((task) => {
       if (
         task.kind === 'batch' &&
@@ -131,7 +131,7 @@ export class MessageBatches {
       this.windows.set(groupId, window);
     }
     window.triggers.push({ message, previous });
-    if ((previous && previous.userId !== userId) || window.triggers.length >= this.config.maxBatch) {
+    if ((previous && previous.userId !== userId && this.repeater.ready(groupId)) || window.triggers.length >= this.config.maxBatch) {
       return { status: 'queued', taskId: this.flushGroup(groupId) };
     }
     return { status: 'buffered' };
@@ -204,8 +204,12 @@ export class MessageBatches {
         this.repeated.add(item.message);
         if (reply !== 'continued' && this.ports.gateOnly?.(groupId) === undefined) {
           await this.ports.output.send(reply, signal);
+          this.repeater.delivered(groupId);
           work.repeated = true;
         }
+      }
+      for (const {message} of work.items) {
+        if (this.repeater.covered(message)) this.repeated.add(message);
       }
       // If one speaker repeated the text before another joined, the earlier
       // copies belong to the same run. Never infer image equality from a caption.

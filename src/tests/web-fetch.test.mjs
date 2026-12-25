@@ -63,7 +63,7 @@ test('WebFetch accepts identical media types but rejects ambiguous repeated page
 
 test('URLs, address classes, redirects, deadlines and payload limits are enforced before returning content',async()=>{
   for(const bad of ['file:///etc/passwd','http://127.0.0.1','http://[::1]','https://localhost/',
-    'https://internal.local/','https://example.org:8443/','https://user:pass@example.org/',
+    'https://internal.local/','https://example.org:9443/','https://user:pass@example.org/',
     url+'?token=hidden','https://multimedia.nt.qq.com.cn/download?rkey=demo']){
     await assert.rejects(webFetch({url:bad},signal(),()=>assert.fail()),{code:'WEBFETCH_BLOCKED'});
     assert.equal(requestSchema.safeParse({id:'1',method:'webfetch',params:{url:bad}}).success,false);
@@ -417,20 +417,26 @@ test('real WebFetch sockets pin DNS through CONNECT, recheck redirects, respect 
   assert.equal((await webFetch({url:'http://bypass.example.org/'},signal())).content,'direct');
   assert.deepEqual(connections,Array(5).fill('1.1.1.1:80'));
   assert.deepEqual(hosts.slice(-2),['mixed.example.org','bypass.example.org']);
+  await webFetch({url:'http://docs.example.org:8080/zip'},signal());
+  assert.equal(connections.at(-1),'1.1.1.1:8080');
+  process.env.no_proxy='docs.example.org:8080';
+  assert.equal((await webFetch({url:'http://docs.example.org:8080/plain'},signal())).content,'direct');
+  assert.equal(connections.length,6);
 });
 
 test('HTTPS through a local WebFetch proxy preserves TLS SNI and Host without forwarding proxy credentials',
   {timeout:5000},async t=>{
   const fixture=await localTls(t,(req,res)=>{
     assert.equal(req.socket.servername,'docs.example.org');
-    assert.equal(req.headers.host,'docs.example.org');
+    assert.equal(req.headers.host,req.url==='/alt'?'docs.example.org:8443':'docs.example.org');
     assert.equal(req.headers['proxy-authorization'],undefined);
     res.writeHead(200,{'content-type':'text/plain'}).end('trusted page');
   });
   if(!fixture)return;
   const proxy=http.createServer();
+  let nextPort='443';
   proxy.on('connect',(req,client)=>{
-    assert.equal(req.url,'1.1.1.1:443');
+    assert.equal(req.url,nextPort==='8443'?'1.1.1.1:8443':'1.1.1.1:443');
     assert.ok(req.headers['proxy-authorization']);
     const upstream=net.connect(fixture.server.address().port,'127.0.0.1',()=>{
       client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
@@ -454,6 +460,8 @@ test('HTTPS through a local WebFetch proxy preserves TLS SNI and Host without fo
   t.after(()=>{mocked.mock.restore();syncBuiltinESMExports();});
   const result=await webFetch({url:'https://docs.example.org/test',timeout:2},signal());
   assert.equal(result.content,'trusted page');
+  nextPort='8443';
+  assert.equal((await webFetch({url:'https://docs.example.org:8443/alt',timeout:2},signal())).content,'trusted page');
   const socks=net.createServer(socket=>{
     socket.once('data',()=>{
       socket.write(Buffer.from([5,0]));
@@ -520,4 +528,17 @@ test('ALL_PROXY SOCKS5 keeps the checked address and HTTP host, and rejects priv
   process.env.ALL_PROXY='socks4://127.0.0.1:'+server.address().port;
   await assert.rejects(page('docs.example.org'),{code:'WEBFETCH_PROXY'});
   assert.deepEqual(requests,Array(3).fill([5,1,0,1,1,1,1,1,0,80]));
+});
+
+test('only supported alternate ports and literal public documentation filters pass URL checks',async()=>{
+  for(const tail of ['?code=ERR_ACCESS_DENIED','?auth=oauth&code=404','?code=HTTP_NOT_FOUND','?page=3&auth=basic']){
+    const result=await webFetch({url:url+tail},signal(),async()=>response('public'));
+    assert.equal(result.url,url+tail);
+  }
+  for (const raw of ['https://example.org:8443/test','http://example.org:8080/test'])
+    assert.equal((await webFetch({url:raw},signal(),async()=>response('valid'))).url,raw);
+  for (const bad of ['http://example.org:8443/','https://example.org:8080/',url+'?code=304abcdef',
+      url+'?auth=oauth&auth=private',url+'?code=404&code=secret',url+'?code=ERR_FOO&access_token=private',
+      url+'?auth=oauth%26ticket%3Dsecret',url+'?api_key=test',url+'?%63ode=private',url+'?key=123'])
+    await assert.rejects(webFetch({url:bad},signal(),async()=>assert.fail('blocked before network')),{code:'WEBFETCH_BLOCKED'});
 });

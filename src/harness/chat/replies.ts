@@ -13,7 +13,7 @@ import type { Retrieval } from './retrieval.js';
 import type { ScheduledReplies } from './scheduled-replies.js';
 import type { Outcome } from '../scheduler.js';
 
-type ReplyPorts = Pick<HarnessPorts, 'models' | 'output' | 'schedules' | 'tools' | 'voice' | 'onVoiceFallback'>;
+type ReplyPorts = Pick<HarnessPorts, 'models' | 'output' | 'readCard' | 'researchAvailable' | 'schedules' | 'tools' | 'voice' | 'onVoiceFallback'>;
 export class ChatReplies {
   constructor(
     private readonly ports: ReplyPorts,
@@ -28,6 +28,7 @@ export class ChatReplies {
     const { context, last } = turn;
     const { userId } = last;
     context.tools = this.ports.tools;
+    context.shareEnabled = !!this.ports.readCard && this.ports.researchAvailable?.(true)!==false;
     context.voiceEnabled = !!this.ports.voice && this.ports.voice.available?.() !== false && /^qq:[^:]+:(group|friend):/.test(last.groupId);
     context.scheduleEnabled =
       context.scheduleEnabled &&
@@ -128,7 +129,7 @@ export class ChatReplies {
       return answer;
     };
 
-    const { name, delegate, eligible, gather, historyTool } = this.retrieval.plan(
+    const { name, delegate, eligible, gather, historyTool, cardTool } = this.retrieval.plan(
       turn,
       { history, send, ask: askMain },
       signal,
@@ -152,6 +153,7 @@ export class ChatReplies {
     const active=()=>allowed() && invocation.active();
     const actions: Partial<MainActions> = {
       history:historyTool,
+      card:cardTool,
       lookup:ack=>delegate(name+'查询',ack),
       schedule:async tool=>{
         const sender=context.triggers[tool.source];

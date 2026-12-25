@@ -50,13 +50,14 @@ export function systemPanels({ act }, { labelText }) {
     const direct = data.proxy === 'direct';
     $('proxy').textContent = direct ? 'QQ 直连' : 'QQ 代理';
     $('netMode').textContent = direct ? '直连 · 忽略 WSL 环境代理' : '指定代理 · ' + data.proxy;
+    const logs = [...data.entries.log, ...(data.runtime?.events ?? [])].sort((a,b)=>b.time-a.time);
     $('logs').replaceChildren(
-      ...data.entries.log.toReversed().map((e) => {
+      ...logs.map((e) => {
         const p = element('p', '');
         p.append(element('code', stamp(e.time)), element('span', labelText(e.text)));
         return p;
       }),
     );
-    if (!data.entries.log.length) $('logs').append(element('p', '暂无日志'));
+    if (!logs.length) $('logs').append(element('p', '暂无日志'));
   };
 }

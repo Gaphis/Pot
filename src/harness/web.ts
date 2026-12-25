@@ -1,4 +1,5 @@
-import { BridgeError, publicPage, webQuery, webResults, type WebResult, type WebLink, type WebFetchResult } from '../bridge/protocol.js';
+import { parseShareCard } from './share-card.js';
+import { BridgeError, type WebFetchTask, publicPage, webQuery, webResults, type WebResult, type WebLink, type WebFetchResult } from '../bridge/protocol.js';
 
 export interface WebProvider {
   search(query:string, signal:AbortSignal):Promise<WebResult[]>;
@@ -19,7 +20,7 @@ export type WebStage = 'search'|'fetch'|'summary';
 export type WebProgress = {stage:WebStage; candidates:number; attempted:number; pages:number};
 export interface ResearchTools {
   search?: (prompt:string,signal:AbortSignal,progress:()=>void)=>Promise<WebLink[]>;
-  fetch: (url:string,signal:AbortSignal)=>Promise<WebFetchResult>;
+  fetch: (url:string,signal:AbortSignal, options?:Pick<WebFetchTask,'format'|'allowedHosts'>)=>Promise<WebFetchResult>;
   summarize: (prompt:string,pages:WebFetchResult[],signal:AbortSignal,progress:()=>void)=>Promise<string>;
 }
 
@@ -29,6 +30,12 @@ export class WebAgent {
   readonly stats={calls:0,searches:0,fetches:0,found:0,partial:0,empty:0,failed:0,blocked:0,cancelled:0};
   constructor(private readonly tools:(scope:string)=>ResearchTools|undefined,
       readonly providerIds:()=>string[]=()=>[],readonly available:(direct?:boolean)=>boolean=()=>true) {}
+
+  async readCard(scope:string,url:string,signal:AbortSignal) {
+    const tools=this.tools(scope);
+    if (!tools) throw new BridgeError('SEARCH_DISABLED','Page fetcher unavailable.');
+    return parseShareCard(url,tools.fetch,signal);
+  }
 
   async run(scope:string,task:ResearchTask,signal:AbortSignal,allowed:()=>boolean,
       report:(result:SearchLog)=>void, notify?:(progress:WebProgress)=>void):Promise<WebEvidence> {

@@ -1,4 +1,5 @@
-import { createHash } from 'node:crypto';
+import { ruleFor,type RepeatSettings } from '../harness/repeat-settings.js';
+import { idFor,memberKey } from '../harness/member-id.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { z } from 'zod';
 import type { QQSender } from '../plugin/qq/gateway.js';
@@ -16,8 +17,7 @@ const member = z.object({
 });
 const saved = z.object({version:z.literal(1),members:z.array(member)});
 type Member = z.infer<typeof member>;
-export const memberKey = (groupId:string,userId:string) => createHash('sha256').update(JSON.stringify([groupId,userId])).digest('hex');
-export const idFor = (key: string) => '#' + Buffer.from(key,'hex').toString('base64url').slice(0,12);
+export { idFor,memberKey };
 
 // Store only scoped digests and the fields supplied by QQ. Do not derive identities from
 // quoted messages, free text, an @ target, an image or a matching nickname in another group.
@@ -26,7 +26,7 @@ export class MemberDirectory {
   private readonly writer?: JsonWriter;
   private warning = '';
 
-  constructor(file:string, private readonly capacity=10000, changed=()=>{}) {
+  constructor(file:string, private readonly capacity=10000, changed=()=>{}, private readonly repeat?:RepeatSettings) {
     if (!Number.isSafeInteger(capacity) || capacity < 1) throw new RangeError('Invalid member capacity.');
     if (existsSync(file)) {
       try {
@@ -86,10 +86,13 @@ export class MemberDirectory {
   }
 
   private visible(groups:string[]) {
-    const scopes = new Set(groups.map(recognitionScope));
+    const scopes = new Map(groups.map(group=>[recognitionScope(group),this.repeat && ruleFor(this.repeat,group)]));
     return [...this.members.values()].filter(m=>scopes.has(m.scope))
       .sort((a,b)=>b.lastSeen-a.lastSeen)
-      .map(({key,...fields})=>({id:idFor(key),...fields}));
+      .map(({key,...fields})=>{
+        const id=idFor(key);
+        return {id,...fields,...(scopes.get(fields.scope)?.excludesId(id) && {repeatExcluded:true})};
+      });
   }
 
   snapshot(groups:string[]) {

@@ -29,7 +29,7 @@ export function publicAddress(address: string) {
 // Match exclusions against the requested hostname, never against its pinned IP.
 function proxyFor(url: URL) {
   const env = process.env;
-  const port = url.protocol === 'https:' ? '443' : '80';
+  const port = url.port || (url.protocol === 'https:' ? '443' : '80');
   const excluded = (env.no_proxy ?? env.NO_PROXY ?? '').toLowerCase().split(/[,\s]+/);
   for (const pattern of excluded) {
     const [name, targetPort] = pattern.split(':');
@@ -114,7 +114,7 @@ async function getPage(url: URL, signal: AbortSignal): Promise<Page> {
     : new client.Agent(direct);
   return new Promise<Page>((resolve, reject) => {
     const req = client.get({
-      hostname: address, servername: url.hostname, port: url.protocol === 'https:' ? 443 : 80,
+      hostname: address, servername: url.hostname, port: url.port ? Number(url.port) : url.protocol === 'https:' ? 443 : 80,
       path: url.pathname + url.search, agent, signal, maxHeaderSize,
       headers,
     }, resolve);
@@ -198,6 +198,8 @@ export async function webFetch(input: WebFetchTask, signal: AbortSignal, get = g
   try {
     for (let hops=0; hops<=4; hops++) {
       deadline.throwIfAborted();
+      if (parsed.data.allowedHosts && (!parsed.data.allowedHosts.includes(url.hostname) ||
+          url.protocol!=='https:' || url.port)) throw blocked();
       const res = await get(url,deadline);
       try {
         const status = res.statusCode ?? 0;

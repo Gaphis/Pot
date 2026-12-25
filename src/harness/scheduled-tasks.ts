@@ -37,6 +37,7 @@ function origin(m:Sender,due:number){
 export class ScheduledTasks {
   private db?:DatabaseSync;
   private timer?:NodeJS.Timeout;
+  private paused=false;
   private targets=new Map<string,string>();
   private runner?:TimedRunner;
   private readonly running=new Map<string,{controller:AbortController;scope:string;kind:TimedJob['kind'];done:Promise<void>}>();
@@ -252,8 +253,16 @@ export class ScheduledTasks {
     return rows.filter(row=>this.canStart(row));
   }
 
+  // Do not claim a new occurrence during handover. Already claimed jobs
+  // keep their original transport and are allowed to finish.
+  pause() {
+    this.paused=true;
+    clearTimeout(this.timer);
+  }
+
   private arm(){
     clearTimeout(this.timer);
+    if(this.paused)return;
     if(this.running.size>=4)return;
     try{
       const next=this.pending()[0]?.due;
@@ -265,6 +274,7 @@ export class ScheduledTasks {
 
   tick(){
     clearTimeout(this.timer);
+    if(this.paused)return;
     try{
       const now=Date.now();
       for(const item of this.pending()){

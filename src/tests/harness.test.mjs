@@ -37,6 +37,10 @@ test('first launch creates empty local settings without overwriting personal dat
   assert.equal(read('onebot.json').selfId, '');
   assert.deepEqual(read('comfyui.json').models, {});
   assert.equal(read('qq-network.json').proxy, 'direct');
+  assert.deepEqual(read('repeat.local.json'),{enabled:true,minMembers:2,cooldownSeconds:0,ignoredMembers:[],groups:{}});
+  writeFileSync(join(dir,'repeat.local.json'),JSON.stringify({minMembers:3,cooldownSeconds:20}));
+  assert.equal(loadConfig(config).repeat.minMembers,3);
+  assert.equal(loadConfig(config).repeat.cooldownSeconds,20);
   writeFileSync(join(dir, 'onebot.json'), '{"selfId":"12345"}');
   writeFileSync(local, JSON.stringify({ persona: 'local fixture' }));
   assert.equal(loadConfig(config).persona, 'local fixture');
@@ -487,4 +491,37 @@ test('structured model output accepts one fenced object and keeps strict field v
   for(const bad of [fence('{"text":42}'),fence('{"text":"x","other":1}'),'extra'+fence('{"text":"x"}')]){
     assert.throws(()=>structured(bad,answerSchema),{code:'INVALID_MODEL_OUTPUT'});
   }
+});
+
+test('gate drops needRag with no eligible backend and can still delegate when this room gets evidence',async()=>{
+  const {bot,knowledge,calls,config}=fixture({respond:r=>{
+    if (r.role==='interest') return {text:JSON.stringify({reply:true,reason:'直接请求',
+      ...(r.system.includes('needRag') ? {needRag:true} : {})})};
+    if (r.role==='rag')return {text:'星图'};
+  }});
+  knowledge.facts.set('other',[{text:'星图',sourceIds:['outside']}]);
+  bot.receive(direct('initial','能查一下吗'));
+  await bot.flush();
+  assert.doesNotMatch(calls[0].system,/needRag/);
+  assert.deepEqual(calls.map(c=>c.role),['interest','main']);
+  knowledge.facts.set('a',[{text:'星图',sourceIds:['source']}]);
+  bot.receive(direct('lookup','查星图'));
+  await bot.flush();
+  assert.match(calls[2].system,/needRag/);
+  assert.deepEqual(calls.slice(2).map(c=>c.role),['interest','rag','main']);
+  config.tools.disabled.push('recall_memory');
+  bot.receive(direct('disabled','再查一下'));
+  await bot.flush();
+  assert.doesNotMatch(calls.at(-2).system,/needRag/);
+  assert.deepEqual(calls.slice(-2).map(c=>c.role),['interest','main']);
+});
+
+test('an unsolicited legacy needRag flag cannot create a lookup or acknowledgement without a backend',async()=>{
+  const {bot,replies,calls}=fixture({ports:{search:undefined},respond:r=>r.role==='interest'?gate(true,'直接请求',true):undefined});
+  bot.receive(direct('nothing','问候'));
+  await bot.flush();
+  assert.doesNotMatch(calls[0].system,/needRag/);
+  assert.deepEqual(calls.map(c=>c.role),['interest','main']);
+  assert.equal(replies.length,1);
+  assert.equal(replies[0].sequence,undefined);
 });
