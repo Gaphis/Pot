@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { hash } from '../../bin/shared/storage.js';
 import { Controller } from '../../bin/admin/controller.js';
 import { ImageCache } from '../../bin/admin/images.js';
 import { idFor,memberKey } from '../../bin/harness/member-id.js';
@@ -245,7 +246,7 @@ test('QQ controller repeats the original sticker despite different CDN tokens, w
   t.mock.method(QQGateway.prototype,'start',async function(){hooks=this.hooks; hooks.online('test');});
   t.mock.method(QQGateway.prototype,'send',async r=>{sent.push(r);return {id:'delivered'};});
   const panel=new Controller(config,join(dir,'admin.local.json'),models,true,'ws://127.0.0.1:6700',false,cache);
-  t.after(async()=>{await panel.disconnect();cache.close();rmSync(dir,{recursive:true,force:true});});
+  t.after(async()=>{await panel.shutdown();cache.close();rmSync(dir,{recursive:true,force:true});});
   await panel.action('qq-connect',{appId:'123',appSecret:'local-test-only'});
   await panel.action('qq-access',{groups:['G1'],friends:[],gateGroups:[]});
   await panel.action('send-mode',{enabled:true});
@@ -256,6 +257,11 @@ test('QQ controller repeats the original sticker despite different CDN tokens, w
     hooks.receive(event.peer,event.message,event.images,event.sender);
   }
   await panel.live.flush();
+  await panel.chat.stickers.idle();
+  const {items}=panel.stickers.list({scope:hash(groupId)});
+  assert.equal(items.length,1);
+  assert.equal(items[0].seen,3);
+  assert.equal(items[0].uses,1);
   assert.deepEqual(downloads,['A.0','B.0','C.0']);
   assert.equal(calls.length,0);
   assert.equal(sent.length,1);

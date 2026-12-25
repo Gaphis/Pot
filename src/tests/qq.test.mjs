@@ -140,6 +140,11 @@ test('official handshake waits for READY, checks heartbeat and sends only a pass
     assert.equal(requests.at(-2).body.file_data,data.toString('base64'));
     assert.deepEqual(requests.at(-1).body,{msg_type:7,msg_id:'second',msg_seq:1,media:{file_info:'scoped-media-token'}});
   }
+  const sticker={digest:'a'.repeat(64),description:'开心'};
+  await gateway.send({...target,segments:[{type:'image',data:Buffer.from('GIF89a123456'),sticker}]},signal);
+  assert.equal(requests.at(-2).body.file_name,'sticker.gif');
+  assert.equal(requests.at(-1).body.msg_type,7);
+  assert.equal(requests.at(-1).body.content,undefined);
   await gateway.send({...target,repeat:true,segments:[{type:'text',text:'复读原文'}]},signal);
   assert.equal(requests.at(-1).body.content,'复读原文');
   await gateway.send({...target,repeat:true,segments:[{type:'text',text:'配文'},{type:'image',data:image}]},signal);

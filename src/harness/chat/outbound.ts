@@ -8,7 +8,8 @@ type Ports=Pick<HarnessPorts,'output'|'models'|'onReview'|'canReply'|'gateOnly'>
 const exposed=/(?:\b(?:sk-[\w-]{20,}|gh[pousr]_[\w-]{24,}|github_pat_[\w-]{20,})|-----BEGIN [\w ]*PRIVATE KEY-----|\bBearer\s+[\w./+=-]{16,}|(?:access_token|api[_-]?key|app_secret|rkey)\s*[=:]\s*[\w./+=-]{12,})/i;
 
 function outgoingText(segments:Segment[]) {
-  return segments.map(s=>s.type==='text' ? s.text : s.type==='voice' ? s.transcript ?? '' : '').join('');
+  return segments.map(s=>s.type==='text' ? s.text : s.type==='voice' ? s.transcript ?? '' :
+    s.type==='image' && s.sticker ? '〔表情包描述〕'+s.sticker.description : '').join('');
 }
 
 async function review(ports:Ports, text:string, signal:AbortSignal):Promise<ReviewVerdict|'unavailable'> {

@@ -13,6 +13,7 @@ import { usagePanel } from './usage.js';
 import { setupNavigation } from './navigation.js';
 import { dashboard } from './dashboard.js';
 import { interestPanel } from './interest.js';
+import { stickerPanel } from './stickers.js';
 import { restartPanel } from './reboot.js';
 
 decorate();
@@ -26,6 +27,7 @@ $('runtimePi').onclick = () => $('piOpen').click();
 const overview = dashboard(labels);
 const members = memberPanel(client, labels);
 const tools = toolPanel(client,labels);
+const stickers = stickerPanel(client,labels);
 const pages = {
   tasks: data => showScheduledTasks(data, labels),
   // A compact response may still arrive after navigation. Keep the last
@@ -45,6 +47,7 @@ function update(data, init) {
   document.body.classList.toggle('runtime-down',down);
   $('runtimeNotice').hidden = !down;
   if (down) {
+    stickers();
     latest = undefined;
     const runtime = data.runtime;
     $('runtimeTitle').textContent = {
@@ -63,6 +66,7 @@ function update(data, init) {
   }
   latest = data;
   labels.refresh(data.dialogues);
+  stickers(data,active);
   connection(data, init);
   for (const render of globalPanels) render(data);
   // Mount once, then leave inactive tables and long transcripts alone.
@@ -75,6 +79,7 @@ function update(data, init) {
 setupNavigation(client, page => {
   active = page;
   if (!latest) return;
+  stickers(latest,page);
   if (page === 'sessions') void client.poll();
   pages[page]?.(latest);
   overview(latest);

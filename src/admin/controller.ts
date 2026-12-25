@@ -26,6 +26,7 @@ import { QQConnection } from './transport/qq.js';
 import { QQLoginStore } from './qq-login.js';
 import { Research } from './session/research.js';
 import { options, type ControllerOptions, type LegacyOptions } from './controller-options.js';
+import { StickerControl } from './stickers/control.js';
 import { ArchiveControl } from './archive-control.js';
 import { ToolSettings } from './tool-settings.js';
 import { InterestSettings } from './interest-settings.js';
@@ -47,6 +48,7 @@ export class Controller {
   private readonly qq: QQConnection;
   private readonly onebot: OneBotConnection;
   private readonly archives:ArchiveControl;
+  readonly stickers:StickerControl;
   private readonly handlers: Map<string, Action>;
   private readonly config: Config;
   private readonly interest: InterestSettings;
@@ -161,6 +163,8 @@ export class Controller {
       ()=>registry.providerChoices({voice,drawings:this.drawings,webAgent}),registry);
     this.archives=new ArchiveControl(config,configFile,this.chat,events,()=>this.closing);
     this.chat.archive.maintain();
+    this.stickers=new StickerControl(this.chat.stickers,()=>this.chat.archiveKeys());
+    this.chat.stickers.start();
     this.handlers = new Map<string, Action>(
       Object.entries({
         ...connectionActions(link, this.qq, this.onebot),
@@ -168,6 +172,7 @@ export class Controller {
         ...personalityActions(this.personality, this.members, connection, this.access, events),
         ...profile.actions,
         ...this.archives.actions,
+        ...this.stickers.actions,
         ...settingsActions(config,configFile,this.tools,this.interest,events),
       }),
     );
@@ -260,6 +265,7 @@ export class Controller {
     await this.mutations;
     this.chat.archive.stopMaintenance();
     await Promise.all([this.disconnect(), ...this.cleanups]);
+    await this.chat.stickers.close();
     await this.drawings.idle();
     await this.schedules.close();
     await this.meter.flush();

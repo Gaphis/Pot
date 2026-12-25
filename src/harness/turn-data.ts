@@ -44,6 +44,7 @@ export interface TurnData {
   followUp?: boolean;
   web?: WebEvidence;
   voiceEnabled?: boolean;
+  stickerEnabled?: boolean;
   drawEnabled?: boolean;
   unsupportedEdits?: number[];
   drawOptions?: { source: number; reference: DrawAccess['referenceKind'] | 'none' }[];

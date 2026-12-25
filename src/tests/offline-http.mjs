@@ -84,7 +84,9 @@ globalThis.fetch = async (url, options) => {
         throw Error('Missing JSON mode or unexpected chat tool');
       if(tools.includes('history_exact') || tools.includes('history_fuzzy')) {
         const schema=name=>body.tools.find(t=>t.function.name===name)?.function.parameters;
-        if(!['sender','from','to'].every(k=>schema('history_exact')?.required.includes(k)) ||
+        const exact=schema('history_exact');
+        if(!['from','to'].every(k=>exact?.required.includes(k)) || exact.required.includes('sender') ||
+            exact.properties.sender?.type!=='string' || exact.additionalProperties!==false ||
             !schema('history_fuzzy')?.required.includes('query') || schema('history_exact').properties.groupId)
           throw Error('Invalid history tool declarations');
       }

@@ -6,6 +6,7 @@ import type {
   ProfileStore,
   SearchBackend,
   VoiceProvider,
+  StickerProvider,
 } from './contracts.js';
 import type { imageSources, Detail, ImagePlan } from './image-query.js';
 import type { GateHistory, Timeline } from './gate-history.js';
@@ -29,6 +30,7 @@ export interface HarnessPorts {
   onlineSince?: () => number;
   output: OutputAdapter;
   voice?: VoiceProvider;
+  stickers?: StickerProvider;
   onVoiceFallback?: (group: string, reason: string) => void;
   repeatImage?: Original;
   messages?: MessageStore;

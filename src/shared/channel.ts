@@ -66,6 +66,7 @@ export const messageSchema = z.strictObject({
   unresolvedQuote:z.literal(true).optional(),
   // Normalization removed part of the original QQ message.
   noRepeat: z.literal(true).optional(),
+  sticker: z.literal(true).optional(),
   text: z.string().default(''), replyToId: messageId.optional(),
   // The inbound trigger behind a quoted, confirmed bot reply. Host routing only.
   quoteSourceId: messageId.optional(),
@@ -78,7 +79,7 @@ export type Message = z.infer<typeof messageSchema>;
 export type Segment =
   | { type: 'text'; text: string }
   | { type: 'asset'; asset: AssetRef }
-  | { type: 'image'; data: Buffer }
+  | { type: 'image'; data: Buffer; sticker?:{digest:string;description:string} }
   | { type: 'voice'; data: Buffer; transcript?: string };
 export type Reply = {
   groupId: string;

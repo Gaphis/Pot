@@ -76,6 +76,9 @@ const server = createServer({ requestTimeout: 10000, headersTimeout: 8000 }, asy
         kind:'state',full,version:same && typeof version==='string' ? version : undefined,cursor,
       }));
     }
+    const sticker=/^\/api\/stickers\/(global|[a-f0-9]{64})\/([a-f0-9]{64})$/.exec(path);
+    if (sticker && req.method==='GET')
+      return respond(await runtime.request({kind:'sticker',scope:sticker[1]!,digest:sticker[2]!}));
     const image=/^\/api\/images\/([a-f0-9]{64})$/.exec(path);
     if (image && req.method==='GET') return respond(await runtime.request({kind:'image',digest:image[1]!}));
     if (req.method !== 'POST' || req.headers.origin !== 'http://' + host ||
@@ -83,11 +86,12 @@ const server = createServer({ requestTimeout: 10000, headersTimeout: 8000 }, asy
     // A body uploaded across a restart cannot mutate the replacement.
     const generation=runtime.instanceId;
     const admitted=runtime.ready;
+    const limit=path==='/api/sticker-import' ? 12*1024*1024 : 16384;
     const chunks = [];
     let bytes = 0;
     for await (const chunk of req) {
       bytes += chunk.length;
-      if (bytes > 16384) return json(413, { error: '请求过大。' });
+      if (bytes > limit) return json(413, { error: '请求过大。' });
       chunks.push(chunk);
     }
     const body=JSON.parse(Buffer.concat(chunks).toString('utf8'));

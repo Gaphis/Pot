@@ -1,5 +1,5 @@
 import type { GateHistory } from '../gate-history.js';
-import type { Message, Segment, VoiceProvider } from '../contracts.js';
+import type { Message, Segment, VoiceProvider, StickerProvider } from '../contracts.js';
 import type { DrawAccess, DrawingRequest } from '../commands.js';
 import type { GroupArchive } from '../group-archive.js';
 import type { HistoryHit } from '../history-search.js';
@@ -10,7 +10,7 @@ import type { ScheduleTool } from '../timing.js';
 import type { ResearchTask, WebAgent } from '../web.js';
 import { invalidTool, type ToolOutcome, type ToolRegistry } from '../tools.js';
 
-type Send = (segments:Segment[], signal:AbortSignal, sequence?:1|2, replyToId?:string)=>Promise<void>;
+type Send = (segments:Segment[], signal:AbortSignal, sequence?:1|2, replyToId?:string,beforeDelivery?:()=>void)=>Promise<void>;
 interface ToolTurn {
   context:TurnData;
   last:Message;
@@ -42,6 +42,7 @@ export type ChatHost = LookupHost & {
   delegate:(name:string,ack:string,task?:ResearchTask)=>Promise<Outcome>;
   offer:string;
   voice?:VoiceProvider;
+  stickers?:StickerProvider;
   onVoiceFallback?:(group:string,reason:string)=>void;
   submitDrawing:(request:DrawingRequest,access:DrawAccess|undefined,signal:AbortSignal,timestamp:number,
     delivery:{ack:string;history:GateHistory;mode:'generate'|'edit';trackReply:ToolTurn['trackReply']})=>Promise<Outcome>;

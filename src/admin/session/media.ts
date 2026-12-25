@@ -22,6 +22,7 @@ export class SessionMedia {
     private readonly events: AdminEvents,
     private readonly current: () => Harness | undefined,
     private readonly allowedReply: (group: string) => boolean,
+    private readonly collect:(host:Harness,message:Message,bytes:Buffer,summary:string)=>void,
   ) {}
 
   prepare(host: Harness, sources: ImageSource[] | undefined, observing: boolean, views: ImageView[]) {
@@ -32,6 +33,8 @@ export class SessionMedia {
         .enrich(m, sources, signal, observing ? gateLabel(m.groupId) : undefined, (view) => {
           if (host !== this.current() || signal.aborted) return;
           this.events.addImage(views,view);
+        },(bytes,summary)=>{
+          if (!observing && !signal.aborted && host===this.current()) this.collect(host,m,bytes,summary);
         })
         .finally(() => this.pendingImages.delete(m));
   }
@@ -47,7 +50,12 @@ export class SessionMedia {
       this.pendingImages.get(message),
       signal,
     );
-    if (bytes) this.pendingImages.delete(message);
+    if (bytes) {
+      this.pendingImages.delete(message);
+      const host=this.current();
+      if (host && message.sticker && !signal.aborted)
+        this.collect(host,message,bytes,this.images?.cachedDrawing(message.groupId,bytes) ?? '');
+    }
     return bytes;
   }
 

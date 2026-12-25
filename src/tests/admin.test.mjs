@@ -859,6 +859,37 @@ test('a failed initial selection closes the real Pi provider and cannot keep res
   assert.throws(()=>process.kill(Number(pids[0]),0),{code:'ESRCH'});
 });
 
+test('sticker management persists hash-addressed files through worker IPC and restricts group access',async t=>{
+  const {cwd,api,raw}=await instance(t);
+  const sharp=createRequire(root+'bin/package.json')('sharp');
+  const original=await sharp({create:{width:96,height:80,channels:4,background:'#0055ff'}}).png().toBuffer();
+  const scope='global';
+  assert.equal((await raw('sticker-list',{scope:'a'.repeat(64)})).status,400);
+  assert.equal((await raw('sticker-import',{data:'not an image',tags:'bad'})).status,400);
+  await api('sticker-import',{tags:'害羞',data:original.toString('base64')});
+  const data=await api('sticker-list',{scope});
+  const [row]=data.items;
+  assert.equal(row.tags,'害羞');
+  assert.equal(row.uses,0);
+  assert.match(row.digest,/^[0-9a-f]{64}$/);
+  const target={scope,digest:row.digest};
+  const path='stickers/'+scope+'/'+row.digest;
+  const preview=await raw(path);
+  assert.equal(preview.status,200);
+  assert.equal(preview.headers.get('content-type'),'image/png');
+  const file=cwd+'/memory/stickers/'+row.digest+'.png';
+  assert.deepEqual(Buffer.from(await preview.arrayBuffer()),readFileSync(file));
+  await api('sticker-update',{...target,tags:'猫咪',favorite:true,enabled:false});
+  assert.equal((await api('sticker-list',{scope,query:'害羞'})).items.length,0);
+  const changed=(await api('sticker-list',{scope,query:'猫咪'})).items[0];
+  assert.equal(changed.enabled,0);
+  assert.equal(changed.favorite,1);
+  assert.equal((await raw('sticker-delete',target)).status,400);
+  await api('sticker-delete',{...target,confirmed:true});
+  assert.equal(existsSync(file),false);
+  assert.equal((await raw(path)).status,404);
+});
+
 test('image bytes, scoped profile reads and retained archive deletion cross the real control IPC',async t=>{
   const png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
   const {cwd,api,raw,until}=await instance(t,['--pi','--onebot-send','--qq-images'],'supervisor',false,{

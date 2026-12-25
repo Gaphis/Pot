@@ -417,7 +417,7 @@ export class ImageCache {
   }
 
   async enrich(message: Message, sources: QQImage[], signal: AbortSignal, group: string | undefined,
-      report: (view: ImageView) => void) {
+      report: (view: ImageView) => void, recognized?:(bytes:Buffer,summary:string)=>void) {
     mediaDeadline(message);
     // Different groups can run concurrently after permission checks and deduplication.
     for (const source of sources) {
@@ -444,6 +444,7 @@ export class ImageCache {
         const cached = this.cachedSummary(message.groupId, digest);
         const reused = !!cached || !!this.pending.get(digest)?.has(message.groupId);
         if (!reused && this.models.roleReady?.('vision') === false) {
+          recognized?.(bytes,'');
           report({digest,summary:'原图已缓存，识别模型未就绪。',frames,path:asset.path});
           continue;
         }
@@ -451,6 +452,7 @@ export class ImageCache {
         signal.throwIfAborted();
         asset.description = summary;
         if (reused) this.counters.reused++;
+        recognized?.(bytes,summary);
         report({digest,summary,reused,frames,samples:this.items.get(digest)?.samples,...(asset.path && {path:asset.path})});
       } catch (err) {
         signal.throwIfAborted();

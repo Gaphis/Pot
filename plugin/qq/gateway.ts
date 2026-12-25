@@ -204,6 +204,7 @@ export function translate(appId: string, type: string, payload: unknown, voice?:
   if (m.message_type===103 && !refs?.parent) message.unresolvedQuote = true;
   // A mention, voice transcript or native face label cannot be sent back as plain text.
   const sticker = images.length === 1 && text === '〔表情包〕' && /^<faceType\s*=[^<>]+>$/i.test(m.content.trim());
+  if (sticker && !refs?.parent && !m.ark) message.sticker=true;
   if (m.ark || refs?.parent || m.mentions?.length || m.message_type || m.msg_elements?.length ||
       (m.attachments?.length ?? 0) !== images.length || (!sticker && text !== m.content.trim())) {
     message.noRepeat = true;
@@ -469,10 +470,12 @@ export class QQGateway implements OutputAdapter {
         let fileName = 'voice.silk';
         if(image){
           const mime=imageType(image);
-          if(image.length>=5*1024*1024 || !mime || (!reply.repeat && !['image/png','image/jpeg'].includes(mime))) {
+          const sticker=images[0]?.sticker;
+          if(image.length>=5*1024*1024 || !mime ||
+              (!reply.repeat && !(sticker && mime==='image/gif') && !['image/png','image/jpeg'].includes(mime))) {
             throw new BridgeError('QQ_IMAGE_SIZE','Expected a PNG or JPEG under 5 MiB.');
           }
-          fileName=(reply.repeat?'repeat.':'drawing.')+(mime==='image/jpeg'?'jpg':mime.slice('image/'.length));
+          fileName=(reply.repeat?'repeat.':sticker?'sticker.':'drawing.')+(mime==='image/jpeg'?'jpg':mime.slice('image/'.length));
         }
         let file:Json;
         try {

@@ -2,6 +2,7 @@ export const $ = (id) => document.getElementById(id);
 
 export function decorate() {
   const icons = {
+    smile: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M8 14q4 5 8 0M9 9v1m6-1v1',
     home: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
     sliders: 'M3 5h10m4 0h4M3 12h4m4 0h10M3 19h10m4 0h4M15 3a2 2 0 1 1 0 4 2 2 0 0 1 0-4M9 10a2 2 0 1 1 0 4 2 2 0 0 1 0-4M15 17a2 2 0 1 1 0 4 2 2 0 0 1 0-4',
     image: 'M6 3h12q3 0 3 3v12q0 3-3 3H6q-3 0-3-3V6q0-3 3-3ZM3 17l5-5 4 4 5-6 4 5M9 8a1 1 0 1 1-2 0 1 1 0 1 1 2 0',

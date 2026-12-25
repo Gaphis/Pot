@@ -21,6 +21,7 @@
     "@tencent-connect/qqbot-connector": "1.2.0",
     "https-proxy-agent": "9.1.0",
     "ipaddr.js": "2.5.0",
+    "sharp": "0.35.6",
     "silk-wasm": "3.7.1",
     "turndown": "7.2.5",
     "undici": "8.12.4",

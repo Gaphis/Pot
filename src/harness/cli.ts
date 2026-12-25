@@ -6,6 +6,7 @@ import type { Message } from './contracts.js';
 import { BridgeError } from '../shared/errors.js';
 import { readConfig, loadConfig } from './config.js';
 import { MentionAgent } from './mention.js';
+import { StickerLibrary } from './stickers/library.js';
 import { GroupArchive } from './group-archive.js';
 import { Harness } from './harness.js';
 import { ScheduledTasks } from './scheduled-tasks.js';
@@ -52,7 +53,11 @@ async function run() {
   const meter = new UsageMeter();
   const base = values.onebot && dirname(resolve(values.onebot));
   const destinations = new Set(onebot?.destinations());
-  const archive = base ? new GroupArchive(resolve(base, basename(base) === 'config' ? '..' : '.', 'memory'),
+  const memoryRoot=base && resolve(base, basename(base)==='config' ? '..' : '.', 'memory');
+  const stickers=memoryRoot && !receiveOnly ? new StickerLibrary(memoryRoot,()=>{},
+    ()=>emit({type:'error',code:'STICKER_LIBRARY'}),config.stickerCooldownSeconds*1000) : undefined;
+  stickers?.start();
+  const archive = memoryRoot ? new GroupArchive(memoryRoot,
     group => destinations.has(group), () => emit({type:'error',code:'MESSAGE_ARCHIVE'}),config.groupArchive.retentionDays) : undefined;
   archive?.maintain();
   const schedules=values.onebot && !receiveOnly ?
@@ -67,7 +72,7 @@ async function run() {
     const bot = new Harness(config, {
       onlineSince:()=>onlineSince,
       mentions:onebot?new MentionAgent(models,config):undefined,
-      archive, models,schedules, memory: knowledge, search: knowledge,
+      archive, models, schedules, stickers, memory: knowledge, search: knowledge,
       messages: onebot ? new InMemoryMessages(256) : undefined,
       output: onebot && archive ? {
         async send(reply, signal) { return archive.sent(reply, await onebot.send(reply, signal)); },
@@ -145,6 +150,7 @@ async function run() {
     emit({ type: 'usage', session });
     archive?.stopMaintenance();
     archive?.close();
+    await stickers?.close();
     await schedules?.close();
     await pi?.close();
   }

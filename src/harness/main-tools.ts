@@ -4,6 +4,7 @@ import { handled, type ToolHost } from './tools/host.js';
 import { registerSchedule } from './tools/schedule.js';
 import { registerProfile } from './tools/profile.js';
 import { registerHistory } from './tools/history.js';
+import { registerSticker } from './tools/sticker.js';
 import { registerVoice } from './tools/voice.js';
 import { registerDraw } from './tools/draw.js';
 import { registerShareCard } from './tools/share-card.js';
@@ -17,6 +18,7 @@ export function createMainTools() {
   registerHistory(tools);
   registerProfile(tools);
   registerVoice(tools);
+  registerSticker(tools);
   registerDraw(tools);
   registerShareCard(tools);
   registerResearch(tools);

@@ -33,5 +33,5 @@ export async function backgroundTool(
 
 export function deliveredText(segments: Segment[]) {
   return segments.map(s=>s.type==='text' ? s.text :
-    s.type==='voice' ? s.transcript ?? '〔语音〕' : '〔附件〕').join(' ');
+    s.type==='voice' ? s.transcript ?? '〔语音〕' : s.type==='image' && s.sticker ? '〔表情包〕' : '〔附件〕').join(' ');
 }

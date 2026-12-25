@@ -75,6 +75,7 @@ export function projectState(view:StateSources,includeMembers:boolean,cursor?:Po
     background: live?.delegations.snapshot(gateLabel) ?? [],
     managed: access.managed,
     archiveGroups: view.chat.archiveKeys(),
+    stickerRevision:view.chat.stickers.revision,
     archiveRetentionDays: view.config.groupArchive.retentionDays,
     archiveEditable: view.configEditable,
     voiceEnabled: view.chat.voiceEnabled,

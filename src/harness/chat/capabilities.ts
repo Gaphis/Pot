@@ -41,13 +41,14 @@ export function gateCapabilities(
 }
 
 export function prepareReply(
-  turn:SelectedTurn, ports:Pick<HarnessPorts,'tools'|'readCard'|'researchAvailable'|'voice'>,
+  turn:SelectedTurn, ports:Pick<HarnessPorts,'tools'|'readCard'|'researchAvailable'|'voice'|'stickers'>,
   delegations:Pick<Delegations,'current'>, queues:Pick<DrawingQueues,'defaultModel'|'defaultAcceptsReference'>,
 ) {
   const { context, last } = turn;
   const { userId } = last;
   context.tools = ports.tools;
   context.shareEnabled = !!ports.readCard && ports.researchAvailable?.(true)!==false;
+  context.stickerEnabled = ports.stickers?.available(last.groupId) ?? false;
   context.voiceEnabled = !!ports.voice && ports.voice.available?.() !== false && channelFor(last.groupId).voice;
   context.scheduleEnabled =
     context.scheduleEnabled &&

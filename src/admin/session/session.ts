@@ -1,3 +1,5 @@
+import { StickerLibrary } from '../../harness/stickers/library.js';
+import { permitted } from '../../harness/tool-policy.js';
 import { sessionDelivery } from './delivery.js';
 import type { Config, Message, OutputAdapter, VoiceProvider } from '../../harness/contracts.js';
 import type { DrawingQueues } from '../../harness/drawings.js';
@@ -52,6 +54,7 @@ export class ChatSession {
   private readonly inbox: MessageIngress;
   readonly profiles: ProfileManager;
   readonly archive: GroupArchive;
+  readonly stickers: StickerLibrary;
 
   constructor(private readonly options: SessionOptions) {
     const { access, events, models, drawTokens, images, config, memoryRoot, members, drawings, personality } =
@@ -59,12 +62,18 @@ export class ChatSession {
     this.archive = new GroupArchive(memoryRoot, group => this.readableGroup(group), () =>
       events.record('log', 'error', '群消息记录写入失败，请检查本机存储。聊天仍可继续。'), config.groupArchive.retentionDays);
     if (images) images.onOriginal = (m, id, digest) => this.archive.image(m, id, digest);
+    this.stickers=new StickerLibrary(memoryRoot,events.changed,
+      ()=>events.record('log','error','表情包读写失败，请检查素材、磁盘和图像组件。'),config.stickerCooldownSeconds*1000);
     this.media = new SessionMedia(
       images,
       drawTokens,
       events,
       () => this.host,
       (group) => access.allowedReply(group),
+      (host,message,bytes,summary)=>this.stickers.learn(message,bytes,summary,()=>
+        this.host===host && access.allowedReply(message.groupId) &&
+        permitted(config.tools,message.groupId,'reply_sticker',models.mainModelKey) &&
+        !this.archive.recalled(message.groupId,message.id)),
     );
     this.profiles = new ProfileManager(memoryRoot, config.profileRefresh, models, {
       host: () => this.host,
@@ -132,12 +141,14 @@ export class ChatSession {
     this.profiles.pause();
     this.options.schedules.pause();
     await Promise.all([this.host?.flush(), this.options.schedules.idle()]);
+    await this.stickers.idle();
   }
 
   withdraw(group:string,id:string,user:string) {
     const {access,contexts,events}=this.options;
     if (!this.host || !(access.official ? access.canRead(group) : this.destinations.includes(group))) return;
     this.archive.withdraw(group,id);
+    this.stickers.withdraw(group,id);
     this.host.withdraw(group,id,user);
     if (access.managed) this.profiles.withdraw(group,id);
     void contexts?.flush();
@@ -184,6 +195,7 @@ export class ChatSession {
       drawings,
       tools:this.options.tools,
       voice: official ? this.options.voice : undefined,
+      stickers:this.stickers,
       onVoiceFallback: (group,reason) => events.record('log','note',
         gateLabel(group) + ' · 语音转文字回复 · ' + reason),
       drawingImages: images,
@@ -245,6 +257,7 @@ export class ChatSession {
       output: sessionDelivery({
         adapter:()=>this.host===host ? this.adapter : undefined,
         canReply,archive:this.archive,media:this.media,events,official,managed,
+        repeated:(group,id)=>this.stickers.repeated(group,id),
       }),
     });
     this.host = host;

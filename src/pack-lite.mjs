@@ -1,6 +1,6 @@
 // Assemble the portable host from the existing locked installation. No second npm install.
 import { execFileSync } from 'node:child_process';
-import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 process.chdir(fileURLToPath(new URL('../', import.meta.url)));
@@ -15,7 +15,8 @@ try {
   }
   writeFileSync(stage + '/bin/package.json', '{"private":true,"type":"module"}\n');
   // Zod uses the ESM export and ws loads a CommonJS implementation from its ESM wrapper.
-  for (const dep of ['ws', 'zod', '@mixmark-io/domino', 'silk-wasm', 'https-proxy-agent', 'agent-base', 'proxy-agent-negotiate', 'debug', 'ms',
+  const wasm = ['@emnapi/runtime','tslib'].filter(name=>existsSync('bin/node_modules/'+name));
+  for (const dep of ['ws', 'zod', 'sharp', '@img', 'semver', 'detect-libc', ...wasm, '@mixmark-io/domino', 'silk-wasm', 'https-proxy-agent', 'agent-base', 'proxy-agent-negotiate', 'debug', 'ms',
     '@tencent-connect/qqbot-connector', 'qrcode-terminal', 'uqr']) {
     const from = 'bin/node_modules/' + dep;
     cpSync(from, stage + '/' + from, {

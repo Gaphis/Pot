@@ -24,6 +24,7 @@
     <h2>机器人管理</h2>
     <a href="#/interest"><i data-i="sliders"></i>兴趣门控</a>
     <a href="#/tasks"><i data-i="clock"></i>定时任务</a>
+    <a href="#/stickers"><i data-i="smile"></i>表情包</a>
     <a href="#/draw"><i data-i="image"></i>绘图管理</a>
     <a href="#/models"><i data-i="layers"></i>模型设置</a>
     <h2>系统</h2>
@@ -281,6 +282,23 @@
         <p class="hint">直接问「我有哪些提醒」，或说「把叫我起床的提醒改到八点」「取消刚才那个提醒」「上次的摘要发我看看」。只能管理本人在当前会话的任务。</p>
         <p class="hint" id="scheduleNote" role="status"></p>
         <div id="scheduleRows"></div></details><div id="tasksEmpty" class="blank"><i data-i="clock"></i><h3>尚无定时任务</h3><p>可以直接告诉机器人「十分钟后提醒我喝水」。</p></div></section>
+    <section class="card" data-pages="stickers" hidden>
+      <div class="cardTitle"><h2>表情包库</h2><button class="outline" id="stickerRefresh">刷新图库</button></div>
+      <p class="hint">自动收集的表情包仅限来源群，手动导入的可在所有已授权会话使用。连续 30 天未发送会自动清理，收藏只提高选用概率。</p>
+      <form id="stickerImport" class="stickerBar">
+        <input type="file" id="stickerFile" accept="image/png,image/jpeg,image/webp,image/gif" required aria-label="选择表情包">
+        <input id="stickerTags" required maxlength="240" placeholder="描述或标签，例如 白猫捂脸 无语" aria-label="导入标签">
+        <button class="primary" type="submit">导入全局图库</button>
+      </form>
+      <form id="stickerFilter" class="stickerBar">
+        <select id="stickerScope" aria-label="图库范围"></select>
+        <input type="search" id="stickerSearch" maxlength="48" placeholder="按描述或标签搜索" aria-label="搜索表情包">
+        <button class="outline" type="submit">搜索</button>
+      </form>
+      <p id="stickerStatus" class="hint" role="status"></p>
+      <div id="stickerGrid" class="stickerGrid"></div>
+      <div class="stickerBar"><button id="stickerPrev" class="outline">上一页</button><button id="stickerNext" class="outline">下一页</button></div>
+    </section>
     <section class="card" data-pages="draw" hidden><details id="drawAccess" open>
         <summary>绘图服务 <small id="drawCount"></small></summary>
         <p class="hint" id="drawQueues"></p>

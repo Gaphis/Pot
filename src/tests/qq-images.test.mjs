@@ -386,6 +386,7 @@ test('the live QQ sticker wrapper becomes readable without dropping images or le
   const tag = (text,id='0') => '<faceType=6,faceId="'+id+'",ext="'+ext(text)+'">';
   const normal=translate('123','GROUP_MESSAGE_CREATE',{...incoming('s'),content:tag('')});
   assert.equal(normal.message.text,'〔表情包〕');
+  assert.equal(normal.message.sticker,true);
   assert.equal(normal.images.length,1);
   assert.equal(normal.images[0].id,normal.message.attachments[0].id);
   const mixed=translate('123','GROUP_MESSAGE_CREATE',{...incoming('f','gate',[]),

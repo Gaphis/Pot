@@ -5,6 +5,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {setImmediate as tick} from 'node:timers/promises';
 import {createRequire} from 'node:module';
+import {stickerPanel} from '../../bin/admin/web/stickers.js';
 import {archivePanel} from '../../bin/admin/web/archive.js';
 import {usagePanel} from '../../bin/admin/web/usage.js';
 import {UsageMeter} from '../../bin/harness/usage.js';
@@ -62,6 +63,38 @@ function page(t) {
   }
   t.mock.timers.enable({apis:['setTimeout']});
 }
+
+test('the sticker page loads only when visible, edits scoped tags and clears previews on navigation',async t=>{
+  page(t);
+  const digest='b'.repeat(64),tags='<b>猫咪</b>';
+  const requests=[],actions=[];
+  t.mock.method(globalThis,'fetch',async(url,options)=>{
+    requests.push([url,options.body]);
+    return url.endsWith('/sticker-list')
+      ? Response.json({more:false,items:[{digest,tags,scope:'global',enabled:1,favorite:0,
+          uses:3,week:1,seen:2,format:'png',expires:Date.now()+10000}]}) : new Response('preview');
+  });
+  const render=stickerPanel({act:async(...args)=>{actions.push(args);return true;}},createLabels());
+  const state={archiveGroups:[],instanceId:'one',stickerRevision:1};
+  render(state,'overview');
+  assert.deepEqual(requests,[]);
+  render(state,'stickers');
+  await tick();
+  assert.equal(requests[0][0],'/api/sticker-list');
+  assert.equal(requests[1][0],'/api/stickers/global/'+digest);
+  const grid=$('stickerGrid');
+  assert.equal(grid.querySelector('b'),null);
+  assert.match(grid.textContent,/发送 3 次/);
+  assert.match(grid.textContent,/近 7 天发送 1 次/);
+  const input=grid.querySelector('input');
+  assert.equal(input.value,tags);
+  input.value='开心';
+  await grid.querySelector('button').onclick();
+  assert.deepEqual(actions[0].slice(0,2),['sticker-update',{scope:'global',digest,tags:'开心',enabled:true,favorite:false}]);
+  render(state,'overview');
+  await tick();
+  assert.equal(grid.children.length,0);
+});
 
 test('the connection panel shows suspended permissions, permits revocation only and unlocks after reconnect',t=>{
   page(t);

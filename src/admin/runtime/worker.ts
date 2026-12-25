@@ -20,6 +20,10 @@ async function handle(query:Query):Promise<Result> {
   if (!bot || closing) return {kind:'error',status:503,error:'机器人正在重启。'};
   const {manager}=bot;
   try {
+    if (query.kind==='sticker') {
+      const image=await manager.stickers.preview(query.scope,query.digest);
+      return image ? {kind:'image',...image} : {kind:'error',status:404,error:'表情包已移除或文件校验失败。'};
+    }
     if (query.kind==='image') {
       const image=await manager.readImage(query.digest);
       return image ? {kind:'image',mime:image.mimeType,bytes:image.bytes}
@@ -29,6 +33,7 @@ async function handle(query:Query):Promise<Result> {
       if (manager.meter.rollDay()) manager.version++;
       if (query.version===String(manager.version)) return {kind:'unchanged'};
     } else {
+      if (query.action==='sticker-list') return {kind:'data',data:manager.stickers.list(query.body)};
       if (query.action==='archive-retained') return {kind:'data',data:await manager.retainedArchives(query.body)};
       if (query.action==='group-messages') return {kind:'data',data:manager.groupMessages(query.body)};
       if (query.action==='profile-read') return {kind:'data',data:manager.profileDetail(query.body)};

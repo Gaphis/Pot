@@ -15,7 +15,7 @@ function readSite() {
     ['index.html', 'text/html'], ['pot.svg', 'image/svg+xml'], ['landscape.svg','image/svg+xml'],
     ...['app','workspace','components'].map(name => [name + '.css', 'text/css'] as const),
     ...['app', 'dom', 'client', 'connection', 'drawings', 'members', 'messages', 'panels', 'pi-login', 'schedules', 'usage',
-      'navigation', 'dashboard', 'interest', 'reboot', 'archive', 'tools']
+      'stickers', 'navigation', 'dashboard', 'interest', 'reboot', 'archive', 'tools']
       .map(name => [name + '.js', 'text/javascript'] as const),
   ] as const) {
     assets.set(filename === 'index.html' ? '/' : '/' + filename, {

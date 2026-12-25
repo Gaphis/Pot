@@ -17,6 +17,7 @@ export type Health = {modelReady:boolean; profile:string; provider:string; model
 export type PollCursor = { version:number; usage:number };
 export type Query =
   | {kind:'state'; full:boolean; version?:string; cursor?:PollCursor}
+  | {kind:'sticker'; scope:string; digest:string}
   | {kind:'image'; digest:string}
   | {kind:'post'; action:string; body:unknown; full:boolean};
 

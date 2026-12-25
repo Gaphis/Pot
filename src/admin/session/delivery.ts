@@ -12,6 +12,7 @@ interface DeliveryOptions {
   events: AdminEvents;
   official: boolean;
   managed: boolean;
+  repeated: (group:string,id:string)=>void;
 }
 
 // Resolve the live adapter at send time. After reconnect, a stale receipt
@@ -41,6 +42,8 @@ export function sessionDelivery(options:DeliveryOptions):OutputAdapter {
         reply = {...reply,segments:[{type:'text',text:audio.transcript}]};
         delivered = await transport.send(reply,signal);
       }
+      if (reply.repeat && !reply.proactive && reply.segments.some(s=>s.type==='image'))
+        options.repeated(reply.groupId,reply.replyToId);
       const receipt = adapter() === transport
         ? archive.sent(reply, delivered) : delivered;
       if (official && receipt?.reference && !signal.aborted && adapter()===transport) {
@@ -48,7 +51,7 @@ export function sessionDelivery(options:DeliveryOptions):OutputAdapter {
       }
       events.counts.sent++;
       const text = reply.segments.map(seg => seg.type === 'text' ? seg.text :
-        seg.type === 'voice' ? seg.transcript ?? '〔语音〕' : '〔附件〕').join(' ');
+        seg.type === 'voice' ? seg.transcript ?? '〔语音〕' : seg.type==='image' && seg.sticker ? '〔表情包〕' : '〔附件〕').join(' ');
       const action = reply.repeat ? '自动复读' : reply.segments.some(s=>s.type==='voice') ? '已发送语音' : '已发送';
       events.record('live', 'bot', text, managed ? action + ' · ' + gateLabel(reply.groupId) : action);
       return voiceFallback && receipt ? {...receipt,voiceFallback:true as const} : receipt;

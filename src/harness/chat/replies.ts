@@ -13,7 +13,7 @@ import type { Retrieval } from './retrieval.js';
 import type { ScheduledReplies } from './scheduled-replies.js';
 import type { Outcome } from '../scheduler.js';
 
-type ReplyPorts = Pick<HarnessPorts, 'models' | 'output' | 'readCard' | 'researchAvailable' | 'schedules' | 'tools' | 'voice' | 'onVoiceFallback'>;
+type ReplyPorts = Pick<HarnessPorts, 'models' | 'output' | 'readCard' | 'researchAvailable' | 'schedules' | 'tools' | 'stickers' | 'voice' | 'onVoiceFallback'>;
 export class ChatReplies {
   constructor(
     private readonly ports: ReplyPorts,
@@ -35,7 +35,7 @@ export class ChatReplies {
     prepareReply(turn,this.ports,this.delegations,this.drawing.queues);
     const sourceIds = context.triggers.map((m) => m.id);
     const reference = turn.access.get(last)?.reference;
-    const send = async (segments: Segment[], abort: AbortSignal, sequence?: 1 | 2, replyToId = last.id) => {
+    const send = async (segments: Segment[], abort: AbortSignal, sequence?: 1 | 2, replyToId = last.id, beforeDelivery?:()=>void) => {
       abort.throwIfAborted();
       if (!allowed()) throw new BridgeError('QQ_DENIED', 'Reply no longer permitted.');
       const receipt = await output.send(
@@ -46,11 +46,13 @@ export class ChatReplies {
           segments,
           ...(sequence && { sequence, reference: sequence === 1 ? reference : undefined }),
         },
-        abort,
+        abort,beforeDelivery,
       );
       const text = deliveredText(segments);
 
       const attachments = segments.flatMap((s) => (s.type === 'asset' ? [s.asset] : []));
+      for (const s of segments) if (s.type==='image' && s.sticker)
+        attachments.push({id:s.sticker.digest,kind:'image',description:s.sticker.description});
       if (!receipt?.voiceFallback && segments.some(s => s.type === 'voice'))
         attachments.push({id:'voice',kind:'audio/silk'});
       const delivered = this.conversations.delivered(groupId, live, receipt, text, replyToId, attachments);
@@ -108,6 +110,7 @@ export class ChatReplies {
     const host: ChatHost = {
       phase:'initial',...lookupHost(()=>history.fork(context.triggers)),
       sourceIds,history,live,send,active,eligible,delegate,offer:name,
+      stickers:this.ports.stickers,
       voice:this.ports.voice,onVoiceFallback:this.ports.onVoiceFallback,
       submitDrawing:this.drawing.submit.bind(this.drawing),
       schedule:this.ports.schedules && this.timers.handle.bind(this.timers),
