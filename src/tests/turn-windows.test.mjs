@@ -40,6 +40,23 @@ test('15 seconds from the first ordinary message or 20 arrivals, whichever is fi
   assert.equal(gates[1].triggerIds.length,20);
 });
 
+test('visible quotes stay on the focused group question, not bystanders, ambient chatter or supplements',async t=>{
+  const {host,advance,sent,mains}=setup(t,({triggerIds})=>triggerIds.length>1 ? {focus:[0]} : {reason:'感兴趣'});
+  const accept=(m,reference)=>host.receive(m,undefined,{reference,registered:()=>false,register:()=>false});
+  accept(msg(1),'idx-A');
+  accept(msg(2,{userId:'bob'}),'idx-B');
+  await advance(15000);
+  accept(msg(3),'idx-C');
+  await advance(15000);
+  accept(at(4),'idx-D');
+  accept(msg(5),'idx-E');
+  await advance(3000);
+  host.receive(at(6));
+  await advance(3000);
+  assert.deepEqual(sent.map(r=>[r.replyToId,r.reference]),[['1','idx-A'],['3',undefined],['5','idx-D'],['6',undefined]]);
+  assert.doesNotMatch(JSON.stringify(mains),/idx-/);
+});
+
 test('same speaker supplements preserve @, complete trigger set and independent deadlines',async t=>{
   const mentions=[];
   const {host,advance,gates,sent}=setup(t,()=>({focus:[0],needMentionContext:true}),{

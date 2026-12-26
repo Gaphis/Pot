@@ -53,6 +53,12 @@ select,#challenge input {margin-top:8px}
 #message:not(:empty) {background:var(--wash);color:var(--accent);padding:11px 14px;border-radius:10px}
 #message.error:not(:empty) {background:#fff3ee;color:#ad4129}
 #agents {grid-column:1/-1;display:flex;flex-direction:column;flex:1}
+body.inlineAgents {display:flex;flex-direction:column}
+.inlineAgents .agentIntro {padding:8px 0 14px}
+.inlineAgents .agentActions {padding:12px 0 0}
+.inlineAgents #agentRows {padding:0 6px}
+.inlineAgents .agentColumns {padding-inline:6px}
+.inlineAgents .agentRow:focus-within {background:#f3faf6}
 .agentIntro {padding:14px 23px}
 .agentIntro p {margin:2px 0}
 #agentFilter {width:220px}

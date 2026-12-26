@@ -35,7 +35,7 @@ function decisionRow(entry) {
   return row;
 }
 
-export function dashboard(labels) {
+export function dashboard(labels, editRole) {
   let lastRows, lastModels;
   return state => {
     const online = state.phase === 'online';
@@ -65,10 +65,10 @@ export function dashboard(labels) {
         [element('p','还没有门控记录。收到群聊消息后，这里会显示兴趣分与判断结果。','muted')]));
     }
     $('defaultModel').textContent = state.modelReady ? state.model : '模型未就绪';
-    $('modelProvider').textContent = state.piWeb ? '当前提供商 · ' + state.provider + '　配置模型后将重启 Pot。'
+    $('modelProvider').textContent = state.piWeb ? '当前提供商 · ' + state.provider + '　保存模型设置后会重启机器人。'
       : '当前实例未启用 Pi 登录页。使用 ./start.sh 启动可管理模型。';
     const targets = state.agentModels ?? {};
-    const modelKey = JSON.stringify(targets);
+    const modelKey = JSON.stringify([state.piWeb,targets]);
     if (modelKey !== lastModels) {
       lastModels = modelKey;
       const rows = Object.entries(targets);
@@ -78,6 +78,12 @@ export function dashboard(labels) {
         const info = element('div','');
         info.append(element('strong',target.model), element('small', target.provider + ' · ' + target.reasoning));
         row.append(element('b',roles[key] || key),info, element('span',target.ready ? '就绪' : '未就绪', target.ready ? 'positive' : 'muted'));
+        if (state.piWeb && editRole) {
+          const edit=element('button','调整','outline');
+          edit.setAttribute('aria-label','调整'+(roles[key] || key)+'模型');
+          edit.onclick=()=>editRole(key);
+          row.append(edit);
+        }
         return row;
       }) : [element('p','暂未获取角色分配。','muted')]));
     }

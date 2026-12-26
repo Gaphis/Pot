@@ -250,6 +250,8 @@ export function createPi(enabled: { deepseek: boolean; openai: boolean }, imageC
         output:response.content.length>0});
     }
     const text=textBlocks.map(block=>block.text).join('');
+    if (request.role==='interest' && !text.trim() && (response.stopReason==='length' || output>=request.maxTokens))
+      throw new BridgeError('INCOMPLETE', 'Gate output budget exhausted before the decision.', usage);
     if (!text) throw new BridgeError('EMPTY_RESPONSE', 'No text returned.', usage);
     return {
       provider, model: model.id, reasoning: levelName(level), text,

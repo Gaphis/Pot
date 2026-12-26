@@ -13,7 +13,7 @@ import { StickerLibrary } from '../../bin/harness/stickers/library.js';
 import { forDelivery, inspectSticker } from '../../bin/harness/stickers/files.js';
 import { unusedMs } from '../../bin/harness/stickers/index-store.js';
 import { hash } from '../../bin/shared/storage.js';
-import { BridgeError } from '../../bin/shared/errors.js';
+import { BridgeError, ImageUploadRejected } from '../../bin/shared/errors.js';
 import { fingerprint, animatedPng, qqImageLimit } from '../../bin/shared/media.js';
 import { Harness } from '../../bin/harness/harness.js';
 import { ModelRouter } from '../../bin/harness/models.js';
@@ -436,26 +436,28 @@ test('memory follow-ups reuse the receipt, recheck the grant and count only conf
   }}});
   const bot=new Harness(config,{models,stickers:library,profiles:{async get(){return '记得';}},
     output:{async send(reply){
+      if (mode==='rejected' && reply.segments.some(s=>s.type==='image')) throw new ImageUploadRejected();
       sent.push(reply);
       if (mode==='uncertain' && reply.sequence===2) throw new Error('uncertain');
       return {id:'response-'+sent.length};
     }}});
   t.after(()=>bot.stop());
-  for (mode of ['ok','uncertain','disabled']) {
+  for (mode of ['ok','uncertain','rejected','disabled']) {
     bot.receive({...message(mode),text:'还记得吗',sticker:undefined,attachments:[],mentionedBot:true});
     await bot.flush();
   }
-  assert.equal(requests.length,3);
+  assert.equal(requests.length,4);
   for (const req of requests) {
     assert.ok(req.tools.some(tool=>tool.name==='reply_sticker'));
     assert.deepEqual(JSON.parse(req.content).stickerMoods,['开心']);
     assert.equal(JSON.parse(req.content).followUp,true);
   }
-  assert.deepEqual(sent.map(r=>r.sequence),[1,2,1,2,1,2]);
+  assert.deepEqual(sent.map(r=>r.sequence),[1,2,1,2,1,2,1,2]);
+  assert.deepEqual(sent[5].segments,[{type:'text',text:'记得的呀'}]);
   assert.deepEqual(sent.at(-1).segments,[{type:'text',text:'记得的呀'}]);
   assert.deepEqual(sent[1].segments.map(s=>s.type),['text','image']);
   assert.equal(library.list('global').items[0].uses,1);
-  assert.deepEqual(library.stats,{offered:3,selected:3,matched:3,delivered:1});
+  assert.deepEqual(library.stats,{offered:4,selected:4,matched:4,delivered:1});
 });
 
 test('a sticker-only revocation preserves acknowledged text, a room revocation stops all delivery',async t=>{
@@ -977,7 +979,7 @@ test('sticker text fallback cannot replace explicit captions or bypass argument 
     assert.deepEqual(await invoke(undefined,block),{kind:'handled',outcome:'skipped'});
 });
 
-test('only a pre-send stale sticker can fall back, an uncertain send or revoked tool is never replayed',async()=>{
+test('a stale sticker or rejected upload can fall back, an uncertain send or revoked tool is never replayed',async()=>{
   const triggers=[message('review')],context={kind:'direct',triggers,stickerEnabled:true};
   const tools=mainTools.resolve(context,toolPolicy.parse({}),'m');
   const trySend=async cause=>{
@@ -991,11 +993,15 @@ test('only a pre-send stale sticker can fall back, an uncertain send or revoked 
         active=cause!=='revoked';
         valid=cause!=='expired';
         beforeDelivery();
+        if (cause==='upload') throw new ImageUploadRejected();
+        if (cause==='message') throw new BridgeError('QQ_SEND_850019','rejected');
         throw new Error('transport uncertain');
       },
     }});
   };
   assert.deepEqual(await trySend('expired'),{kind:'deliver',segments:[{type:'text',text:'好耶'}]});
+  assert.deepEqual(await trySend('upload'),{kind:'deliver',segments:[{type:'text',text:'好耶'}]});
+  await assert.rejects(trySend('message'),{code:'QQ_SEND_850019'});
   await assert.rejects(trySend('revoked'),{code:'QQ_DENIED'});
   await assert.rejects(trySend('sent'),/transport uncertain/);
 });

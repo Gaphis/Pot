@@ -9,7 +9,7 @@ import type { ImageView } from './images.js';
 import { recognitionScope } from '../harness/recognition.js';
 import { mediaMaxAge } from '../shared/media.js';
 import { redactCredentials } from '../shared/sensitive-text.js';
-import { failureLabels, safeAttempt, safeFailureCode, safeRetryDelay, safeTransport, transportLabels } from '../shared/model-diagnostics.js';
+import { failureLabels, gateIssues, safeAttempt, safeFailureCode, safeRetryDelay, safeTransport, transportLabels } from '../shared/model-diagnostics.js';
 
 export const gateLabel = recognitionScope;
 
@@ -135,10 +135,12 @@ export class AdminEvents {
     if(displayCode && codeLabel)parts.push(codeLabel+'（'+displayCode+'）');
     else if(kindLabel)parts.push(kindLabel);
     else if(event.failed)parts.push('模型调用失败');
+    const issue = event.gateIssue && Object.hasOwn(gateIssues,event.gateIssue) ? gateIssues[event.gateIssue] : undefined;
+    if (issue) parts.push(issue);
     if(kindLabel && code && kindLabel!==failureLabels[code])parts.push(kindLabel);
     if(status!==undefined)parts.push('HTTP '+status);
     if(event.failed && retryDelay!==undefined)parts.push('第 '+attempt+' 次失败',retryDelay<1000?'即将重试':(retryDelay/1000).toFixed(1)+' 秒后重试');
-    else if(event.failed)parts.push('最终失败');
+    else if(event.failed)parts.push(attempt>1 ? '第 '+attempt+' 次尝试仍失败，已停止重试' : '最终失败');
     else if(attempt>1 || event.retryCause)parts.push('第 '+attempt+' 次尝试成功');
     const observable=event.failed || attempt>1 || !!event.retryCause;
     if (event.role === 'draw') {
@@ -176,7 +178,7 @@ export class AdminEvents {
     }
     if(event.role!=='draw' && observable) this.modelRecord(
       [event.role,event.failed ? retryDelay===undefined?'final':'retrying' : 'recovered',
-        displayCode??transport?.kind??'generic',status].join(':'),
+        displayCode??transport?.kind??'generic',status,attempt,issue].join(':'),
       event.failed && retryDelay===undefined ? 'error' : 'system',parts.join(' · '));
     this.version++;
   }
@@ -226,11 +228,15 @@ export class AdminEvents {
         OUTBOUND_BLOCKED: '出站检查拦截了这条消息。',
         INVALID_MAIN_JSON: '主回复返回的 JSON 无法解析，未调用发送接口。',
         INVALID_MAIN_SCHEMA: '主回复的字段未通过校验，未调用发送接口。',
-        INVALID_MODEL_OUTPUT: '门控输出未通过校验，已停止本轮处理。',
+        INVALID_MODEL_OUTPUT: '模型输出未通过校验，已停止本轮处理。',
         QQ_REPLY_EXPIRED: '原消息回复窗口已过，请重新提交请求。',
+        QQ_UPLOAD_850019: 'QQ 拒绝了图片格式，图片未发送。',
+        QQ_SEND_850019: 'QQ 拒绝了富媒体文件格式，未重复发送。',
       };
-      const failure =
-        explanations[task.error ?? ''] ?? failureLabels[safeFailureCode(task.error) ?? ''] ?? (task.error?.startsWith('QQ_SEND') ? 'QQ 未确认发送' : '任务失败');
+      const gate = task.gateFailure;
+      const failure = gate
+        ? ['门控输出未通过校验',gateIssues[gate.issue],gate.retries ? '已重试 '+gate.retries+' 次' : '未重试'].join(' · ')
+        : explanations[task.error ?? ''] ?? failureLabels[safeFailureCode(task.error) ?? ''] ?? (task.error?.startsWith('QQ_SEND') ? 'QQ 未确认发送' : '任务失败');
       const stage = {command:'命令',direct:'直接回复',batch:'群聊批次',memory:'后台处理'}[task.kind];
       this.record('live', 'error', [gateLabel(task.groupId), stage + ' #' + task.id, failure, task.error].join(' · '));
     }

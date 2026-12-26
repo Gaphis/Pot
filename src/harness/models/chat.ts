@@ -1,9 +1,10 @@
 import { BridgeError } from '../../shared/errors.js';
-import { answerSchema, buildContext, decisionSchema, structured, type ContextInput } from '../agents.js';
+import { GateOutputError } from '../../shared/model-diagnostics.js';
+import { answerSchema, buildContext, type ContextInput } from '../agents.js';
 import type { Role } from '../contracts.js';
 import { permitted } from '../tools.js';
 import { mainTools } from '../main-tools.js';
-import { readMainAnswer, type MainAnswer } from './output.js';
+import { readDecision, readMainAnswer, type MainAnswer } from './output.js';
 import { falseVoiceDependency } from '../voice-tool.js';
 import { considersReply } from '../topic-interest.js';
 import type { ModelExecutor } from './executor.js';
@@ -12,7 +13,7 @@ export function createChatModel(
   engine: Pick<ModelExecutor, 'config' | 'routes' | 'run' | 'ready' | 'session' | 'assigned'>,
 ) {
   return async function ask(role: Role, original: ContextInput, signal: AbortSignal, gateGroup?: string, rebuilt=false): Promise<{
-    text:string; sourceIds:string[]; answer?:MainAnswer; decision?:ReturnType<typeof decisionSchema.parse>;
+    text:string; sourceIds:string[]; answer?:MainAnswer; decision?:ReturnType<typeof readDecision>;
     offeredTools?:string[];
   }> {
     let input=original;
@@ -67,12 +68,16 @@ export function createChatModel(
             ? 192
             : 0;
     const fileBudget=tools?.has('document_create') ? Math.min(2048,Math.floor(engine.config.mainContextTokens/8)) : 0;
-    const budget = { ...target, maxTokens: Math.max(target.maxTokens, minimum,fileBudget) };
+    // Reasoning and visible JSON share the output limit. A Pi role can be
+    // routed to a reasoning model even when its profile budgets only 96 tokens.
+    const gateBudget = role === 'interest' && target.reasoning !== 'none' ? 512 : 0;
+    const budget = { ...target, maxTokens: Math.max(target.maxTokens, minimum, fileBudget, gateBudget) };
+    const outputRetries = role === 'interest' ? engine.config.gateOutputRetries : engine.config.outputRetries;
     const prepared = buildContext(
       engine.config,
       role,
       input,
-      budget.maxTokens + (engine.config.outputRetries ? 96 : 0),
+      budget.maxTokens + (outputRetries ? 96 : 0),
     );
     const { system, sourceIds, record, compaction } = prepared;
     const timeline =
@@ -119,13 +124,13 @@ export function createChatModel(
       },
       ({ text, toolCall, declaredTools }, attempt) => {
         check();
-        const decision = role === 'interest' ? structured(text, decisionSchema) : undefined;
+        const decision = role === 'interest' ? readDecision(text, attempt - 1) : undefined;
         if (
           decision && considersReply(input, decision) &&
           decision.focus &&
           (!decision.focus.length || decision.focus.some((i) => i >= sourceIds.length))
         ) {
-          throw new BridgeError('INVALID_MODEL_OUTPUT', 'Invalid gate selection.');
+          throw new GateOutputError('focus', attempt - 1);
         }
         let answer:MainAnswer|undefined;
         if (role === 'main') {
@@ -142,7 +147,7 @@ export function createChatModel(
         }
         return { text, sourceIds, answer, decision, offeredTools };
       },
-      { gateGroup, record, beforeAttempt:check, task: role === 'main' ? 'chat' : undefined },
+      { gateGroup, record, outputRetries, beforeAttempt:check, task: role === 'main' ? 'chat' : undefined },
     );
   };
 }

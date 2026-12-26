@@ -1,5 +1,11 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {AdminEvents} from '../../bin/admin/events.js';
+import {InterestSettings} from '../../bin/admin/interest-settings.js';
+import {readDecision,decisionSchema} from '../../bin/harness/models/output.js';
 import {BridgeError} from '../../bin/bridge/protocol.js';
 import {loadConfig} from '../../bin/harness/config.js';
 import {configSchema,messageSchema} from '../../bin/harness/contracts.js';
@@ -8,7 +14,8 @@ import {Harness} from '../../bin/harness/harness.js';
 import {ModelRouter} from '../../bin/harness/models.js';
 import {UsageMeter} from '../../bin/harness/usage.js';
 
-const cfg=loadConfig(new URL('../../config/harness.json',import.meta.url));
+const {personaFile,...defaults}=JSON.parse(readFileSync(new URL('../../config/harness.defaults.json',import.meta.url)));
+const cfg=configSchema.parse({...defaults,persona:'测试',directWindowMs:0});
 const usage={input:10,cacheRead:90,output:4,totalTokens:104};
 const trigger=(id='m1')=>messageSchema.parse({id,groupId:'room',userId:'uid',mentionedBot:true,text:'测试提问'});
 const answer={text:'{"text":"有效回答"}',usage};
@@ -77,6 +84,107 @@ test('invalid gate focus retries before any dispatch, a skip after retry is term
   assert.deepEqual(events.map(e=>e.role),['interest','interest']);
   assert.equal(sent.length,0);
   assert.equal(bot.mainHistories.size,0);
+});
+
+test('the gate shows a valid nested decision and repairs only an unambiguous flat ambient hint',async()=>{
+  const h=new GateHistory('interest'),m=trigger();
+  h.append(m);
+  const data={reply:true,reason:'延续对话',interestScore:7,ambient:'extended'};
+  const limits=[];
+  const provider={async complete(req,target){
+    limits.push(target.maxTokens);
+    const example=req.system.split('\n').find(line=>line.includes('完整格式示例'));
+    const sample=JSON.parse(example.match(/\{.*\}/u)[0]);
+    assert.equal(decisionSchema.parse(sample).context.ambient,'recent');
+    return {text:JSON.stringify(data)};
+  }};
+  for(const reasoning of ['medium','none']){
+    const models=new ModelRouter(cfg,'deepseek',{'openai-codex':provider},undefined,
+      {provider:'openai-codex',model:'fixture',reasoning,ready:true});
+    const result=await models.ask('interest',{kind:'direct',triggers:[m],gateHistory:h,detailEnabled:true},
+      AbortSignal.timeout(2000));
+    assert.deepEqual(result.decision.context,{ambient:'extended'});
+    assert.ok(!Object.hasOwn(result.decision,'ambient'));
+  }
+  assert.deepEqual(limits,[512,192]);
+  for(const bad of [{ambient:'wrong'},{context:{ambient:'none'}},{mention:true},{tool:'lookup'}])
+    assert.throws(()=>readDecision(JSON.stringify({...data,...bad})),{code:'INVALID_MODEL_OUTPUT'});
+});
+
+test('three gate corrections use safe field hints and preserve context before a single reply',async()=>{
+  const bad=['not json PRIVATE', '{"reply":true,"PRIVATE":true}', '{"reply":true,"focus":[9]}'];
+  const requests=[],sent=[];
+  const {models,events,meter}=router(async req=>{
+    requests.push(req);
+    if (req.role==='main') return answer;
+    return bad.length ? {text:bad.shift(),usage} : gate;
+  },0);
+  const bot=new Harness(cfg,{models,output:{async send(reply){sent.push(reply);}}});
+  bot.receive(trigger());await bot.flush();
+  assert.deepEqual(requests.map(r=>r.role),['interest','interest','interest','interest','main']);
+  assert.deepEqual(events.slice(0,3).map(e=>e.gateIssue),['json','extra','focus']);
+  const expected=[/JSON 无法解析/,/未定义的顶层字段/,/focus.*从 0/];
+  for (const [i,req] of requests.slice(1,4).entries()){
+    const {outputRetry,...data}=JSON.parse(req.content);
+    assert.match(outputRetry,expected[i]);
+    assert.deepEqual(data,JSON.parse(requests[0].content));
+    assert.equal(req.cacheSessionId,requests[0].cacheSessionId);
+  }
+  assert.equal(meter.snapshot().session.interest.retries,3);
+  assert.deepEqual(sent.map(r=>r.segments[0].text),['有效回答']);
+  assert.doesNotMatch(JSON.stringify([requests,events,sent]),/PRIVATE/);
+});
+
+test('gate retry changes apply to the next decision, survive reload and explain exhaustion in live events',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'pot-gate-limit-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const file=join(dir,'harness.json');
+  const {gateOutputRetries,...legacy}=cfg;
+  assert.equal(gateOutputRetries,3);
+  writeFileSync(file,JSON.stringify(legacy));
+  const config=configSchema.parse(legacy);
+  const settings=new InterestSettings(config,file);
+  const save=limit=>{
+    const previous=settings.snapshot().values;
+    settings.save({previous,next:{...previous,gateOutputRetries:limit}});
+  };
+  const panel=new AdminEvents();
+  const models=new ModelRouter(config,'deepseek',{deepseek:{async complete(){
+    return {text:'{"reply":"PRIVATE"}'};
+  }}},e=>{
+    panel.usage(e);
+    // Change the setting as the first failure is reported, before a retry.
+    if (e.attempt===1) save((config.gateOutputRetries+1)%4);
+  });
+  const sent=[];
+  const bot=new Harness(config,{models,onTask:t=>panel.task(t),output:{async send(r){sent.push(r);}}});
+  for(const limit of [3,0,1,2]){
+    const next=(limit+1)%4;
+    const start=panel.entries.log.length;
+    assert.equal(config.gateOutputRetries,limit);
+    bot.receive(trigger('m'+limit));
+    await bot.flush();
+    const attempts=panel.entries.log.slice(start).filter(line=>line.text.includes('INVALID_MODEL_OUTPUT'));
+    assert.equal(attempts.length,limit+1);
+    assert.equal(attempts.filter(line=>line.text.includes('即将重试')).length,limit);
+    const failure=panel.entries.live.at(-1).text;
+    assert.match(failure,/门控输出未通过校验.*reply.*布尔值/);
+    assert.ok(failure.includes(limit ? '已重试 '+limit+' 次' : '未重试'));
+    const disk=loadConfig(file);
+    assert.equal(disk.gateOutputRetries,next);
+    assert.equal(disk.outputRetries,1);
+  }
+  assert.equal(sent.length,0);
+  assert.doesNotMatch(JSON.stringify(panel.entries),/PRIVATE/);
+});
+
+test('cancelling the gate between attempts suppresses the remaining retries',async()=>{
+  const stop=new AbortController();
+  const {models,events}=router(async()=>({text:'{"reply":false,"defer":"no"}'}));
+  models.onUsage(()=>stop.abort());
+  await assert.rejects(models.ask('interest',{kind:'direct',triggers:[trigger()]},stop.signal),{name:'AbortError'});
+  assert.equal(events.length,1);
+  assert.equal(events[0].gateIssue,'defer');
 });
 
 test('bad image data retries with original files, no fabricated cache misses, invalid numbering is rejected',async()=>{

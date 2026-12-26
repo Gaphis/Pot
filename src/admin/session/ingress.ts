@@ -119,7 +119,7 @@ export class MessageIngress {
       if (active) {
         const prepare = policy.official ? media.prepare(host, sources, observing, views) : undefined;
         const access =
-          policy.official && policy.allowedReply(message.groupId) && drawings.regularAvailable
+          policy.official && policy.allowedReply(message.groupId) && (drawings.regularAvailable || sender?.replyIndex)
             ? media.drawAccess(policy.official, host, message, sources, sender, digest)
             : undefined;
         const result = host.receive(message, prepare, access,sender?.documents);

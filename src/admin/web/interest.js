@@ -3,7 +3,8 @@ import { $, element } from './dom.js';
 const fields = ['proactive', 'continuation', 'direct'].map(key => ({
   id: key + 'InterestThreshold', output: key + 'Value',
 }));
-const equal = (a,b) => fields.every(({id}) => a[id] === b[id]) && a.attentionNote===b.attentionNote;
+const equal = (a,b) => fields.every(({id}) => a[id] === b[id]) &&
+  a.attentionNote===b.attentionNote && a.gateOutputRetries===b.gateOutputRetries;
 
 function showScore(input, output) {
   const value = Number(input.value);
@@ -18,12 +19,13 @@ export function interestPanel(client,{scopeTitle=id=>id}={}) {
   let editing = false, saving = false, editable = false;
   let latest,signature,scope='';
   const chooser=$('gateScope'),note=$('attentionNote');
+  const retries=$('gateOutputRetries');
   const inherit=new Map();
   const overrides=new Set();
   const sample = $('sampleScore');
   const read = () => Object.fromEntries(fields.map(({id}) => [id, Number($(id).value)]));
   function draftValues() {
-    if (!scope) return read();
+    if (!scope) return {...read(),gateOutputRetries:Number(retries.value)};
     const values=Object.fromEntries([...overrides].map(id=>[id,Number($(id).value)]));
     if (note.value.trim()) values.attentionNote=note.value.trim().replace(/[\r\n\u2028\u2029]+/gu,' ');
     return values;
@@ -52,6 +54,8 @@ export function interestPanel(client,{scopeTitle=id=>id}={}) {
     const conflict = editing && !equal(original,current);
     chooser.disabled=saving || editing;
     $('gateGroup').hidden=!scope;
+    $('gateRetries').hidden=!!scope;
+    retries.disabled=!!scope || saving || !editable;
     note.disabled=!editable || saving;
     for (const {id,output} of fields) {
       $(id).disabled = saving || !editable;
@@ -71,7 +75,7 @@ export function interestPanel(client,{scopeTitle=id=>id}={}) {
     $('gateUndo').textContent = conflict ? '载入新值' : '撤销';
     $('gateNotice').hidden = editable && !conflict;
     $('gateNotice').textContent = conflict ? '其他页面已更新设置，请载入新值后再调整。'
-      : '此实例未提供本地配置，阈值只读。';
+      : '此实例未提供本地配置，门控设置只读。';
     if (!editing) original = current;
     preview();
   }
@@ -82,6 +86,7 @@ export function interestPanel(client,{scopeTitle=id=>id}={}) {
       $(id).value = String(values[id] ?? latest.values[id]);
     }
     note.value=values.attentionNote??'';
+    if (!scope) retries.value=String(values.gateOutputRetries);
     paint();
   }
   function select() {
@@ -101,6 +106,7 @@ export function interestPanel(client,{scopeTitle=id=>id}={}) {
     $(id).oninput=()=>{if (scope) overrides.add(id);paint();};
   }
   chooser.onchange=select;
+  retries.onchange=paint;
   note.oninput=paint;
   sample.oninput = preview;
   $('gateDefault').onclick = () => set(defaults);

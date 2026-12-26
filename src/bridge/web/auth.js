@@ -331,6 +331,14 @@ window.addEventListener('message',async e=>{
   ticket=e.data.ticket;
   parentOrigin=e.origin;
   current=e.data.current;
+  if(e.data.view==='agents'){
+    document.body.classList.add('inlineAgents');
+    document.querySelector('nav').hidden=true;
+    $('agentApply').textContent='保存并重启机器人';
+    window.parent.postMessage('pi-ready',parentOrigin);
+    await openAssignments(e.data.role);
+    return;
+  }
   $('activeModel').textContent=current.ready?'Pot 正在使用 '+current.provider+' / '+current.model:'Pot 尚未启用模型';
   window.parent.postMessage('pi-ready',parentOrigin);
   try{await load();}catch(e){error(e);}
@@ -427,8 +435,6 @@ function renderAssignments(){
       for(const m of possible)model.append(option(m.id,m.id));
       if(!possible.some(m=>m.id===bound.model))model.append(option(bound.model,bound.model+'（不可用）'));
       model.value=bound.model;
-    }else{
-      model.disabled=true;
     }
     source.onchange=()=>{
       const group=groups.find(g=>g.id===source.value);
@@ -442,7 +448,20 @@ function renderAssignments(){
       renderAssignments();
       $('provider-'+role).focus({preventScroll:true});
     };
-    model.onchange=()=>{draft[role].model=model.value;dirty=true;updateAssignments();};
+    model.onchange=()=>{
+      if(!model.value)return;
+      dirty=true;
+      if(bound){
+        draft[role].model=model.value;
+        updateAssignments();
+      }else{
+        // A model chosen directly from the inherited provider becomes an
+        // explicit binding, without changing its parent or sibling roles.
+        draft[role]={...draft[role],provider:effective(role).provider,model:model.value};
+        renderAssignments();
+        $('model-'+role).focus({preventScroll:true});
+      }
+    };
     const levelLabel=element('label','推理级别','mobileLevel');
     levelLabel.htmlFor=level.id;
     row.append(label,source,model,levelLabel,level,element('small','','resolvedAgent'));
@@ -466,7 +485,12 @@ function updateAssignments(){
     if(missing){if(draft[role])invalid++;else inactive++;}
     const model=$('model-'+role);
     const bound=!!draft[role]?.provider;
-    if(!bound)model.replaceChildren(option('',m.provider+' / '+(m.model||'未选择')));
+    if(!bound){
+      const available=group?choices(role,group):[];
+      model.replaceChildren(option('',m.provider+' / '+(m.model||'未选择')),
+        ...available.map(item=>option(item.id,item.id)));
+      model.disabled=!available.length;
+    }
     const parent=assignmentData.inheritFrom[role];
     const parentLevel=!bound&&parent?effective(parent).thinkingLevel:undefined;
     const fallback=parentLevel??target?.savedLevel??target?.defaultLevel;
@@ -492,11 +516,13 @@ function updateAssignments(){
     model.title=m.provider+' / '+m.model;
     row.lastElementChild.textContent=model.title;
   }
-  $('agentApply').disabled=!!invalid;
+  const inline=document.body.classList.contains('inlineAgents');
+  if(inline && dirty)window.parent.postMessage('pi-dirty',parentOrigin);
+  $('agentApply').disabled=!!invalid || (inline && !dirty);
   $('agentReset').disabled=!Object.keys(draft).length;
   if(invalid)agentNote('有 '+invalid+' 项独立选择不可用，请重新选择或恢复跟随。',true);
   else if(reset.length)agentNote(reset.join('、')+' 的原档位不可用，已恢复跟随。',true);
-  else if(!assignmentData.providers.length)agentNote('请先在「登录与默认模型」中登录提供商。');
+  else if(!assignmentData.providers.length)agentNote(inline?'请退出编辑，在「登录与默认模型」中登录提供商。':'请先在「登录与默认模型」中登录提供商。');
   else if(inactive)agentNote(inactive+' 项跟随的模型不可用，对应任务会暂停。',true);
   else agentNote(dirty?'尚未保存更改。':'独立选择 '+Object.keys(draft).length+' / '+assignmentData.roles.length+' 项');
 }
@@ -505,7 +531,8 @@ $('accountsTab').onclick=()=>{
   dirty=false;
   switchTab(false);
 };
-$('agentsTab').onclick=async()=>{
+$('agentsTab').onclick=()=>openAssignments();
+async function openAssignments(role){
   if(running||!$('agents').hidden)return;
   switchTab(true);
   $('agentFilter').value='';
@@ -518,12 +545,19 @@ $('agentsTab').onclick=async()=>{
     draft=structuredClone(assignmentData.agents);
     dirty=false;
     renderAssignments();
+    if(assignmentData.roles.includes(role)){
+      const model=$('model-'+role);
+      const control=model.disabled?$('provider-'+role):model;
+      control.scrollIntoView({block:'center'});
+      control.focus({preventScroll:true});
+    }
   }catch(e){agentNote(e.message,true);}
-};
+}
 $('agentReset').onclick=()=>{draft={};dirty=true;renderAssignments();};
 $('agentApply').onclick=async()=>{
-  if(!confirm('将这些模型分配保存到 Pi 配置目录并重启 Pot？任务数据会发送给所选提供商，正在执行的任务会取消。'))return;
+  if(!confirm('保存各角色的模型设置并重启机器人？任务数据会发送给所选提供商。重启时会短暂断开连接，未完成的任务可能被取消。'))return;
   $('agentApply').disabled=true;
+  $('agents').inert=true;
   try{await post('agents/save',{agents:draft});dirty=false;apply();}
-  catch(e){$('agentApply').disabled=false;agentNote(e.message,true);}
+  catch(e){$('agents').inert=false;$('agentApply').disabled=false;agentNote(e.message,true);}
 };

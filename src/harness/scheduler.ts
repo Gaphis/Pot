@@ -1,4 +1,5 @@
 import { BridgeError } from '../shared/errors.js';
+import { GateOutputError, type GateIssue } from '../shared/model-diagnostics.js';
 import { maxParallelRequests } from '../shared/model-contract.js';
 import type { Trigger } from './contracts.js';
 
@@ -11,6 +12,7 @@ export interface Task {
   state: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
   outcome?: Outcome;
   error?: string;
+  gateFailure?: {issue: GateIssue; retries: number};
 }
 type Run = (signal: AbortSignal) => Promise<Outcome>;
 type Prepare = (signal: AbortSignal) => Promise<void>;
@@ -178,7 +180,8 @@ export class Scheduler {
     } catch (err) {
       terminal = controller.signal.aborted
         ? {...task,state:'cancelled'}
-        : {...task,state:'failed',error:err instanceof BridgeError ? err.code : 'TASK_FAILED'};
+        : {...task, state:'failed', error:err instanceof BridgeError ? err.code : 'TASK_FAILED',
+          ...(err instanceof GateOutputError && {gateFailure:{issue:err.issue,retries:err.retries}})};
     }
     this.active.delete(entry.resource ?? task.groupId);
     this.finish(entry, terminal);

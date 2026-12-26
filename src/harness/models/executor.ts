@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { connectionDelay } from './failures.js';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { BridgeError, type TransportFailure } from '../../shared/errors.js';
+import { GateOutputError, gateIssues, type GateIssue } from '../../shared/model-diagnostics.js';
 import type { PiSelection, AgentRole } from '../../shared/model-contract.js';
 import type { Config, ModelRequest, ModelResult, ModelTarget } from '../contracts.js';
 import { ModelBindings, type AvailabilityChange, type Providers } from './bindings.js';
@@ -17,6 +18,7 @@ export interface UsageEvent {
   attempt?: number;
   retryCause?: string;
   failureCode?: string;
+  gateIssue?: GateIssue;
   transport?: TransportFailure;
   retryDelayMs?: number;
   gateGroup?: string;
@@ -27,6 +29,7 @@ export interface UsageEvent {
 
 interface RunOptions {
   retryHint?:string;
+  outputRetries?:number;
   task?: UsageEvent['task'];
   gateGroup?: string;
   record?: (usage?: ModelResult['usage']) => void;
@@ -42,6 +45,15 @@ const outputErrors = new Set([
   'EMPTY_RESPONSE',
   'INCOMPLETE',
 ]);
+
+function gateCorrection(issue: GateIssue, last: boolean) {
+  const detail = issue === 'extra' ? '不要增加字段，ambient 和 mention 只能放在 context 内。'
+    : issue === 'focus' ? '只选本批从 0 开始的下标，不用筛选时省略 focus。'
+    : '布尔值使用 true 或 false，不加引号。';
+  return gateIssues[issue] + '。' + detail + (last
+    ? '只输出含 reply、reason、interestScore 的 JSON 对象，省略不确定的可选字段。'
+    : '只输出一个完整 JSON 对象。');
+}
 
 // Keep the original prefix, source selection and output limit. Never feed
 // rejected text back into a prompt or forward it to a tool.
@@ -156,12 +168,12 @@ export class ModelExecutor {
     const bindings = this.current;
     target = bindings.assigned(role, target);
     let retryCause: string | undefined;
-    let correction: string | undefined;
+    const retryLimit = options.outputRetries ?? (role === 'interest' ? this.config.gateOutputRetries : this.config.outputRetries) ?? 1;
+    let request = original;
     let outputRetries=0, connectionRetries=0;
     for (let attempt = 1; ; attempt++) {
       signal.throwIfAborted();
       const provider = bindings.require(role, target.provider);
-      const request = correction ? corrected(original, correction,options.retryHint) : original;
       options.beforeAttempt?.(attempt);
       const routing = this.routing(target, request.cacheSessionId);
       const started = performance.now();
@@ -192,7 +204,7 @@ export class ModelExecutor {
           // provider. Its outage must not suspend the chat delivery path.
           if (bindings===this.current && !signal.aborted) {
             correctOutput=role!=='outbound' && role!=='mention' && role!=='personality' &&
-              !original.webSearch && outputErrors.has(err.code) && outputRetries<(this.config.outputRetries ?? 1);
+              !original.webSearch && outputErrors.has(err.code) && outputRetries < retryLimit;
             if (correctOutput) retryDelayMs=0;
             else if (!usage) retryDelayMs=connectionDelay(err, original, connectionRetries, this.config.connectionRetries ?? 2);
             if (retryDelayMs===undefined && role!=='outbound') {
@@ -211,6 +223,7 @@ export class ModelExecutor {
           attempt,
           retryCause,
           ...(failed && {failureCode:signal.aborted ? 'CANCELLED' : failure instanceof BridgeError ? failure.code : 'MODEL_ERROR'}),
+          ...(failure instanceof GateOutputError && !signal.aborted && {gateIssue:failure.issue}),
           ...(failure instanceof BridgeError && failure.transport && {transport:failure.transport}),
           ...(retryDelayMs!==undefined && {retryDelayMs}),
           gateGroup: options.gateGroup,
@@ -234,7 +247,10 @@ export class ModelExecutor {
         continue;
       }
       outputRetries++;
-      correction = retryCause = failure.code;
+      retryCause = failure.code;
+      request = corrected(original, failure.code, failure instanceof GateOutputError
+        ? gateCorrection(failure.issue, outputRetries === retryLimit)
+        : options.retryHint);
     }
   }
 }

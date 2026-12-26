@@ -176,6 +176,9 @@ export class QQConnection {
         events.record('log', 'system', '腾讯网关已就绪。只有白名单消息会进入模型。');
       },
       allowReply: (groupId) => this.gateway === gateway && access.replyGranted(groupId),
+      imageRejected: (groupId,original,replacement) => events.record('log','note',
+        gateLabel(groupId) + ' · QQ 拒绝图片格式（850019） · ' + original +
+        (replacement ? ' → 临时转换为 ' + replacement + ' 重新上传' : ' · 未能生成兼容图片')),
       interruptRepeat: (groupId) => {
         if (this.gateway === gateway) chat.live?.repeater.interrupt(groupId);
       },

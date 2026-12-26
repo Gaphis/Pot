@@ -1,4 +1,23 @@
-import { transportFailure, type TransportFailure } from './errors.js';
+import { BridgeError, transportFailure, type TransportFailure } from './errors.js';
+
+// Never copy model text, arbitrary field names or a validator's issue details
+// into the console or the next request.
+export const gateIssues = Object.freeze({
+  json: 'JSON 无法解析',
+  schema: '需要单个 JSON 对象',
+  extra: '含未定义的顶层字段',
+  reply: 'reply 必填且须为布尔值',
+  focus: 'focus 须为本批有效的零基下标数组',
+  defer: 'defer 须为布尔值',
+  needRag: 'needRag 须为布尔值',
+});
+export type GateIssue = keyof typeof gateIssues;
+
+export class GateOutputError extends BridgeError {
+  constructor(readonly issue: GateIssue, readonly retries: number) {
+    super('INVALID_MODEL_OUTPUT', gateIssues[issue]);
+  }
+}
 
 export const failureLabels:Readonly<Record<string,string>>=Object.freeze({
   AUTH_FAILED:'账号认证失败',INSUFFICIENT_BALANCE:'账户余额不足',NO_KEY:'凭据未配置',

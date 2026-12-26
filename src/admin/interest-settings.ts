@@ -10,15 +10,19 @@ const settings = configSchema.pick({
   proactiveInterestThreshold: true,
   continuationInterestThreshold: true,
   directInterestThreshold: true,
+  gateOutputRetries: true,
 }).strip();
 const defaults = settings.parse({});
+const globalRule = thresholds.extend({gateOutputRetries: configSchema.shape.gateOutputRetries.unwrap()});
 const change = z.union([
-  z.strictObject({ previous: thresholds, next: thresholds }),
+  z.strictObject({ previous: globalRule, next: globalRule }),
+  // Threshold-only edits from older clients must preserve the retry limit.
+  z.strictObject({ previous: thresholds.or(globalRule), next: thresholds }),
   z.strictObject({ scope:interestScope, previous:groupRule, next:groupRule }),
 ]);
 
 // The running gate reads the same config object on every decision. Persist
-// just the three fields so transient Pi routes and persona text never leak.
+// just the edited fields so transient Pi routes and persona text never leak.
 export class InterestSettings {
   constructor(private readonly config: Config, private readonly file?: string,
     private readonly groups:()=>string[]=()=>[]) {}
@@ -56,13 +60,14 @@ export class InterestSettings {
       return;
     }
     const {previous,next}=edit;
+    const slice='gateOutputRetries' in previous ? settings : settings.omit({gateOutputRetries:true});
     updateConfig(this.file, {
-      previous, current: settings.parse(this.config),
-      read: disk => settings.parse(disk),
+      previous, current: slice.parse(this.config),
+      read: disk => slice.parse(disk),
       patch: disk => Object.assign(disk,next),
       apply: () => Object.assign(this.config,next),
-      conflict: '阈值已在其他页面更新，请重新载入当前值。',
-      diskConflict: '本机配置中的阈值已变化，请重启服务载入文件后再修改。',
+      conflict: '门控设置已在其他页面更新，请重新载入当前值。',
+      diskConflict: '本机门控设置已变化，请重启服务载入文件后再修改。',
     });
   }
 }

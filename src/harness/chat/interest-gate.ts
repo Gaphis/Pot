@@ -6,7 +6,8 @@ import { snapshotTurn } from './turn-snapshot.js';
 import type { GroupMemory } from './group-memory.js';
 import { researchMode } from './page-targets.js';
 import type { ToolPolicy } from '../tools.js';
-import { decisionSchema, structured, type ContextInput } from '../agents.js';
+import type { ContextInput } from '../agents.js';
+import { readDecision } from '../models/output.js';
 import type { Conversations } from './conversations.js';
 import type { DrawingQueues } from '../drawings.js';
 import type { ImagePreparation } from './image-preparation.js';
@@ -124,7 +125,7 @@ export class InterestGate {
           gateGroup===undefined && addressed(context.triggers));
         throw error;
       });
-    const parsed = gate.decision ?? structured(gate.text, decisionSchema);
+    const parsed = gate.decision ?? readDecision(gate.text);
     const result = {...parsed,needRag:!!context.ragEnabled && (parsed.context?.memory ?? parsed.needRag),
       imageQuery:parsed.context?.vision===false ? undefined : parsed.imageQuery ??
         (parsed.context?.vision && sources.length===1

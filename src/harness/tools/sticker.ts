@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { BridgeError } from '../../shared/errors.js';
+import { BridgeError, ImageUploadRejected } from '../../shared/errors.js';
 import { cleanInlineText, validInlineText } from '../../shared/inline-text.js';
 import { keywords } from '../stickers/matching.js';
 import { mayStaySilent } from '../models/output.js';
@@ -39,8 +39,7 @@ export function registerSticker(tools:MainToolRegistry) {
       host.stickers?.record?.('matched');
       const segments:Segment[]=text ? [{type:'text',text}] : [];
       segments.push({type:'image',data:choice.data,sticker:{digest:choice.digest,description:choice.description}});
-      // During outbound review the sticker can be removed or disabled.
-      // Only fall back if our guard stopped delivery before the adapter ran.
+      // A stale choice or a rejected upload is known not to have delivered.
       const expired=new BridgeError('QQ_DENIED','Sticker no longer available.');
       const check=()=>{
         ctx.signal.throwIfAborted();
@@ -77,7 +76,7 @@ export function registerSticker(tools:MainToolRegistry) {
       try {
         await host.send(segments,ctx.signal,undefined,undefined,beforeDelivery);
       } catch (error) {
-        if (error===expired) return fallback();
+        if (error===expired || error instanceof ImageUploadRejected) return fallback();
         throw error;
       }
       delivered();

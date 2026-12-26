@@ -111,6 +111,15 @@
             <small id="directHint">低分仍交给主模型，可回应或婉拒</small>
           </div>
         </div>
+        <label class="gateScope" id="gateRetries">门控校验失败后重试
+          <select id="gateOutputRetries" disabled>
+            <option value="0">不重试</option>
+            <option value="1">最多 1 次</option>
+            <option value="2">最多 2 次</option>
+            <option value="3">最多 3 次</option>
+          </select>
+          <small class="hint">首次请求不计入重试。仅重新判断本轮门控，不重复发送消息。</small>
+        </label>
         <div id="gateGroup" hidden>
           <label for="attentionNote">本群参与规则</label>
           <textarea id="attentionNote" rows="3" maxlength="200" placeholder="例如，讨论动画时可以积极参与，比赛直播期间尽量旁听。"></textarea>
@@ -220,7 +229,7 @@
           <div id="toolProviders" class="actions"></div>
           <div id="outboundSettings">
             <label><input type="checkbox" id="outboundReview"> 启用出站消息检查</label>
-            <p class="hint">发送前由独立 Agent 检查文字、配文和语音台词。发现风险时拦截，检查不可用时放行。可在 Pi 的 Agent 模型设置中单独选择模型，每次检查会产生模型用量。</p>
+            <p class="hint">发送前由独立 Agent 检查文字、配文和语音台词。发现风险时拦截，检查不可用时放行。可在「模型设置」中单独调整出站检查模型，每次检查会产生模型用量。</p>
           </div>
           <p id="toolNote" class="hint"></p>
           <button type="submit" class="primary" id="toolSave">保存工具设置</button>
@@ -340,10 +349,19 @@
         <div id="drawRows"></div></details></section>
     <section class="stack" data-pages="models" hidden>
       <div class="card modelHead">
-        <div><p class="eyebrow">默认模型</p><h2 id="defaultModel">未配置</h2><p class="muted" id="modelProvider"></p></div>
-        <button class="primary" id="piOpen" hidden><i data-i="key"></i>Pi 登录与模型</button>
+        <div><p class="eyebrow">当前主回复模型</p><h2 id="defaultModel">未配置</h2><p class="muted" id="modelProvider"></p></div>
+        <button class="outline" id="piOpen" hidden><i data-i="key"></i>登录与默认模型</button>
       </div>
-      <div class="card"><div class="cardTitle"><h2>各角色模型</h2><span class="chip" id="roleCount"></span></div><div id="roleList"></div></div>
+      <div class="card" id="roleCard">
+        <div class="cardTitle">
+          <h2>各角色模型</h2><span class="chip" id="roleCount"></span>
+          <button class="primary end" id="roleEdit" hidden>编辑分配</button>
+          <button class="outline end" id="roleCancel" hidden>退出编辑</button>
+        </div>
+        <div id="roleList"></div>
+        <p id="roleLoading" class="hint" role="status" hidden></p>
+        <iframe id="roleFrame" title="编辑各角色的提供商、模型和推理级别" referrerpolicy="no-referrer" hidden></iframe>
+      </div>
     </section>
     <section class="stack" data-pages="connection" hidden>
       <div class="card settings">
@@ -456,7 +474,7 @@
     <h3>1　准备 OneBot 11 协议端</h3><p>如果使用 OneBot 模式，请在协议端完成 QQ 登录，开启通用 WebSocket 和数组消息段。</p>
     <h3>2　选择连接方向</h3><p>正向模式下，填写本机协议端的地址和访问令牌。反向模式下，点击开始监听，将显示的地址和相同的令牌配置到协议端，选择 Universal。</p>
     <h3>3　限定会话</h3><p>只填写允许处理的群号或好友 QQ 号。留空时仍可检查账号状态，但不会接收对应消息。连接后请在实时消息中查看。</p>
-    <h3>4　配置 Pi 与自动回复</h3><p>在「模型设置」中点击「Pi 登录与模型」，选择提供商和登录方式。登录成功后选择默认模型，或在「按 Agent 分配」中独立指定门控、主回复、记忆和读图等任务的模型，再点击「保存并应用」。Pi 会保存配置，Pot 会重启。无凭据时自动回复暂停。已允许读取的会话可能将消息、显示名、上下文和原图交给所选模型并产生费用。请核对每个会话的读取和回复权限。</p>
+    <h3>4　配置 Pi 与自动回复</h3><p>在「模型设置」中打开「登录与默认模型」完成登录。点击角色旁的「调整」可直接选择提供商、模型和推理级别，也可一次调整多个角色。确认保存后机器人会重启。无凭据时自动回复暂停。已允许读取的会话可能将消息、显示名、上下文和原图交给所选模型并产生费用。请核对每个会话的读取和回复权限。</p>
   </div>
   <div id="net" hidden>
     <h3 id="netMode"></h3>

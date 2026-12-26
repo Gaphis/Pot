@@ -31,3 +31,8 @@ export class BridgeError extends Error {
 }
 
 export class InputError extends Error {}
+
+// Raised only before /messages, never for a missing delivery receipt.
+export class ImageUploadRejected extends BridgeError {
+  constructor() { super('QQ_UPLOAD_850019', 'QQ rejected the image format.'); }
+}

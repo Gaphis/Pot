@@ -89,6 +89,7 @@ export const configSchema = personaSchema.extend({
   recentMessages: z.int().min(0).max(100), maxContextChars: z.int().min(1024).max(65536),
   timeoutMs: z.int().min(1).max(300000),
   outputRetries: z.int().min(0).max(3).default(1),
+  gateOutputRetries: z.int().min(0).max(3).default(3),
   connectionRetries: z.int().min(0).max(3).default(2),
   profiles: z.record(z.string(), routes),
 });

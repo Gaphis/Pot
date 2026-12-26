@@ -718,13 +718,14 @@ test('interest settings are validated and persisted without publishing the priva
   const state=await api();
   const config=cwd+'/config/harness.json';
   const before=JSON.parse(readFileSync(config,'utf8'));
-  const previous={proactiveInterestThreshold:8,continuationInterestThreshold:5,directInterestThreshold:5};
-  const next={proactiveInterestThreshold:9,continuationInterestThreshold:3,directInterestThreshold:7};
+  const previous={proactiveInterestThreshold:8,continuationInterestThreshold:5,directInterestThreshold:5,gateOutputRetries:3};
+  const next={proactiveInterestThreshold:9,continuationInterestThreshold:3,directInterestThreshold:7,gateOutputRetries:0};
   assert.deepEqual(state.interest,{editable:true,values:previous,defaults:previous,mentionBonus:1});
   const oldId=(await api('health')).instanceId;
   for(const invalid of [
     {...next,proactiveInterestThreshold:11},{...next,continuationInterestThreshold:0},
     {...next,directInterestThreshold:-1},{...next,directInterestThreshold:6.1},
+    {...next,gateOutputRetries:-1},{...next,gateOutputRetries:4},{...next,gateOutputRetries:1.5},
     {...next,persona:'not permitted'},{...next,directInterestThreshold:undefined},
   ])assert.equal((await raw('interest-settings',{previous,next:invalid})).status,400);
   assert.equal((await raw('interest-settings',{previous,next},{Origin:'https://invalid.example'})).status,403);
@@ -734,6 +735,7 @@ test('interest settings are validated and persisted without publishing the priva
   assert.equal(result.phase,state.phase);
   assert.equal((await api('health')).instanceId,oldId);
   assert.deepEqual(JSON.parse(readFileSync(config,'utf8')),{...before,...next});
+  assert.equal((await raw('interest-settings',{previous:{...next,gateOutputRetries:3},next})).status,400);
   assert.equal((await raw('interest-settings',{previous,next:previous})).status,400);
   assert.deepEqual((await api()).interest.values,next);
   const external={...before,...next,proactiveInterestThreshold:6};

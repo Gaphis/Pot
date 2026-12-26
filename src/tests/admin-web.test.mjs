@@ -20,6 +20,7 @@ import {AdminEvents} from '../../bin/admin/events.js';
 import {createClient} from '../../bin/admin/web/client.js';
 import {messagePanel} from '../../bin/admin/web/messages.js';
 import {piLogin} from '../../bin/admin/web/pi-login.js';
+import {dashboard} from '../../bin/admin/web/dashboard.js';
 import {restartPanel} from '../../bin/admin/web/reboot.js';
 import {showScheduledTasks} from '../../bin/admin/web/schedules.js';
 import {directRouter} from './role-fixtures.mjs';
@@ -337,9 +338,56 @@ test('Pi login sends its ticket only to its own local frame and ignores unrelate
   assert.ok(!document.body.textContent.includes('fixture-ticket'));
 });
 
+test('role rows open the selected inline editor only on demand and never send its ticket to the login frame',async t=>{
+  page(t);
+  const calls=[],posts=[];
+  const child={postMessage:(...args)=>posts.push(args)};
+  const frame=$('roleFrame');
+  Object.defineProperty(frame,'contentWindow',{value:child});
+  let receive;
+  t.mock.method(window,'addEventListener',(name,handler)=>{if(name==='message')receive=handler;});
+  t.mock.method(globalThis,'fetch',async(path,opts)=>{
+    calls.push([path,JSON.parse(opts.body)]);
+    return Response.json({ticket:'role-ticket',port:9012});
+  });
+  const pi=piLogin({exclusive:()=>assert.fail('unexpected restart')});
+  const overview=dashboard({entries:[]},pi.editRole);
+  const data={entries:{live:[]},agentModels:{interest:{model:'fixture',provider:'test',ready:true,reasoning:'low'}}};
+  pi(data);overview(data);
+  assert.equal($('roleList').querySelector('button'),null);
+  data.piWeb=true;
+  pi(data);overview(data);
+  assert.equal(calls.length,0);
+  await $('roleList').querySelector('[aria-label="调整兴趣门控模型"]').onclick();
+  assert.equal($('roleList').hidden,true);
+  assert.equal($('piFrame').hasAttribute('src'),false);
+  $('piFrame').onload();
+  frame.onload();
+  assert.equal(posts.length,1);
+  const [[message,origin]]=posts;
+  assert.equal(origin,'http://127.0.0.1:9012');
+  assert.equal(message.ticket,'role-ticket');
+  assert.equal(message.view,'agents');
+  assert.equal(message.role,'interest');
+  await receive({source:{},origin,data:'pi-apply'});
+  await receive({source:child,origin,data:'pi-ready'});
+  await receive({source:child,origin,data:'pi-dirty'});
+  pi(data);overview(data);
+  assert.equal(frame.hidden,false);
+  const confirm=t.mock.method(globalThis,'confirm',()=>false);
+  $('roleCancel').onclick();
+  assert.equal(frame.hidden,false);
+  confirm.mock.mockImplementation(()=>true);
+  $('roleCancel').onclick();
+  assert.equal(frame.hasAttribute('src'),false);
+  assert.equal($('roleList').hidden,false);
+  assert.deepEqual(calls,[['/api/pi-session',{}],['/api/pi-session-close',{ticket:'role-ticket'}]]);
+  await receive({source:child,origin,data:'pi-apply'});
+});
+
 test('gate sliders keep unsaved changes across polls, preview locally and resolve conflicts before saving',async t=>{
   page(t);
-  const defaults={proactiveInterestThreshold:8,continuationInterestThreshold:5,directInterestThreshold:5};
+  const defaults={proactiveInterestThreshold:8,continuationInterestThreshold:5,directInterestThreshold:5,gateOutputRetries:3};
   let saved={...defaults};
   const calls=[];
   const snapshot=()=>({interest:{values:saved,defaults,editable:true,mentionBonus:1}});
@@ -351,6 +399,9 @@ test('gate sliders keep unsaved changes across polls, preview locally and resolv
   }});
   render(snapshot());
   const slider=$('proactiveInterestThreshold');
+  const retries=$('gateOutputRetries');
+  assert.equal(retries.value,'3');
+  assert.equal(retries.disabled,false);
   assert.equal($('gateSave').disabled,true);
   assert.equal(slider.value,'8');
   assert.match($('sampleResults').textContent,/@ 或点名 · 新话题7 分，保持旁听/);
@@ -376,12 +427,21 @@ test('gate sliders keep unsaved changes across polls, preview locally and resolv
   assert.deepEqual(calls,[{action:'interest-settings',body:{previous:{...defaults,continuationInterestThreshold:7},next:defaults}}]);
   assert.equal($('gateSave').disabled,true);
   assert.equal($('gateNotice').hidden,true);
+  retries.value='0';
+  retries.onchange();
+  render(snapshot());
+  assert.equal(retries.value,'0');
+  assert.equal($('gateSave').disabled,false);
+  await $('gateForm').onsubmit({preventDefault(){}});
+  assert.deepEqual(calls[1].body,{previous:defaults,next:{...defaults,gateOutputRetries:0}});
+  $('gateDefault').onclick();
+  assert.equal(retries.value,'3');
 });
 
 test('per-group gate editing saves only overrides, respects polls, and restores inherited values',async t=>{
   page(t);
   const scope='a'.repeat(12);
-  const values={proactiveInterestThreshold:8,continuationInterestThreshold:5,directInterestThreshold:5};
+  const values={proactiveInterestThreshold:8,continuationInterestThreshold:5,directInterestThreshold:5,gateOutputRetries:3};
   const data={interest:{values,defaults:values,editable:true},archiveGroups:[{scope,label:'群 A'}]};
   const saved=[];
   const render=interestPanel({async act(action,body){
@@ -393,6 +453,8 @@ test('per-group gate editing saves only overrides, respects polls, and restores 
   const selector=$('gateScope');
   selector.value=scope;
   selector.onchange();
+  assert.equal($('gateRetries').hidden,true);
+  assert.equal($('gateOutputRetries').disabled,true);
   const input=$('proactiveInterestThreshold'),note=$('attentionNote');
   input.value='4';input.oninput();
   note.value='讨论新番时积极参与';note.oninput();

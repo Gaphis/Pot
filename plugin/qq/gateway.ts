@@ -10,7 +10,8 @@ import { imageUrl,type QQImage } from './images.js';
 import { inputFormat,inputBytes,validDocument,type DocumentSource } from '../../shared/documents.js';
 import { SingleFlight } from '../../network/single-flight.js';
 import { qqAgent } from '../../network/qq.js';
-import { BridgeError } from '../../shared/errors.js';
+import { BridgeError, ImageUploadRejected } from '../../shared/errors.js';
+import { compatibleImage } from './upload-image.js';
 import { qqVoice } from './voice.js';
 import { imageType, qqImageLimit } from '../../shared/media.js';
 import type { EmbeddedMessage, Message, OutputAdapter, Reply } from '../../shared/channel.js';
@@ -43,6 +44,7 @@ export type Hooks = {
   voice?: (message: Message) => void;
   interruptRepeat?: (groupId: string) => void;
   allowReply: (groupId: string) => boolean;
+  imageRejected?: (groupId:string, original:string, replacement?:string) => void;
   membership: (group: string, joined: boolean) => void;
   scopeChanged: (group: string, scope: ReceiveScope) => void;
   failed: (message: string, retryable: boolean, minimumDelay?: number) => void;
@@ -474,10 +476,13 @@ export class QQGateway implements OutputAdapter {
     }
     const base = '/v2/' + (kind === 'group' ? 'groups' : 'users') + '/' + target;
     const abort=AbortSignal.any([this.abort.signal,signal]);
+    const checkReply=()=>{
+      if (abort.aborted || !this.hooks.allowReply(reply.groupId)) throw new BridgeError('QQ_DENIED','Reply blocked.');
+    };
     try {
       const audio = voice && await qqVoice(voice.data,abort);
       const token = await this.accessToken();
-      if (abort.aborted || !this.hooks.allowReply(reply.groupId)) throw new BridgeError('QQ_DENIED', 'Reply blocked.');
+      checkReply();
       const body:Json={msg_type:image||audio||document?7:0};
       if(!reply.proactive){
         body.msg_id=reply.replyToId;
@@ -496,23 +501,43 @@ export class QQGateway implements OutputAdapter {
           }
           fileName=(reply.repeat?'repeat.':sticker?'sticker.':'drawing.')+(mime==='image/jpeg'?'jpg':mime.slice('image/'.length));
         }
-        let file:Json;
-        try {
-          file=await this.transport.api(base+'/files',token,{
-            file_type:document?4:audio?3:1,srv_send_msg:false,file_name:fileName,
-            file_data:(document?.data ?? audio ?? image!).toString('base64'),
+        const upload = async (name:string, bytes:Buffer) => {
+          checkReply();
+          const file=await this.transport.api(base+'/files',token,{
+            file_type:document?4:audio?3:1,srv_send_msg:false,file_name:name,
+            file_data:bytes.toString('base64'),
           },abort);
           if(typeof file.file_info!=='string'||!file.file_info)throw new BridgeError('QQ_UPLOAD','Missing media receipt.');
+          return file.file_info;
+        };
+        let fileInfo:string;
+        try {
+          fileInfo=await upload(fileName,document?.data ?? audio ?? image!);
         } catch(error) {
-          if (document && !abort.aborted && this.hooks.allowReply(reply.groupId))
-            throw new BridgeError('DOCUMENT_UPLOAD','Document upload failed.');
-          if (!audio) throw error;
-          if (abort.aborted || !this.hooks.allowReply(reply.groupId)) throw new BridgeError('QQ_DENIED','Voice cancelled.');
-          // /files never delivers a message. Only this stage is safe to fall back to text.
-          throw new BridgeError('QQ_VOICE_UPLOAD','QQ voice upload failed.');
+          if (image && error instanceof QQFailure && error.apiCode===850019) {
+            // /files never sends the message. Retry this one explicit
+            // format rejection, not timeouts or a failed /messages call.
+            checkReply();
+            const copy=await compatibleImage(image,abort).catch(()=>undefined);
+            checkReply();
+            const type=copy && imageType(copy);
+            this.hooks.imageRejected?.(reply.groupId,imageType(image)!,type);
+            if (!copy || !type) throw new ImageUploadRejected();
+            fileInfo=await upload(fileName.replace(/\.[^.]+$/,'.'+type.slice('image/'.length)),copy).catch(err=>{
+              if (err instanceof QQFailure && err.apiCode===850019) throw new ImageUploadRejected();
+              throw err;
+            });
+          } else {
+            if (document && !abort.aborted && this.hooks.allowReply(reply.groupId))
+              throw new BridgeError('DOCUMENT_UPLOAD','Document upload failed.');
+            if (!audio) throw error;
+            if (abort.aborted || !this.hooks.allowReply(reply.groupId)) throw new BridgeError('QQ_DENIED','Voice cancelled.');
+            // /files never delivers a message. Only this stage is safe to fall back to text.
+            throw new BridgeError('QQ_VOICE_UPLOAD','QQ voice upload failed.');
+          }
         }
-        if(abort.aborted || !this.hooks.allowReply(reply.groupId))throw new BridgeError('QQ_DENIED','Reply blocked.');
-        body.media={file_info:file.file_info};
+        checkReply();
+        body.media={file_info:fileInfo};
       }
       const result = await this.transport.api(base+'/messages',token,body,abort);
       if (typeof result?.id !== 'string' || !result.id || result.id.length>512) throw new Error('No delivery receipt');

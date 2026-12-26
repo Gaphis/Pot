@@ -2,6 +2,7 @@ import { prepareReply } from './capabilities.js';
 import { LookupUpdates } from './lookup-updates.js';
 import { deliveredText, setFeedback } from './tool-results.js';
 import { BridgeError } from '../../shared/errors.js';
+import { isGroup } from '../../shared/channel.js';
 import { readMainAnswer, type MainAnswer } from '../models/output.js';
 import type { ChatHost } from '../tools/host.js';
 import type { Segment } from '../contracts.js';
@@ -14,6 +15,27 @@ import type { Retrieval } from './retrieval.js';
 import type { ScheduledReplies } from './scheduled-replies.js';
 import type { Outcome } from '../scheduler.js';
 import { addressed, notifyUnavailable } from './model-failure.js';
+
+// QQ's passive reply ID and visible quotation index are different. Only
+// resolve an index from a message that survived this turn's gate selection.
+function quoteFor(turn:SelectedTurn, selectedId?:string, sequence?:1|2) {
+  if (sequence===2) return;
+  const {last, context:{triggers,kind}, decision, access}=turn;
+  const target=selectedId ? triggers.find(m=>m.id===selectedId) : last;
+  if (!target || target.isSelf || target.groupId!==last.groupId) return;
+  if (sequence===1) return access.get(target)?.reference;
+  if (!isGroup(target.groupId)) return;
+  const directed=selectedId || target.mentionedBot || target.explicit || target.replyToId || target.unresolvedQuote ||
+    decision.focus?.length || decision.continueFrom || ['直接请求','被点名','延续对话','群聊问句'].includes(decision.reason ?? '');
+  if (!directed && kind!=='direct') return;
+  if (!selectedId && kind==='direct') {
+    // A quick supplement can follow the actual @ or quoted question.
+    const question=triggers.findLast((m,i)=>m.userId===target.userId && !m.isSelf &&
+      (decision.focus?.length ? decision.focus.includes(i) : m.mentionedBot || m.replyToId || m.unresolvedQuote));
+    if (question) return access.get(question)?.reference;
+  }
+  return access.get(target)?.reference;
+}
 
 type ReplyPorts = Pick<HarnessPorts, 'models' | 'output' | 'notifyModelUnavailable' | 'readCard' | 'researchAvailable' | 'schedules' | 'tools' | 'stickers' | 'voice' | 'onVoiceFallback' | 'documents'>;
 export class ChatReplies {
@@ -44,17 +66,19 @@ export class ChatReplies {
       context.documentEnabled=true;
       context.documentOptions=this.ports.documents.options(last,context.triggers);
     }
-    const reference = turn.access.get(last)?.reference;
-    const send = async (segments: Segment[], abort: AbortSignal, sequence?: 1 | 2, replyToId = last.id, beforeDelivery?:()=>void) => {
+    const send = async (segments: Segment[], abort: AbortSignal, sequence?: 1 | 2, selectedId?:string, beforeDelivery?:()=>void) => {
       abort.throwIfAborted();
       if (!allowed()) throw new BridgeError('QQ_DENIED', 'Reply no longer permitted.');
+      const replyToId=selectedId ?? last.id;
+      const reference=quoteFor(turn,selectedId,sequence);
       const receipt = await output.send(
         {
           groupId,
           replyToId,
           sourceIds: replyToId === last.id ? [...sourceIds,...updates.ids] : [replyToId],
           segments,
-          ...(sequence && { sequence, reference: sequence === 1 ? reference : undefined }),
+          ...(sequence && {sequence}),
+          ...(reference && {reference}),
         },
         abort,beforeDelivery,
       );

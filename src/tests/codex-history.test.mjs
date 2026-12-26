@@ -125,6 +125,22 @@ test('a retry changes only the final message and never replays a later turn',asy
   assert.equal(meter.snapshot().session.main.retries,1);
 });
 
+test('Pi distinguishes an exhausted gate reasoning budget from a truly empty response',async()=>{
+  let output=192,stopReason='stop';
+  const runtime={
+    getModel:(provider,id)=>({provider,id,reasoning:false,input:['text'],api:'openai-codex-responses'}),
+    completeSimple:async()=>({stopReason,content:[],usage:{input:10,output,cacheRead:0,cacheWrite:0,totalTokens:10+output}}),
+  };
+  const pi=createPi({deepseek:false,openai:false},undefined,{runtime,selection:target});
+  const ask=()=>pi.complete({...target,role:'interest',system:'gate',messages:[{role:'user',content:'{}'}],maxTokens:192},
+    AbortSignal.timeout(1000));
+  await assert.rejects(ask(),err=>err.code==='INCOMPLETE' && err.usage.output===192);
+  output=0;
+  await assert.rejects(ask(),{code:'EMPTY_RESPONSE'});
+  stopReason='length';
+  await assert.rejects(ask(),{code:'INCOMPLETE'});
+});
+
 test('history comparison separates sessions and settings and stops matching at the first changed block',()=>{
   const prefixes=new HistoryPrefixes();
   const compare=(session,content,tools)=>prefixes.compare(session,target,'system',tools,

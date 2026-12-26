@@ -24,7 +24,7 @@ const reboot = restartPanel(client);
 const pi = piLogin(client);
 const globalPanels = [archivePanel(labels,client), systemPanels(client, labels), interestPanel(client,labels)];
 $('runtimePi').onclick = () => $('piOpen').click();
-const overview = dashboard(labels);
+const overview = dashboard(labels, pi.editRole);
 const members = memberPanel(client, labels);
 const tools = toolPanel(client,labels);
 const stickers = stickerPanel(client,labels);

@@ -149,6 +149,59 @@ test('QQ media requests omit the text field for an image-only repeat on the wire
   assert.equal(sent[2].content,'第一行\n第二行');
 });
 
+test('QQ retries only explicit image format rejections before delivery and preserves the original sticker',async t=>{
+  const sharp=createRequire(new URL('../../bin/package.json',import.meta.url))('sharp');
+  const still=await sharp({create:{width:32,height:28,channels:4,background:'#33aa22'}}).webp().toBuffer();
+  const motion=await sharp(Buffer.concat([Buffer.alloc(96),Buffer.alloc(96,255)]),
+    {raw:{width:8,height:8,channels:3,pageHeight:4}}).webp({delay:[100,200]}).toBuffer();
+  const uploads=[],sent=[],issues=[];
+  let mode,allowed=true;
+  if(!await localQQ(t,async(req,res)=>{
+    let data='';
+    for await(const chunk of req)data+=chunk;
+    if(req.url==='/app/getAppAccessToken')return res.end('{"access_token":"local","expires_in":7200}');
+    const fail=()=>res.writeHead(400).end('{"code":850019,"message":"private details"}');
+    if(req.url.endsWith('/files')){
+      uploads.push(JSON.parse(data));
+      if(mode==='other')return res.writeHead(400).end('{"code":850031}');
+      if(mode==='denied')allowed=false;
+      if(mode==='always'||(mode!=='message'&&uploads.length===1))return fail();
+      return res.end('{"file_info":"uploaded"}');
+    }
+    sent.push(JSON.parse(data));
+    if(mode==='message')return fail();
+    res.end('{"id":"sent"}');
+  }))return;
+  const gateway=new QQGateway({appId:'123',appSecret:'local'},{
+    allowReply:()=>allowed,imageRejected:(...args)=>issues.push(args),
+  });
+  t.after(()=>gateway.close());
+  const send=(scenario,data)=>{
+    mode=scenario; allowed=true; uploads.length=sent.length=0;
+    return gateway.send({groupId:'qq:123:group:G',replyToId:'a',sourceIds:['a'],reference:'ref-A',
+      segments:[{type:'text',text:'配文'},{type:'image',sticker:{digest:'0'.repeat(64)},data}]},AbortSignal.timeout(5000));
+  };
+  for (const [data,format,pages] of [[still,'png',1],[motion,'gif',2]]){
+    const original=Buffer.from(data);
+    await send('once',data);
+    assert.deepEqual(uploads.map(u=>u.file_name),['sticker.webp','sticker.'+format]);
+    assert.ok(uploads.every(u=>u.srv_send_msg===false && u.file_type===1));
+    assert.deepEqual(Buffer.from(uploads[0].file_data,'base64'),original);
+    assert.deepEqual(data,original);
+    const meta=await sharp(Buffer.from(uploads[1].file_data,'base64')).metadata();
+    assert.equal(meta.format,format);
+    assert.equal(meta.pages??1,pages);
+    assert.deepEqual(sent,[{msg_id:'a',msg_seq:1,msg_type:7,content:'配文',media:{file_info:'uploaded'},
+      message_reference:{message_id:'ref-A'}}]);
+    assert.deepEqual(issues.at(-1),['qq:123:group:G','image/webp','image/'+format]);
+  }
+  for(const [scenario,code,files,messages] of [['message','QQ_SEND_850019',1,1],['other','QQ_SEND_850031',1,0],
+    ['denied','QQ_DENIED',1,0],['always','QQ_UPLOAD_850019',2,0]]){
+    await assert.rejects(send(scenario,still),{code});
+    assert.deepEqual([uploads.length,sent.length],[files,messages]);
+  }
+});
+
 test('QQ child environment removes inherited provider keys and inherited proxy credentials',()=>{
   const parent={DEEPSEEK_API_KEY:'fake',OPENAI_API_KEY:'fake',ONEBOT_ACCESS_TOKEN:'fake',
     HTTPS_PROXY:'http://fake@127.0.0.1',npm_config_proxy:'fake',ALL_PROXY:'fake',LANG:'zh_CN'};
@@ -321,7 +374,7 @@ test('a real QQ websocket turn sends local WAV through the SILK worker and TLS f
   await panel.action('qq-access',{groups:['G'],friends:[]});
   await panel.action('send-mode',{enabled:true});
   push({op:0,t:'GROUP_AT_MESSAGE_CREATE',s:2,d:{id:'ask',group_openid:'G',author:{member_openid:'U'},
-    timestamp:new Date().toISOString(),content:'你好'}});
+    message_scene:{ext:['msg_idx=quote-index']},timestamp:new Date().toISOString(),content:'你好'}});
   await wait(()=>panel.snapshot().counts.sent===1);
   assert.deepEqual(calls,[['/v1/audio/speech','晚上好']]);
   assert.deepEqual(posts.map(p=>p[0]),['/v2/groups/G/files','/v2/groups/G/messages']);
@@ -332,6 +385,7 @@ test('a real QQ websocket turn sends local WAV through the SILK worker and TLS f
   assert.equal(message.media.file_info,'audio-token');
   assert.equal(message.msg_type,7);
   assert.equal(message.msg_id,'ask');
+  assert.deepEqual(message.message_reference,{message_id:'quote-index'});
   assert.equal(message.content,undefined);
 });
 

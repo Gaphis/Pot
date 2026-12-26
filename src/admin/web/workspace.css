@@ -77,9 +77,17 @@ body[data-page=interest] .homeGrid { grid-template-columns:repeat(2,minmax(0,1fr
 #sampleResults { margin-top:24px }
 #sampleResults div,.roleRow { display:flex;gap:12px;align-items:center;justify-content:space-between;border-top:1px solid var(--rule);padding:13px 0;font-size:13px }
 #roleList { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 40px;margin-top:18px }
-.roleRow>b { width:98px }
+.roleRow>b { width:86px }
 .roleRow>div { flex:1;min-width:0;overflow-wrap:anywhere }
 .roleRow small { display:block }
+.roleRow button { font-size:13px;padding:5px 11px;min-height:32px }
+#roleCard { scroll-margin-top:16px }
+#roleFrame { display:block;width:100%;height:clamp(440px,68dvh,800px);border:0;margin-top:12px }
+@media(max-width:540px) {
+  .roleRow {display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:5px 10px}
+  .roleRow>div {grid-row:2;grid-column:1/-1}
+  .roleRow>b {width:auto}
+}
 .modelHead { display:flex;align-items:center;justify-content:space-between;gap:15px;flex-wrap:wrap }
 .modelHead h2 { overflow-wrap:anywhere;margin-bottom:5px;font-size:21px }
 .eyebrow { font-size:13px;color:var(--dim);margin-bottom:4px }

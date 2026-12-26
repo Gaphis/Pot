@@ -2,10 +2,12 @@ import { requiresAnswer, interestDecision } from '../topic-interest.js';
 import type { TurnData } from '../turn-data.js';
 import { z } from 'zod';
 import { BridgeError } from '../../shared/errors.js';
+import { GateOutputError } from '../../shared/model-diagnostics.js';
 import { imageHint } from '../image-query.js';
 
 export { reasons } from '../topic-interest.js';
 const hints = z.array(z.int().min(0).max(63)).max(3).optional().catch(undefined);
+const ambientMode = z.enum(['none','recent','extended']);
 export const decisionSchema = z.strictObject({
   focus: z.array(z.int().min(0).max(63)).max(64).optional(),
   profileHints: hints,
@@ -18,7 +20,7 @@ export const decisionSchema = z.strictObject({
     .catch(undefined),
   defer: z.boolean().optional(),
   context:z.object({
-    ambient:z.enum(['none','recent','extended']).optional(),
+    ambient:ambientMode.optional(),
     mention:z.boolean().optional(),
     memory:z.boolean().optional(),
     vision:z.boolean().optional(),
@@ -58,12 +60,36 @@ export function readMainAnswer(text:string,input:TurnData,finalAttempt=false):Ma
 
 export type MainAnswer = z.infer<typeof answerSchema> & {silent?:true;defer?:true;tool?: import('../tools.js').Invocation<import('../tools/host.js').ToolHost>};
 
-export function structured<T>(text: string, schema: z.ZodType<T>, main = false): T {
-  let value: unknown;
+function readJson(text: string): unknown {
   try {
     const json = text.trim().match(/^```(?:json)?\s*(\{[\s\S]*\})\s*```$/i)?.[1] ?? text;
-    value = JSON.parse(json);
+    return JSON.parse(json);
   } catch {
+    return undefined;
+  }
+}
+
+export function readDecision(text: string, retries = 0) {
+  let value = readJson(text);
+  if (value === undefined) throw new GateOutputError('json', retries);
+  // Older gate prompts sometimes produced a flat ambient hint. Repair
+  // only this bounded, read-only setting, never a tool or lookup request.
+  if (value && typeof value === 'object' && 'ambient' in value && !('context' in value)) {
+    const {ambient, ...rest} = value;
+    if (ambientMode.safeParse(ambient).success) value = {...rest, context:{ambient}};
+  }
+  const parsed = decisionSchema.safeParse(value);
+  if (parsed.success) return parsed.data;
+  const first = parsed.error.issues[0];
+  const field = first?.path[0];
+  if (field === 'reply' || field === 'focus' || field === 'defer' || field === 'needRag')
+    throw new GateOutputError(field, retries);
+  throw new GateOutputError(first?.code === 'unrecognized_keys' ? 'extra' : 'schema', retries);
+}
+
+export function structured<T>(text: string, schema: z.ZodType<T>, main = false): T {
+  const value = readJson(text);
+  if (value === undefined) {
     throw new BridgeError(
       main ? 'INVALID_MAIN_JSON' : 'INVALID_MODEL_OUTPUT',
       'Model returned invalid JSON.',
