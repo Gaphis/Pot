@@ -44,6 +44,7 @@ export type ChatHost = LookupHost & {
   offer:string;
   voice?:VoiceProvider;
   stickers?:StickerProvider;
+  documents?:import('../documents/store.js').SessionDocuments;
   onVoiceFallback?:(group:string,reason:string)=>void;
   submitDrawing:(request:DrawingRequest,access:DrawAccess|undefined,signal:AbortSignal,timestamp:number,
     delivery:{ack:string;history:GateHistory;mode:'generate'|'edit';trackReply:ToolTurn['trackReply']})=>Promise<Outcome>;

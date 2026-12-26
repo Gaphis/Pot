@@ -1,6 +1,7 @@
 import https from 'node:https';
 import { imageLimit, imageType } from '../../shared/media.js';
 import { qqAgent } from '../../network/qq.js';
+import { inputBytes,type DocumentSource } from '../../shared/documents.js';
 
 import type { ImageSource as QQImage } from '../../shared/channel.js';
 export type { ImageSource as QQImage } from '../../shared/channel.js';
@@ -17,7 +18,17 @@ export function imageUrl(input: string) {
 
 // Use the same explicit proxy policy as QQ. Neither bot tokens nor cookies go to the CDN.
 export async function downloadImage(source: QQImage, signal: AbortSignal) {
-  if ((source.size ?? 0) > imageLimit) throw new Error('IMAGE_SIZE');
+  const bytes=await download(source,signal,imageLimit);
+  if (!imageType(bytes)) throw new Error('IMAGE_FORMAT');
+  return bytes;
+}
+
+export function downloadDocument(source:DocumentSource,signal:AbortSignal) {
+  return download(source,signal,inputBytes);
+}
+
+async function download(source:QQImage,signal:AbortSignal,limit:number) {
+  if ((source.size ?? 0) > limit) throw new Error('IMAGE_SIZE');
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(12000)]);
   let url = imageUrl(source.url);
   for (let redirect = 0; redirect <= 2; redirect++) {
@@ -33,7 +44,7 @@ export async function downloadImage(source: QQImage, signal: AbortSignal) {
       url = imageUrl(new URL(res.headers.location, current).href);
       continue;
     }
-    if (res.statusCode !== 200 || Number(res.headers['content-length']) > imageLimit) {
+    if (res.statusCode !== 200 || Number(res.headers['content-length']) > limit) {
       res.destroy();
       throw new Error('IMAGE_HTTP');
     }
@@ -41,12 +52,10 @@ export async function downloadImage(source: QQImage, signal: AbortSignal) {
     const chunks: Buffer[] = [];
     for await (const chunk of res) {
       size += chunk.length;
-      if (size > imageLimit) throw new Error('IMAGE_SIZE');
+      if (size > limit) throw new Error('IMAGE_SIZE');
       chunks.push(chunk);
     }
-    const bytes = Buffer.concat(chunks, size);
-    if (!imageType(bytes)) throw new Error('IMAGE_FORMAT');
-    return bytes;
+    return Buffer.concat(chunks,size);
   }
   throw new Error('IMAGE_REDIRECT');
 }

@@ -6,7 +6,8 @@ import { shareTarget } from '../../shared/urls.js';
 import { references } from './references.js';
 import { safeText, transcript } from './transcript.js';
 import { normalizeFaces } from './faces.js';
-import type { QQImage } from './images.js';
+import { imageUrl,type QQImage } from './images.js';
+import { inputFormat,inputBytes,validDocument,type DocumentSource } from '../../shared/documents.js';
 import { SingleFlight } from '../../network/single-flight.js';
 import { qqAgent } from '../../network/qq.js';
 import { BridgeError } from '../../shared/errors.js';
@@ -48,6 +49,8 @@ export type Hooks = {
 };
 
 const attachment = z.object({
+  filename:z.string().max(512).optional().catch(undefined),
+  file_name:z.string().max(512).optional().catch(undefined),
   content_type: z.string().optional(), url: z.string().max(8192).optional().catch(undefined),
   size: z.int().nonnegative().optional().catch(undefined),
 });
@@ -111,6 +114,7 @@ export function translate(appId: string, type: string, payload: unknown, voice?:
   if (!Number.isFinite(timestamp)) return;
   const attachments: Message['attachments'] = [];
   const images: QQImage[] = [];
+  const documents:DocumentSource[]=[];
   const embedded: EmbeddedMessage[] = [];
   const urls = new Map<string,Message['attachments'][number]>();
   let audioCount = 0;
@@ -154,7 +158,17 @@ export function translate(appId: string, type: string, payload: unknown, voice?:
     for (const raw of item.attachments ?? []) {
       if (raw.url && urls.has(raw.url) && bundle) continue;
       const kind = raw.content_type?.split(';')[0]?.toLowerCase().trim().slice(0,100) || 'file';
+      const previousCount=attachments.length;
       attach(kind,raw.url,raw.size,path || undefined,quoted || item.message_type === 103);
+      if (!path && !quoted && item.message_type!==103 && raw.url && attachments.length>previousCount &&
+          !kind.startsWith('image') && (raw.size??0)<=inputBytes) {
+        const format=inputFormat(raw.filename??raw.file_name,kind);
+        if (format) {
+          try {
+            documents.push({id:attachments.at(-1)!.id,format,url:imageUrl(raw.url).href,size:raw.size});
+          } catch { /* Attachment metadata is still visible, but no fetch is possible. */ }
+        }
+      }
     }
     const children = item.msg_elements ?? [];
     if (depth >= 4 && children.length) clipped=true;
@@ -214,6 +228,7 @@ export function translate(appId: string, type: string, payload: unknown, voice?:
   const targets = [...new Set(others.flatMap(p=>p.member_openid && !p.bot && p.scope!=='all' ? [p.member_openid] : []))];
   const replyIndex=m.message_scene?.ext?.map(x=>/^(?:msg_idx=|msgIdx:)([a-zA-Z0-9+/=_-]{1,512})$/.exec(x)?.[1]).find(Boolean);
   const sender: QQSender = {
+    ...(documents.length && {documents}),
     ...(audioCount && {audioCount}),
     ...(replyIndex && {replyIndex}),
     ...(refs && {refs}),
@@ -450,9 +465,12 @@ export class QQGateway implements OutputAdapter {
     const images=reply.segments.filter(s=>s.type==='image');
     const image=images[0]?.data;
     const voice=reply.segments.find(s=>s.type==='voice');
+    const document=reply.segments.find(s=>s.type==='document');
+    if (document && (reply.proactive || reply.segments.length!==1 || !validDocument(document)))
+      throw new BridgeError('QQ_MEDIA','Invalid document.');
     if (reply.segments.some(s=>s.type==='asset') || images.length>1 ||
-        (voice && reply.segments.length!==1) || (!voice&&!image&&!content.trim())) {
-      throw new BridgeError('QQ_MEDIA','Expected text, one image, or a standalone voice.');
+        (voice && reply.segments.length!==1) || (!voice&&!image&&!document&&!content.trim())) {
+      throw new BridgeError('QQ_MEDIA','Invalid reply segments.');
     }
     const base = '/v2/' + (kind === 'group' ? 'groups' : 'users') + '/' + target;
     const abort=AbortSignal.any([this.abort.signal,signal]);
@@ -460,15 +478,15 @@ export class QQGateway implements OutputAdapter {
       const audio = voice && await qqVoice(voice.data,abort);
       const token = await this.accessToken();
       if (abort.aborted || !this.hooks.allowReply(reply.groupId)) throw new BridgeError('QQ_DENIED', 'Reply blocked.');
-      const body:Json={msg_type:image||audio?7:0};
+      const body:Json={msg_type:image||audio||document?7:0};
       if(!reply.proactive){
         body.msg_id=reply.replyToId;
         body.msg_seq=reply.sequence??1;
       }
       if(content.trim())body.content=content.replaceAll('<','＜');
       if(reply.reference)body.message_reference={message_id:reply.reference};
-      if(image || audio){
-        let fileName = 'voice.silk';
+      if(image || audio || document){
+        let fileName = document?.name ?? 'voice.silk';
         if(image){
           const mime=imageType(image);
           const sticker=images[0]?.sticker;
@@ -481,11 +499,13 @@ export class QQGateway implements OutputAdapter {
         let file:Json;
         try {
           file=await this.transport.api(base+'/files',token,{
-            file_type:audio?3:1,srv_send_msg:false,file_name:fileName,
-            file_data:(audio ?? image!).toString('base64'),
+            file_type:document?4:audio?3:1,srv_send_msg:false,file_name:fileName,
+            file_data:(document?.data ?? audio ?? image!).toString('base64'),
           },abort);
           if(typeof file.file_info!=='string'||!file.file_info)throw new BridgeError('QQ_UPLOAD','Missing media receipt.');
         } catch(error) {
+          if (document && !abort.aborted && this.hooks.allowReply(reply.groupId))
+            throw new BridgeError('DOCUMENT_UPLOAD','Document upload failed.');
           if (!audio) throw error;
           if (abort.aborted || !this.hooks.allowReply(reply.groupId)) throw new BridgeError('QQ_DENIED','Voice cancelled.');
           // /files never delivers a message. Only this stage is safe to fall back to text.

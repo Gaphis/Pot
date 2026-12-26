@@ -32,6 +32,6 @@ export async function backgroundTool(
 }
 
 export function deliveredText(segments: Segment[]) {
-  return segments.map(s=>s.type==='text' ? s.text :
+  return segments.map(s=>s.type==='text' ? s.text : s.type==='document' ? '〔文件〕' :
     s.type==='voice' ? s.transcript ?? '〔语音〕' : s.type==='image' && s.sticker ? '〔表情包〕' : '〔附件〕').join(' ');
 }

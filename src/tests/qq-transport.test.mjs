@@ -381,3 +381,73 @@ test('switching QQ proxy transports a real TLS request through CONNECT then reti
   assert.equal(destroy.mock.callCount(),1);
   assert.equal(network.qqAgent(url),direct);
 });
+
+test('QQ controller downloads an offered document only after a receipt and sends a new file without leaking either into the archive',
+  {timeout:10000},async t=>{
+  const {tool}=await import('./tool-fixtures.mjs');
+  const dir=mkdtempSync(join(tmpdir(),'pot-doc-transport-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const events=[],posts=[],prompts=[];
+  const server=await localQQ(t,async(req,res)=>{
+    if(req.url==='/app/getAppAccessToken')return res.end('{"access_token":"fixture","expires_in":300}');
+    if(req.url==='/gateway')return res.end('{"url":"wss://api.bot.qq.com/"}');
+    if(req.url.startsWith('/manual.txt')){
+      events.push('download');
+      assert.equal(req.headers.authorization,undefined);
+      return res.end('fixture document body');
+    }
+    if(req.method!=='POST')return res.end('{}');
+    let body='';
+    for await (const chunk of req) body+=chunk;
+    posts.push(JSON.parse(body));
+    const upload=req.url.endsWith('/files');
+    events.push(upload?'upload':'message');
+    res.end(upload?'{"file_info":"doc-token"}':JSON.stringify({id:'sent-'+posts.length}));
+  });
+  if(!server)return;
+  const ws=new WebSocketServer({server});
+  let peer;
+  ws.on('connection',socket=>{
+    peer=socket;
+    socket.on('message',frame=>socket.send(JSON.stringify(JSON.parse(frame).op===2 ?
+      {op:0,t:'READY',s:1,d:{session_id:'doc',user:{username:'bot'}}}:{op:11})));
+    peer.send(JSON.stringify({op:10,d:{heartbeat_interval:30000}}));
+  });
+  const config={...loadConfig(new URL('../../config/harness.json',import.meta.url)),directWindowMs:0};
+  const models=new ModelRouter(config,'deepseek',{deepseek:{async complete(req){
+    const data=JSON.parse(req.content);
+    prompts.push(data);
+    if (req.role==='interest')return {text:'{"reply":true,"reason":"直接请求"}'};
+    if (data.toolFeedback) return {text:'{"text":"已看过"}'};
+    if (data.triggerIds[0]==='ask')return tool('document_read',{id:data.documents[0].id});
+    return tool('document_create',{title:'日程',format:'csv',content:'date,task\n2026-12-26,fixture-export'});
+  }}});
+  const panel=new Controller({config,models,allowSend:true,initialUrl:'ws://127.0.0.1:6700/',
+    file:join(dir,'admin.local.json')});
+  t.after(async()=>{await panel.shutdown();for(const p of ws.clients)p.terminate();ws.close();});
+  async function wait(predicate) {
+    for(let i=0;i<300 && !predicate();i++)await delay(15);
+    assert.ok(predicate());
+  }
+  await panel.action('qq-connect',{appId:'123',appSecret:'offline'});
+  await wait(()=>panel.snapshot().phase==='online');
+  await panel.action('qq-access',{groups:['G'],friends:[]});
+  await panel.action('send-mode',{enabled:true});
+  const push=(s,id,content,attachments=[])=>peer.send(JSON.stringify({op:0,t:'GROUP_AT_MESSAGE_CREATE',s,
+    d:{id,group_openid:'G',author:{member_openid:'U'},timestamp:new Date().toISOString(),content,attachments}}));
+  push(2,'ask','请看看文件',[{content_type:'text/plain',filename:'manual.txt',url:'https://cdn.qpic.cn/manual.txt?rkey=hidden'}]);
+  await wait(()=>panel.snapshot().counts.sent===2);
+  push(3,'create','请生成日程文件');
+  await wait(()=>panel.snapshot().counts.sent===3);
+  assert.deepEqual(events,['message','download','message','upload','message']);
+  assert.deepEqual(posts.slice(0,2).map(p=>p.msg_seq),[1,2]);
+  assert.equal(posts[2].file_type,4);
+  assert.equal(posts[2].file_name,'日程.csv');
+  assert.equal(posts[3].media.file_info,'doc-token');
+  assert.equal(posts[3].msg_id,'create');
+  assert.equal(prompts.find(d=>d.toolFeedback).toolFeedback.data.excerpt,'fixture document body');
+  assert.doesNotMatch(JSON.stringify(prompts),/rkey=|cdn.qpic.cn/);
+  const messages=panel.chat.archive.page('qq:123:group:G',{});
+  assert.doesNotMatch(JSON.stringify([messages,panel.snapshot()]),/fixture document body|fixture-export|doc-token|rkey=hidden/);
+  assert.ok(JSON.stringify(messages).includes('file'));
+});

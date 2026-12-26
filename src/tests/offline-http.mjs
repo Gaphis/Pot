@@ -94,9 +94,17 @@ globalThis.fetch = async (url, options) => {
     const system = body.messages[0].content;
     if (system.includes('自然回复') && body.response_format?.type!=='json_object') {
       const tools=body.tools?.map(t=>t.function?.name);
-      const permitted=/^(?:schedule_(?:create|list|cancel|result|update)|history_(?:exact|fuzzy))$/;
+      const permitted=/^(?:schedule_(?:create|list|cancel|result|update)|history_(?:exact|fuzzy)|document_(?:create|read|send))$/;
       if(!tools?.length || !tools.every(name=>permitted.test(name)))
         throw Error('Missing JSON mode or unexpected chat tool');
+      for(const name of tools.filter(n=>n.startsWith('document_'))) {
+        const spec=body.tools.find(t=>t.function.name===name).function.parameters;
+        const fields=name==='document_create'?['content','format','send','title']:
+          name==='document_read'?['id','page','query']:['id'];
+        if (spec.additionalProperties!==false || Object.keys(spec.properties).sort().join()!==fields.join() ||
+            (name!=='document_create' && (!data.documents?.length || !spec.required.includes('id'))))
+          throw Error('Invalid document tool declarations');
+      }
       if(tools.includes('history_exact') || tools.includes('history_fuzzy')) {
         const schema=name=>body.tools.find(t=>t.function.name===name)?.function.parameters;
         const exact=schema('history_exact');

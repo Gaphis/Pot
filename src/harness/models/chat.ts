@@ -40,10 +40,13 @@ export function createChatModel(
     const tools = role === 'main'
       ? (input.tools ?? mainTools).resolve(input,policy,mainModel)
       : undefined;
+    const documentOptions=tools && input.documentOptions?.filter(item=>tools.has('document_read') ||
+      (item.generated && tools.has('document_send')));
     if (tools) input = {
       ...input,toolHints:tools.hints,
       profileMention:tools.has('profile_read') && input.profileMention,
       stickerMoods:tools.has('reply_sticker') && input.stickerMoods?.length ? input.stickerMoods : undefined,
+      documentOptions:documentOptions?.length ? documentOptions : undefined,
       voiceConfigured:!!input.voiceEnabled && can('reply_voice') && (input.tools ?? mainTools).names().includes('reply_voice'),
       voiceEnabled:tools.has('reply_voice'),
       drawEnabled:tools.has('draw'),drawOptions:tools.has('draw') ? input.drawOptions : undefined,
@@ -63,7 +66,8 @@ export function createChatModel(
           : role === 'interest' && (input.profileEnabled || input.detailEnabled)
             ? 192
             : 0;
-    const budget = { ...target, maxTokens: Math.max(target.maxTokens, minimum) };
+    const fileBudget=tools?.has('document_create') ? Math.min(2048,Math.floor(engine.config.mainContextTokens/8)) : 0;
+    const budget = { ...target, maxTokens: Math.max(target.maxTokens, minimum,fileBudget) };
     const prepared = buildContext(
       engine.config,
       role,

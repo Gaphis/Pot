@@ -79,6 +79,7 @@ export function buildContext(config: Config, role: Role, input: ContextInput, ou
           privateTurn:input.followUp ? undefined : input.privateTurn,
           profileTarget:input.profileMention ? 'mentioned' : undefined,
           stickerMoods: input.stickerMoods,
+          documents:input.documentOptions,
           voiceReply: voiceTurn(input) ? {tool:'reply_voice', available:true} : undefined,
           lookupOffer: input.lookupOffer,
           now:

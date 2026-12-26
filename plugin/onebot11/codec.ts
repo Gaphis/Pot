@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import type { Message, Reply } from '../../shared/channel.js';
+import { inputFormat,validDocument,type DocumentSource } from '../../shared/documents.js';
+import { imageUrl } from '../qq/images.js';
 
 export const account = z.string().regex(/^[1-9]\d*$/).refine(id => Number.isSafeInteger(Number(id)));
 export const settings = z.strictObject({
@@ -47,7 +49,7 @@ export function decodeRecall(config:Settings,frame:unknown) {
   return {groupId:['ob11',config.selfId,kind,peer].join(':'),messageId:notice.message_id,userId:notice.user_id};
 }
 
-export function decode(config: Settings, frame: unknown): Message | undefined {
+export function decode(config: Settings, frame: unknown,documents?:DocumentSource[]): Message | undefined {
   const parsed = event.safeParse(frame);
   if (!parsed.success) return;
   const m = parsed.data;
@@ -76,6 +78,15 @@ export function decode(config: Settings, frame: unknown): Message | undefined {
       }
       if (['image', 'record', 'audio', 'video', 'file', 'forward', 'face', 'sticker'].includes(type) && result.attachments.length < 32) {
         result.attachments.push({ id: m.message_id + '.' + index, kind: type });
+        if (type==='file' && documents && typeof data.url==='string') {
+          const format=inputFormat(data.name??data.file_name??data.file,'file');
+          if (format) {
+            try {
+              documents.push({id:m.message_id+'.'+index,format,url:imageUrl(data.url).href,
+                size:typeof data.size==='number' ? data.size : undefined});
+            } catch { /* Never accept local protocol paths or arbitrary URLs. */ }
+          }
+        }
       }
     }
   }
@@ -91,6 +102,14 @@ export function encode(config: Settings, reply: Reply) {
   if (prefix !== 'ob11' || self !== config.selfId || !kind || !peer || extra.length ||
       !allowed(config, kind, peer)) throw new Error('Unexpected OneBot destination');
   const text = reply.segments.filter(s => s.type === 'text').map(s => s.text).join('\n');
+  const file=reply.segments.find(s=>s.type==='document');
+  if (file) {
+    if (reply.proactive || reply.segments.length!==1 || !validDocument(file)) throw Error('Invalid document');
+    return {
+      action:kind==='group' ? 'upload_group_file' : 'upload_private_file',
+      params:{[kind==='group'?'group_id':'user_id']:Number(peer),name:file.name,file:'base64://'+file.data.toString('base64')},
+    };
+  }
   const images=reply.segments.filter(s=>s.type==='image');
   if (images.length>1 || (!text.trim() && !images.length) || reply.segments.some(s=>s.type==='asset'||s.type==='voice')) {
     throw new Error('Expected text or one image');

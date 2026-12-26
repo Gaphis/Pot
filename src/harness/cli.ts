@@ -9,6 +9,9 @@ import { MentionAgent } from './mention.js';
 import { StickerLibrary } from './stickers/library.js';
 import { GroupArchive } from './group-archive.js';
 import { Harness } from './harness.js';
+import { SessionDocuments } from './documents/store.js';
+import { downloadDocument } from '../plugin/qq/images.js';
+import type { DocumentSource } from '../shared/documents.js';
 import { ScheduledTasks } from './scheduled-tasks.js';
 import {resolve,dirname,basename} from 'node:path';
 import { ModelRouter } from './models.js';
@@ -73,6 +76,7 @@ async function run() {
       onlineSince:()=>onlineSince,
       mentions:onebot?new MentionAgent(models,config):undefined,
       archive, models, schedules, stickers, memory: knowledge, search: knowledge,
+      documents:onebot && !receiveOnly ? new SessionDocuments(downloadDocument) : undefined,
       messages: onebot ? new InMemoryMessages(256) : undefined,
       output: onebot && archive ? {
         async send(reply, signal) { return archive.sent(reply, await onebot.send(reply, signal)); },
@@ -92,13 +96,13 @@ async function run() {
       process.once('SIGINT', stop);
       process.once('SIGTERM', stop);
       try {
-        const receive = (message: Message) => {
+        const receive = (message: Message,documents?:DocumentSource[]) => {
           if (archive && !archive.receive(message)) return;
           if (receiveOnly) {
             if (!message.isSelf && bot.messages.append(message)) emit({ type: 'received', id: message.id });
             return;
           }
-          try { bot.receive(message); }
+          try { bot.receive(message,undefined,undefined,documents); }
           catch { emit({ type: 'error', code: 'INVALID_MESSAGE' }); }
         };
         let attempt = 0;

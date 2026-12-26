@@ -206,8 +206,8 @@ export class OneBotConnection {
         const adapter = OneBot.attach(
           { ...this.prefs, selfId: identity.id },
           socket,
-          (m) => {
-            if (this.socket === socket) this.link.chat.receive(m);
+          (m,documents) => {
+            if (this.socket === socket) this.link.chat.receive(m,undefined,documents && {documents});
           },
           () => fail('协议端报告账号已离线。'),
           (group,id,user)=>{

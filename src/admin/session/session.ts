@@ -1,4 +1,6 @@
 import { ModelNotices } from './model-notices.js';
+import { SessionDocuments } from '../../harness/documents/store.js';
+import { downloadDocument } from '../../plugin/qq/images.js';
 import type { HarnessPorts } from '../../harness/ports.js';
 import { StickerLibrary } from '../../harness/stickers/library.js';
 import { permitted } from '../../harness/tool-policy.js';
@@ -210,6 +212,7 @@ export class ChatSession {
       tools:this.options.tools,
       voice: official ? this.options.voice : undefined,
       stickers:this.stickers,
+      documents:new SessionDocuments(downloadDocument),
       onVoiceFallback: (group,reason) => events.record('log','note',
         gateLabel(group) + ' · 语音转文字回复 · ' + reason),
       drawingImages: images,

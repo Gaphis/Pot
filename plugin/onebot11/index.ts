@@ -3,9 +3,11 @@ import { WebSocket } from 'ws';
 import { qqAgent } from '../../network/qq.js';
 import { BridgeError } from '../../shared/errors.js';
 import type { Delivery, Message, OutputAdapter, Reply } from '../../shared/channel.js';
+import type { DocumentSource } from '../../shared/documents.js';
 import { decode, decodeRecall, encode, settings, type Settings } from './codec.js';
 
 export type Recall = (group:string,messageId:string,userId:string)=>void;
+type Receive=(message:Message,documents?:DocumentSource[])=>void;
 
 // A quiet room still answers WebSocket ping. A dead peer may never emit
 // either an application heartbeat or a TCP close.
@@ -36,13 +38,13 @@ export class OneBot implements OutputAdapter {
 
   private constructor(config: Settings) { this.config = config; }
 
-  static attach(config: Settings, socket: WebSocket, receive: (m: Message) => void, offline?: () => void, recall?: Recall) {
+  static attach(config: Settings, socket: WebSocket, receive:Receive, offline?: () => void, recall?: Recall) {
     const adapter = new OneBot(config);
     adapter.bind(socket, receive, offline, recall);
     return adapter;
   }
 
-  private bind(socket: WebSocket, receive: (m: Message) => void, offline?: () => void, recall?: Recall) {
+  private bind(socket: WebSocket, receive:Receive, offline?: () => void, recall?: Recall) {
     this.socket = socket;
     watchSocket(socket);
     socket.on('message', (raw, binary) => {
@@ -63,11 +65,13 @@ export class OneBot implements OutputAdapter {
         const id = frame.data?.message_id;
         const receipt = (Number.isSafeInteger(id) || (typeof id === 'string' && /^-?\d{1,20}$/.test(id)))
           ? {id:String(id)} : undefined;
-        finish(frame.status === 'ok' && frame.retcode === 0 ? undefined : 'ONEBOT_SEND', receipt);
+        finish(frame.status === 'ok' && frame.retcode === 0 ? undefined :
+          frame.status==='failed' && frame.retcode===1404 ? 'UNSUPPORTED_ACTION' : 'ONEBOT_SEND', receipt);
         return;
       }
-      const message = decode(this.config, frame);
-      if (message) receive(message);
+      const documents:DocumentSource[]=[];
+      const message = decode(this.config, frame,documents);
+      if (message) receive(message,documents.length?documents:undefined);
     });
     socket.once('close', () => {
       for (const finish of this.pending.values()) finish('ONEBOT_DISCONNECTED');
@@ -87,7 +91,7 @@ export class OneBot implements OutputAdapter {
     }
   }
 
-  listen(receive: (m: Message) => void, ready: () => void, signal: AbortSignal, recall?: Recall) {
+  listen(receive:Receive, ready: () => void, signal: AbortSignal, recall?: Recall) {
     const token = process.env.ONEBOT_ACCESS_TOKEN;
     const socket = new WebSocket(this.config.url, {
       agent: qqAgent(this.config.url),
@@ -123,7 +127,7 @@ export class OneBot implements OutputAdapter {
     const echo = String(++this.sequence);
     const frame = JSON.stringify({ ...encode(this.config, reply), echo });
     // Media is sent inline as base64. The peer may upload it before ACK.
-    const timeoutMs = reply.segments.some(s=>s.type==='image') ? 25_000 : 10_000;
+    const timeoutMs = reply.segments.some(s=>s.type==='image'||s.type==='document') ? 25_000 : 10_000;
     return new Promise<Delivery | void>((resolve, reject) => {
       const abort = () => finish('CANCELLED');
       const timer = setTimeout(() => finish('ONEBOT_TIMEOUT'), timeoutMs);
@@ -131,7 +135,12 @@ export class OneBot implements OutputAdapter {
         if (!this.pending.delete(echo)) return;
         clearTimeout(timer);
         signal.removeEventListener('abort', abort);
-        if (error) reject(new BridgeError(error, 'OneBot send not confirmed.'));
+        if (error) {
+          const code=error==='UNSUPPORTED_ACTION'
+            ? reply.segments[0]?.type==='document' ? 'DOCUMENT_UPLOAD' : 'ONEBOT_SEND'
+            : error;
+          reject(new BridgeError(code,'OneBot send not confirmed.'));
+        }
         else resolve(receipt);
       };
       this.pending.set(echo, finish);

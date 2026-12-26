@@ -1,4 +1,6 @@
 import { BridgeError } from '../shared/errors.js';
+import type { DocumentSource } from '../shared/documents.js';
+import { permitted } from './tool-policy.js';
 import { reviewedOutput } from './chat/outbound.js';
 import { addressed } from './chat/model-failure.js';
 import { ChatReplies } from './chat/replies.js';
@@ -97,7 +99,7 @@ export class Harness {
     );
   }
 
-  receive(input: unknown, prepare?: Prepare, drawAccess?: DrawAccess) {
+  receive(input: unknown, prepare?: Prepare, drawAccess?: DrawAccess, documents?:readonly DocumentSource[]) {
     const message = messageSchema.parse(input);
     const { groupId } = message;
     message.isSelf ||= message.userId === this.config.botId;
@@ -119,6 +121,11 @@ export class Harness {
       };
     }
     if (!this.conversations.append(message)) return { status: 'duplicate' };
+    if (this.ports.documents && !message.isSelf && this.ports.gateOnly?.(groupId)===undefined &&
+        (this.ports.canReply?.(groupId)??true)) {
+      const read=permitted(this.config.tools,groupId,'document_read',this.ports.models.mainModelKey);
+      this.ports.documents.observe(message,read ? documents??[] : []);
+    }
     if (!message.isSelf && this.delegations.observe(message)) {
       message.noRepeat=true;
       this.repeater.interrupt(groupId);
@@ -149,6 +156,7 @@ export class Harness {
       !!this.ports.archive?.references(groupId,trigger,messageId);
     for (const id of ids) {
       this.delegations.withdraw(groupId,id);
+      this.ports.documents?.withdraw(groupId,id);
       this.withdrawn.add(JSON.stringify([groupId,id]));
       if (this.withdrawn.size>4096) this.withdrawn.delete(this.withdrawn.values().next().value!);
       this.batches.withdraw(groupId,id,mayContain);
@@ -179,6 +187,7 @@ export class Harness {
   }
 
   cancelGroups(matches: (groupId: string) => boolean, preserveDrawings = false) {
+    this.ports.documents?.clear(matches);
     this.batches.cancel(matches);
     if (!preserveDrawings) this.drawings.cancelGroups(matches);
     this.images.scheduler.cancelAll(matches);

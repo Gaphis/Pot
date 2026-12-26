@@ -32,6 +32,7 @@ export interface HarnessPorts {
   notifyModelUnavailable?:(message:Message,signal:AbortSignal)=>Promise<void>;
   voice?: VoiceProvider;
   stickers?: StickerProvider;
+  documents?:import('./documents/store.js').SessionDocuments;
   onVoiceFallback?: (group: string, reason: string) => void;
   repeatImage?: Original;
   messages?: MessageStore;

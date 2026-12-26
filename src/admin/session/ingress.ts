@@ -122,7 +122,7 @@ export class MessageIngress {
           policy.official && policy.allowedReply(message.groupId) && drawings.regularAvailable
             ? media.drawAccess(policy.official, host, message, sources, sender, digest)
             : undefined;
-        const result = host.receive(message, prepare, access);
+        const result = host.receive(message, prepare, access,sender?.documents);
         if (result.status === 'duplicate') return;
         // Commands can run ahead of the aggregation window and image analysis.
         const stored =

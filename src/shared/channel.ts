@@ -32,6 +32,7 @@ export const isGroup=(id:string)=>channelFor(id).scopeKind==='group';
 export interface ImageSource { id:string; url:string; size?:number }
 export interface MessageReferences { current?:string; parent?:string }
 export type SenderInfo = {
+  documents?:import('./documents.js').DocumentSource[];
   audioCount?: number;
   replyIndex?:string;
   refs?: MessageReferences;
@@ -77,6 +78,7 @@ export const messageSchema = z.strictObject({
   .refine(m => m.text.trim() !== '' || m.attachments.length > 0);
 export type Message = z.infer<typeof messageSchema>;
 export type Segment =
+  | import('./documents.js').DocumentSegment
   | { type: 'text'; text: string }
   | { type: 'asset'; asset: AssetRef }
   | { type: 'image'; data: Buffer; sticker?:{digest:string;description:string} }

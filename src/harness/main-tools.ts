@@ -9,6 +9,7 @@ import { registerVoice } from './tools/voice.js';
 import { registerDraw } from './tools/draw.js';
 import { registerShareCard } from './tools/share-card.js';
 import { registerResearch } from './tools/research.js';
+import { registerDocuments } from './tools/document.js';
 
 export type { MainToolRegistry } from './tools/host.js';
 
@@ -22,6 +23,7 @@ export function createMainTools() {
   registerDraw(tools);
   registerShareCard(tools);
   registerResearch(tools);
+  registerDocuments(tools);
   // Only the gate can bind a trusted image plan or scoped memory read.
   for (const name of ['inspect_image','recall_memory'] as const) tools.register({
     name,title:name==='inspect_image' ? '原图补查' : '查阅记忆',

@@ -10,6 +10,7 @@ type Ports=Pick<HarnessPorts,'output'|'models'|'onReview'|'canReply'|'gateOnly'>
 
 function outgoingText(segments:Segment[]) {
   return segments.map(s=>s.type==='text' ? s.text : s.type==='voice' ? s.transcript ?? '' :
+    s.type==='document' ? s.name+'\n'+s.data.toString('utf8') :
     s.type==='image' && s.sticker ? '〔表情包描述〕'+s.sticker.description : '').join('');
 }
 

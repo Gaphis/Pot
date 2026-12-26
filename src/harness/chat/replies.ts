@@ -15,7 +15,7 @@ import type { ScheduledReplies } from './scheduled-replies.js';
 import type { Outcome } from '../scheduler.js';
 import { addressed, notifyUnavailable } from './model-failure.js';
 
-type ReplyPorts = Pick<HarnessPorts, 'models' | 'output' | 'notifyModelUnavailable' | 'readCard' | 'researchAvailable' | 'schedules' | 'tools' | 'stickers' | 'voice' | 'onVoiceFallback'>;
+type ReplyPorts = Pick<HarnessPorts, 'models' | 'output' | 'notifyModelUnavailable' | 'readCard' | 'researchAvailable' | 'schedules' | 'tools' | 'stickers' | 'voice' | 'onVoiceFallback' | 'documents'>;
 export class ChatReplies {
   constructor(
     private readonly ports: ReplyPorts,
@@ -37,6 +37,13 @@ export class ChatReplies {
     prepareReply(turn,this.ports,this.delegations,this.drawing.queues);
     const sourceIds = context.triggers.map((m) => m.id);
     const updates=new LookupUpdates(context.triggers);
+    if (this.ports.documents && (last.explicit || last.mentionedBot || context.interest?.mode==='direct') &&
+        context.triggers.every(m=>!m.isSelf && !m.clipped && m.userId===last.userId &&
+          (!m.embedded?.length || (m.replyToId && m.embedded.every(row=>row.kind==='quote')))) &&
+        context.triggers.some(m=>m.text.trim() && !/^(@|〔.*〕)$/u.test(m.text.trim()))) {
+      context.documentEnabled=true;
+      context.documentOptions=this.ports.documents.options(last,context.triggers);
+    }
     const reference = turn.access.get(last)?.reference;
     const send = async (segments: Segment[], abort: AbortSignal, sequence?: 1 | 2, replyToId = last.id, beforeDelivery?:()=>void) => {
       abort.throwIfAborted();
@@ -52,6 +59,7 @@ export class ChatReplies {
         abort,beforeDelivery,
       );
       const text = deliveredText(segments);
+      if (receipt?.id && segments[0]?.type==='document') this.ports.documents?.confirm(segments[0],receipt.id);
 
       const attachments = segments.flatMap((s) => (s.type === 'asset' ? [s.asset] : []));
       for (const s of segments) if (s.type==='image' && s.sticker)
@@ -97,7 +105,8 @@ export class ChatReplies {
       if (result.offeredTools?.includes('reply_sticker')) stickers?.record?.('offered');
       if (answer.tool?.name==='reply_sticker') stickers?.record?.('selected');
       abort.throwIfAborted();
-      if (allowed() && context.toolFeedback?.name!=='profile_read') suggest(answer.profileHints, result.sourceIds);
+      if (allowed() && context.toolFeedback?.name!=='profile_read' && context.toolFeedback?.name!=='document_read')
+        suggest(answer.profileHints, result.sourceIds);
       return answer;
     };
 
@@ -138,6 +147,7 @@ export class ChatReplies {
       phase:'initial',...lookupHost(()=>history.fork(context.triggers)),
       sourceIds,history,live,send,active,eligible,delegate,offer:name,
       stickers:this.ports.stickers,
+      documents:this.ports.documents,
       voice:this.ports.voice,onVoiceFallback:this.ports.onVoiceFallback,
       submitDrawing:this.drawing.submit.bind(this.drawing),
       schedule:this.ports.schedules && this.timers.handle.bind(this.timers),

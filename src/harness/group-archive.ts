@@ -521,8 +521,9 @@ export class GroupArchive {
     const text: string[] = [];
     for (const [i, segment] of reply.segments.entries()) {
       if (segment.type === 'text') text.push(segment.text);
-      else if (segment.type === 'image' || segment.type === 'voice') media.push({
-        kind:segment.type === 'voice' ? 'audio' : 'image', id:String(i), sha256:createHash('sha256').update(segment.data).digest('hex'),
+      else if (segment.type === 'image' || segment.type === 'voice' || segment.type==='document') media.push({
+        kind:segment.type === 'voice' ? 'audio' : segment.type==='document' ? 'file' : 'image',
+        id:String(i), sha256:createHash('sha256').update(segment.data).digest('hex'),
       });
       else media.push({kind:segment.asset.kind, id:segment.asset.id});
     }
