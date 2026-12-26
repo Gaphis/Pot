@@ -24,7 +24,7 @@ function setup({analysis,store,selection=specialist,permission=()=>true,directWi
   const models=new ModelRouter(cfg,'deepseek',{'openai-codex':{async complete(r,target){
     const data=JSON.parse(r.content);
     requests.push({role:r.role,data,id:r.cacheSessionId,target,signal:r.signal,system:r.system});
-    if(r.role==='interest')return json({reply:data.kind==='direct',needRag:false});
+    if(r.role==='interest')return json({reply:data.kind==='direct',needRag:false,context:{mention:true}});
     if(r.role==='mention'){
       if(data.excerpts)return {text:'旧主题摘要'};
       return analysis?analysis(data,r):json({summary:'提问者在问周末聚会时间',sourceIds:data.recentIds.slice(-1)});
@@ -37,7 +37,7 @@ function setup({analysis,store,selection=specialist,permission=()=>true,directWi
   return {host,mentions,requests,sent,reports,meter,models};
 }
 
-test('the @ agent analyzes its own ordered prefix in parallel, only Main sees the temporary analysis',
+test('the gate requests asynchronous analysis of an ordered prefix, only Main sees the result',
   {timeout:3000},async()=>{
   const hold=Promise.withResolvers(),started=Promise.withResolvers();
   const {host,requests,sent,meter}=setup({analysis:async data=>{

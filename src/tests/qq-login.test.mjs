@@ -211,7 +211,10 @@ test('confirmed QQ delivery survives a network retry for groups and DMs, without
   receive('group', 'm2', 'G');
   receive('friend', 'm3', 'F');
   await bot.live.flush();
-  assert.deepEqual(sent, [['qq:20001:group:G', 'm1'], ['qq:20001:group:G', 'm2'], ['qq:20001:friend:F', 'm3']]);
+  // A private text can finish ahead of the group's gate after reconnect.
+  assert.deepEqual(sent.filter(([room])=>room==='qq:20001:group:G').map(([,id])=>id),['m1','m2']);
+  assert.deepEqual(sent.filter(([room])=>room==='qq:20001:friend:F').map(([,id])=>id),['m3']);
+  assert.equal(sent.length,3);
   assert.deepEqual(bot.snapshot().counts, { received: 4, replies: 3, sent: 3 });
   await bot.action('send-mode', { enabled: false });
   await connections[2].hooks.failed('network', true);

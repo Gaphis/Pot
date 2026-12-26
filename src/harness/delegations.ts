@@ -6,6 +6,7 @@ import { Scheduler, type Outcome, type Task } from './scheduler.js';
 import { passiveUntil } from './qq-reply.js';
 import type { WebProgress } from './web.js';
 import type { PreparedReply } from './tools.js';
+import type { LookupUpdates } from './chat/lookup-updates.js';
 
 const speech = Symbol('speech');
 const maxSpeechJobs = 3;
@@ -19,8 +20,10 @@ export type Progress = (stage:Stage, web?:WebProgress)=>void;
 type Job = {
   groupId:string;userId:string;name:string;stage:Stage;web?:WebProgress;
   started:number;updated:number;
+  lookup?:{updates:LookupUpdates;source:string;id:string;allowed:()=>boolean};
 };
 interface Assignment {
+  updates?:LookupUpdates;
   message:Message;
   sourceIds:string[];
   name:string;
@@ -38,6 +41,7 @@ const text=(value:string):Segment[]=>[{type:'text',text:value}];
 export class Delegations {
   readonly scheduler:Scheduler;
   private readonly jobs=new Set<Job>();
+  private readonly latest=new Map<string,string>();
   constructor(notify?:(task:Task)=>void,private readonly changed:()=>void=()=>{}) {
     this.scheduler=new Scheduler(task=>notify?.({...task,id:'background-'+task.id}),maxBackgroundRequests);
   }
@@ -52,6 +56,28 @@ export class Delegations {
   current({groupId,userId}:Message) {
     return [...this.jobs].filter(job=>job.groupId===groupId && job.userId===userId)
       .map(job=>job.name+' · '+stages[job.stage]+(job.web?' · 已读 '+job.web.pages+' 页':''));
+  }
+
+  interrupt(group:string) { this.latest.delete(group); }
+
+  observe(message:Message) {
+    const {groupId,userId,id}=message;
+    const previous=this.latest.get(groupId);
+    this.latest.set(groupId,id);
+    if (!previous) return false;
+    const candidates=[...this.jobs].filter(j=>j.groupId===groupId && j.userId===userId && j.lookup);
+    if (candidates.length!==1) return false;
+    const job=candidates[0]!, lookup=job.lookup!;
+    if (job.stage==='sending' || !lookup.allowed() ||
+        previous!==(lookup.updates.ids.at(-1) ?? lookup.source)) return false;
+    const action=lookup.updates.accept(message,Date.now()-job.started);
+    if (action==='cancel') return this.scheduler.cancel(lookup.id);
+    return action==='merged';
+  }
+
+  withdraw(group:string,id:string) {
+    for (const job of this.jobs) if (job.groupId===group && job.lookup?.updates.ids.includes(id))
+      this.scheduler.cancel(job.lookup.id);
   }
 
   // Speech is the reply itself. It uses the supervised background queue
@@ -105,6 +131,7 @@ export class Delegations {
     this.jobs.add(job);
     this.changed();
     const progress:Progress=(stage,web)=>{
+      if (stage==='writing' || stage==='sending') task.updates?.freeze();
       job.stage=stage;
       if(web)job.web=web;
       job.updated=Date.now();
@@ -153,10 +180,11 @@ export class Delegations {
           fallback.check();
           let replacement:Segment[];
           try {
-            replacement=await fallback.prepare(abort);
+            replacement=await fallback.prepare(abort,progress);
           } catch (failure) {
             return preparationFailed(failure,fallback.check);
           }
+          progress('sending');
           await task.send(replacement,abort,2,undefined,fallback.check);
           return 'replied';
         }
@@ -164,6 +192,7 @@ export class Delegations {
         return 'replied';
       });
       scheduled=true;
+      if (task.updates) job.lookup={id:work.id,updates:task.updates,source:task.message.id,allowed:task.allowed};
       void work.done.then(()=>{remove();task.settled?.();});
       return 'replied';
     } finally {

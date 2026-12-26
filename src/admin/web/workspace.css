@@ -67,6 +67,12 @@ body[data-page=interest] .homeGrid { grid-template-columns:repeat(2,minmax(0,1fr
 .gateActions .primary { margin-left:auto;padding:8px 18px }
 #gateDefault { padding-left:0 }
 #gateDefault:disabled { opacity:1;color:var(--soft) }
+.gateScope,#gateGroup { display:grid;gap:7px;font-size:13px;margin:14px 0 }
+.gateScope select,#attentionNote { width:100%;min-width:0;padding:9px 11px;border:1px solid #d8e2dd;border-radius:10px;background:white;color:var(--ink) }
+#attentionNote { resize:vertical;line-height:1.5 }
+.rangeRow .gateInherit { grid-column:1/-1;justify-self:start;font-size:12px;min-height:24px;padding:2px 7px;border-radius:6px;color:var(--brand) }
+.gateInherit:disabled { color:var(--dim);background:var(--bg);border-color:transparent;opacity:1;cursor:default }
+.gateCard .gateActions { flex-wrap:wrap }
 .preview .rangeRow { margin-top:26px }
 #sampleResults { margin-top:24px }
 #sampleResults div,.roleRow { display:flex;gap:12px;align-items:center;justify-content:space-between;border-top:1px solid var(--rule);padding:13px 0;font-size:13px }

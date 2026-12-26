@@ -127,9 +127,6 @@ export class DrawingHandler {
       await send([text('当前默认绘图模型不支持改图，可以改用支持参考图的模型。')],1,signal,true);
       return 'replied';
     }
-    const prepared = await this.queues.prepare(request, signal, !!loadReference);
-    signal.throwIfAborted();
-    if (!allowed() || (usesDefault && originalProvider!==this.config.tools.providers.draw)) return 'skipped';
     if (
       usesDefault &&
       (request.prompt.length > 12000 ||
@@ -146,6 +143,9 @@ export class DrawingHandler {
       await send([text(message)], 1, signal, true);
       return 'replied';
     }
+    const prepared = await this.queues.prepare(request, signal, !!loadReference);
+    signal.throwIfAborted();
+    if (!allowed() || (usesDefault && originalProvider!==this.config.tools.providers.draw)) return 'skipped';
     if ('error' in prepared) {
       await send([text(prepared.error)], 1, signal);
       return 'replied';

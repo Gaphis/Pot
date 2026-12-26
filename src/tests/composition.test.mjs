@@ -47,10 +47,17 @@ test('per-message permission checks use the indexed policy and remain sensitive 
   assert.equal(access.gateOnly(room), false);
   ready = false;
   assert.equal(access.allowedReply(room), false);
-  assert.equal(access.gateOnly(room), true);
+  assert.equal(access.replyGranted(room), true);
+  assert.equal(access.gateOnly(room), false);
   ready = true;
+  assert.equal(access.allowedReply(room), true);
   mode(true, false);
+  assert.equal(access.replyGranted(room), false);
   assert.equal(access.gateOnly(room), true);
+  ready = false;
+  assert.equal(access.gateOnly(room), true);
+  assert.equal(access.replyGranted(room), false);
+  ready = true;
   mode(true, true);
   access.membership('G', false);
   assert.equal(access.allowedReply(room), false);

@@ -49,7 +49,7 @@ async function instance(t, extra = [], fixture = false, terminal = false, option
       "   }",
       "   if(params.role==='mention')await new Promise(resolve=>setTimeout(resolve,60));",
       "   appendFileSync('fixture-requests',JSON.stringify({role:params.role,id:params.sessionId,rows:data.messages?.length})+'\\n');",
-      "   result={stopReason:'stop',text:JSON.stringify(params.role==='interest'?{reply:true,needRag:false}:params.role==='mention'?{summary:'',sourceIds:[]}:{text:'fixture reply'})};",
+      "   result={stopReason:'stop',text:JSON.stringify(params.role==='interest'?{reply:true,needRag:false,context:{mention:true}}:params.role==='mention'?{summary:'',sourceIds:[]}:{text:'fixture reply'})};",
       "   if(params.role==='personality')result.text=JSON.stringify({mode:'replace'});",
       " }",
       " console.log(JSON.stringify({id,result}));",
@@ -740,6 +740,27 @@ test('interest settings are validated and persisted without publishing the priva
   writeFileSync(config,JSON.stringify(external));
   assert.equal((await raw('interest-settings',{previous:next,next:previous})).status,400);
   assert.deepEqual(JSON.parse(readFileSync(config,'utf8')),external);
+});
+
+test('a connected group can override interest through Web Control without rewriting the global config',async t=>{
+  const {cwd,api,raw,until}=await instance(t,['--pi','--onebot-send'],'supervisor');
+  const server=new WebSocketServer({host:'127.0.0.1',port:0});
+  await once(server,'listening');
+  t.after(()=>{for(const ws of server.clients)ws.terminate();server.close();});
+  server.on('connection',ws=>login(ws,[]));
+  await api('connect',{...prefs,url:'ws://127.0.0.1:'+server.address().port+'/'});
+  const state=await until(s=>s.phase==='online' && s.archiveGroups?.length);
+  const {scope}=state.archiveGroups[0];
+  const next={continuationInterestThreshold:2,attentionNote:'留意技术讨论'};
+  const config=readFileSync(cwd+'/config/harness.json','utf8');
+  const updated=await api('interest-settings',{scope,previous:{},next});
+  assert.deepEqual(updated.interest.byGroup[scope],next);
+  assert.equal(updated.instanceId,state.instanceId);
+  assert.equal(readFileSync(cwd+'/config/harness.json','utf8'),config);
+  assert.deepEqual(JSON.parse(readFileSync(cwd+'/config/interest.local.json','utf8')),{byGroup:{[scope]:next}});
+  await api('disconnect',{});
+  assert.equal((await api()).interest.byGroup,undefined);
+  assert.equal((await raw('interest-settings',{scope,previous:next,next:{}})).status,400);
 });
 
 test('group mention profile limit saves only the validated request allowance and guards stale or external edits',async t=>{

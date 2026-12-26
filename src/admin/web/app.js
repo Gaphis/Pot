@@ -22,7 +22,7 @@ const client = createClient(update);
 const connection = connectionPanel(client, labels);
 const reboot = restartPanel(client);
 const pi = piLogin(client);
-const globalPanels = [archivePanel(labels,client), systemPanels(client, labels), interestPanel(client)];
+const globalPanels = [archivePanel(labels,client), systemPanels(client, labels), interestPanel(client,labels)];
 $('runtimePi').onclick = () => $('piOpen').click();
 const overview = dashboard(labels);
 const members = memberPanel(client, labels);

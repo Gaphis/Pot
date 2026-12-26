@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { repeatSettings } from './repeat-settings.js';
+import { localInterest, thresholds } from './interest-policy.js';
 import { toolPolicy } from './tool-policy.js';
 import { maxParallelRequests, modelSchema } from '../shared/model-contract.js';
 import { mediaMaxHours } from '../shared/media.js';
@@ -81,9 +82,10 @@ export const configSchema = personaSchema.extend({
   }).prefault({}),
   mainContextTokens: z.int().min(2048).max(256000).default(256000),
   gateContextTokens: z.int().min(2048).max(256000).default(256000),
-  proactiveInterestThreshold: z.int().min(0).max(10).default(8),
-  continuationInterestThreshold: z.int().min(1).max(10).default(5),
-  directInterestThreshold: z.int().min(0).max(10).default(5),
+  proactiveInterestThreshold: thresholds.shape.proactiveInterestThreshold.default(8),
+  continuationInterestThreshold: thresholds.shape.continuationInterestThreshold.default(5),
+  directInterestThreshold: thresholds.shape.directInterestThreshold.default(5),
+  interestGroups:localInterest.shape.byGroup,
   recentMessages: z.int().min(0).max(100), maxContextChars: z.int().min(1024).max(65536),
   timeoutMs: z.int().min(1).max(300000),
   outputRetries: z.int().min(0).max(3).default(1),

@@ -44,10 +44,14 @@ export function registerSticker(tools:MainToolRegistry) {
       const expired=new BridgeError('QQ_DENIED','Sticker no longer available.');
       const check=()=>{
         ctx.signal.throwIfAborted();
-        if (!host.active()) throw new BridgeError('QQ_DENIED','Sticker tool access revoked.');
+        if (!ctx.allowed()) throw new BridgeError('QQ_DENIED','Reply permission revoked.');
       };
       const beforeDelivery=()=>{
         check();
+        if (!host.active()) {
+          if (host.phase==='followUp') throw expired;
+          throw new BridgeError('QQ_DENIED','Sticker tool access revoked.');
+        }
         if (!choice.valid()) throw expired;
       };
       const delivered=()=>{
@@ -60,8 +64,14 @@ export function registerSticker(tools:MainToolRegistry) {
         kind:'deliver',segments,beforeDelivery,delivered,
         fallback:{
           reason:expired,check,
-          prepare:async signal=>text ? [{type:'text',text}] :
-            host.answer(host.view(),'reply_sticker',{status:'no_sticker_available'},signal),
+          prepare:async (signal,progress)=>{
+            if (text) return [{type:'text',text}];
+            progress('writing');
+            // Acknowledged work still owes an answer. A disabled sticker
+            // tool contributes neither feedback nor a second tool grant.
+            return host.active() ? host.answer(host.view(),'reply_sticker',{status:'no_sticker_available'},signal)
+              : host.textOnly(signal);
+          },
         },
       };
       try {

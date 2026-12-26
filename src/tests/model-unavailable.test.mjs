@@ -33,7 +33,7 @@ test('Gate reports model unavailability only for private chat and a real group m
   for(const input of [
     message('ordinary'),
     message('mention',{mentionedBot:true}),
-    message('private',{groupId:'qq:1:friend:F',explicit:true}),
+    message('private',{groupId:'qq:1:friend:F',explicit:true,unresolvedQuote:true}),
     message('embedded-private',{groupId:'embedded-room',explicit:true}),
     message('readonly',{groupId:'qq:1:group:read',mentionedBot:true}),
   ]){host.receive(input);await host.flush();}

@@ -371,9 +371,12 @@ export class GroupProfiles {
     const s=this.load(key);
     if (!s || (through===undefined && s.retry>now)) return;
     const hi=Math.min(s.seq,through ?? s.seq);
-    if (s.done>=hi || (s.draft && s.draft.hi>hi)) return;
+    if (s.done>=hi) return;
     const actor=through!==undefined || independentRefresh(s,now) ? undefined : s.requests.admin?.actor;
     if(!this.authorized(actor))return;
+    // A queued read can overtake the next background slice. Finish the
+    // existing draft at its own fixed boundary, even if it covers more than
+    // the read requires. Only a new draft takes its cutoff from the caller.
     let draft=s.draft;
     if(!draft) {
       const stats=this.db.prepare(`SELECT count(*) messages, sum(body<>'') original,

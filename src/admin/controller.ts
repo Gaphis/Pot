@@ -90,7 +90,7 @@ export class Controller {
     const memoryRoot = join(basename(dir) === 'config' ? dirname(dir) : dir, 'memory');
     const { events, connection } = this;
     this.config = config;
-    this.interest = new InterestSettings(config, configFile);
+    this.interest = new InterestSettings(config, configFile,()=>this.chat.archiveKeys().map(g=>g.scope));
     this.configEditable = !!configFile;
     this.models = models;
     this.images = images;

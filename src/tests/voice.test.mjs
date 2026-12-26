@@ -272,7 +272,7 @@ test('a real Pi tool frame reaches group and private QQ replies, including a cor
     host.receive({groupId:explicit?'qq:123:friend:alice':room,id,userId:'alice',text,explicit,mentionedBot:!explicit});
     await host.flush();
   }
-  assert.deepEqual(seen,[[],['reply_voice'],[],['reply_voice'],[],['reply_voice']]);
+  assert.deepEqual(seen,[[],['reply_voice'],[],['reply_voice'],['reply_voice']]);
   assert.deepEqual(sent.map(r=>[r.replyToId,r.segments[0].type]),[['one','text'],['two','voice'],['three','voice']]);
   assert.deepEqual(spoken,['晚安呀','晚安呀']);
 });

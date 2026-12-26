@@ -175,7 +175,8 @@ test('native Main tools preserve the prefix across mood changes and narrow the g
     },AbortSignal.timeout(5000));
   };
   await main('start');
-  await main('expanded',{stickerMoods:['开心','疑惑']});
+  const ambient=[{id:'ambient',userId:'bob',text:'临时背景'}];
+  await main('expanded',{stickerMoods:['开心','疑惑'],recentAmbient:ambient});
   await main('ready');
   const [a,b,c]=requests().map(r=>({...r,parts:r.messages.map(m=>JSON.parse(m))}));
   assert.ok(a.system);
@@ -189,6 +190,9 @@ test('native Main tools preserve the prefix across mood changes and narrow the g
   assert.deepEqual(b.tools,c.tools);
   assert.equal(a.parts.at(-1).stickerMoods,undefined);
   assert.deepEqual(b.parts.at(-1).stickerMoods,['开心','疑惑']);
+  assert.deepEqual(b.parts.at(-1).recentAmbient,ambient);
+  assert.doesNotMatch(JSON.stringify(b.parts.slice(0,-1)),/临时背景/);
+  assert.doesNotMatch(JSON.stringify(c.parts),/临时背景/);
   assert.equal(c.parts.at(-1).stickerMoods,undefined);
   assert.equal(meter.snapshot().recent[0].historyPrefix.matched,b.parts.length-1);
   assert.equal(meter.snapshot().recent[1].historyPrefix.matched,a.parts.length-1);

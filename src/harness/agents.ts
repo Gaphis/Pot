@@ -76,6 +76,7 @@ export function buildContext(config: Config, role: Role, input: ContextInput, ou
           ...shared,
           today: day,
           interest: input.interest,
+          privateTurn:input.followUp ? undefined : input.privateTurn,
           profileTarget:input.profileMention ? 'mentioned' : undefined,
           stickerMoods: input.stickerMoods,
           voiceReply: voiceTurn(input) ? {tool:'reply_voice', available:true} : undefined,
@@ -93,6 +94,8 @@ export function buildContext(config: Config, role: Role, input: ContextInput, ou
           drawOptions: input.drawOptions,
           pendingTasks: input.pendingTasks,
           mention: input.mention,
+          recentAmbient:input.recentAmbient,
+          lookupSupplements:input.lookupSupplements,
           imageDetail: input.detail,
           profile: profileExcerpt(input.profile, Math.floor(config.maxContextChars / 8)),
           evidence: input.evidence
@@ -108,6 +111,7 @@ export function buildContext(config: Config, role: Role, input: ContextInput, ou
         config.maxContextChars + (input.web ? 9000 : 0) + (input.mention ? 6000 : 0),
         Math.floor(config.mainContextTokens / 4),
       );
+      if (Buffer.byteLength(JSON.stringify(extra)) > max) extra.recentAmbient=undefined;
       if (extra.web && Buffer.byteLength(JSON.stringify(extra)) > max) {
         const sources = extra.web.sources.slice();
         extra.web = { ...extra.web, sources };

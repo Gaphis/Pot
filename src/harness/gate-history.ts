@@ -274,10 +274,12 @@ export class GateHistory {
   admit(batch:Message[], arrival:number) {
     if(arrival<this.latestArrival)this.overtaken.add(batch[0]!);
     this.latestArrival=Math.max(this.latestArrival,arrival);
-    for(const m of batch)this.append(m);
+    // A private Main turn may wait for the rest of this same utterance.
+    for(const m of batch) if (!this.records.has(m)) this.append(m);
   }
 
   private readonly records = new WeakMap<Message, Row>();
+  contains(message:Message) { return this.records.has(message); }
   private rows: Row[] = [];
   private seq = 0;
   private wire = 0;

@@ -414,8 +414,10 @@ test('drawing mode must match the host-verified reference state',()=>{
   assert.doesNotThrow(()=>bind('none','generate'));
   assert.doesNotThrow(()=>bind('current','edit'));
   assert.doesNotThrow(()=>bind('quote','edit'));
+  assert.doesNotThrow(()=>bind('missing','edit'));
+  assert.doesNotThrow(()=>bind('multiple','edit'));
   for(const [reference,mode] of [['none','edit'],['current','generate'],['quote','generate'],
-    ['missing','generate'],['missing','edit'],['multiple','generate'],['multiple','edit']])
+    ['missing','generate'],['multiple','generate']])
     assert.throws(()=>bind(reference,mode),{code:'INVALID_MAIN_SCHEMA'});
 });
 

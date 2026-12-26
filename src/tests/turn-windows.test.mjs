@@ -42,7 +42,7 @@ test('15 seconds from the first ordinary message or 20 arrivals, whichever is fi
 
 test('same speaker supplements preserve @, complete trigger set and independent deadlines',async t=>{
   const mentions=[];
-  const {host,advance,gates,sent}=setup(t,()=>({focus:[0]}),{
+  const {host,advance,gates,sent}=setup(t,()=>({focus:[0],needMentionContext:true}),{
     mentions:{observe(){},scheduler:{idle(){},cancelAll(){},busy:false},start(m){mentions.push(m.id);}},
   });
   host.receive(at(1));
@@ -92,7 +92,7 @@ test('gate reclaims only the right speaker’s supplement received during infere
 });
 
 test('private supplements stay local, cancellation and withdrawal remove timers',async t=>{
-  const {host,gates,advance,sent}=setup(t);
+  const {host,gates,advance,sent,mains}=setup(t);
   const pm=id=>msg(id,{explicit:true,groupId:'qq:42:friend:alice'});
   host.receive(pm(1));
   host.receive(at(2));
@@ -106,7 +106,9 @@ test('private supplements stay local, cancellation and withdrawal remove timers'
   host.receive(at(4));
   host.cancelGroups(()=>true);
   await advance(20000);
-  assert.equal(gates.length,1);
+  assert.equal(gates.length,0);
+  assert.equal(mains.length,1);
+  assert.deepEqual(mains[0].triggerIds,['1','3']);
 });
 
 test('a slow gate folds in an on-time supplement but cannot wait past the original deadline',async t=>{

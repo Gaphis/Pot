@@ -8,6 +8,7 @@ import { ProfileTargets } from '../../bin/admin/profile-targets.js';
 import { communicationGuide, protectProfileReply } from '../../bin/harness/profile-read.js';
 import { mainTools } from '../../bin/harness/main-tools.js';
 import { toolPolicy } from '../../bin/harness/tool-policy.js';
+import { Scheduler } from '../../bin/harness/scheduler.js';
 
 const group='qq:123:group:G', other='qq:123:group:H';
 const user='synthetic-speaker', peer='synthetic-target';
@@ -49,7 +50,7 @@ test('member lookup binds a unique in-room card/username or explicit short ID an
 });
 
 function instance(t) {
-  const calls=[],host={};
+  const calls=[],host={background:new Scheduler()};
   const models={
     ready:true,roleReady:()=>true,
     async refreshProfile(input,signal,scope,opt){
@@ -73,7 +74,7 @@ function instance(t) {
     assert.equal(manager.accept(m,{role:'member'}),false);
     return manager.prepareRead([m],'小林');
   };
-  return {manager,models,calls,ask};
+  return {manager,models,calls,ask,host};
 }
 
 test('one group mention refreshes all pending slices before reading, with a frozen cutoff and shared quota',async t=>{
@@ -100,6 +101,44 @@ test('one group mention refreshes all pending slices before reading, with a froz
   assert.deepEqual(await run(ask('fail',false)),{status:'unavailable'});
   assert.equal(manager.detail(group,memberKey(group,peer)).pending,1);
   assert.equal(manager.detail(group,memberKey(group,user)),undefined);
+});
+
+test('a direct read finishes the newer background draft between slices without absorbing later messages',
+  {timeout:3000},async t=>{
+  const {manager,models,host,calls,ask}=instance(t);
+  const key=memberKey(group,peer);
+  for (let i=1;i<=25;i++) manager.accept(message('m'+i,'咖啡'+i,peer));
+  const read=ask('queued');
+  for (let i=26;i<=28;i++) manager.accept(message('m'+i,'咖啡'+i,peer));
+  const started=Promise.withResolvers(),release=Promise.withResolvers();
+  const refresh=models.refreshProfile;
+  models.refreshProfile=async(...args)=>{
+    const result=await refresh(...args);
+    if (calls.length===1) {started.resolve();await release.promise;}
+    return result;
+  };
+  assert.equal(manager.manual(group,key),true);
+  manager.tick();
+  await started.promise;
+  manager.accept(message('late','咖啡29',peer));
+  let result,draft;
+  const direct=host.background.schedule('direct',group,['queued'],async signal=>{
+    draft=manager.detail(group,key).draft;
+    result=await read(signal,()=>true);
+    return 'observed';
+  });
+  release.resolve();
+  assert.equal((await direct.done).state,'completed');
+  assert.ok(draft);
+  assert.equal(result.status,'updated');
+  assert.deepEqual(result.guidance,{traits:['喜欢手冲']});
+  assert.equal(result.isCurrent(),true);
+  assert.deepEqual(calls.flat().map(m=>m.text),Array.from({length:28},(_,i)=>'咖啡'+(i+1)));
+  const detail=manager.detail(group,key);
+  assert.equal(detail.cursor,28);
+  assert.equal(detail.pending,1);
+  assert.equal(detail.draft,undefined);
+  assert.deepEqual(await run(ask('another')),{status:'limited'});
 });
 
 test('a newer published profile satisfies an older queued read without charging another mention',async t=>{

@@ -23,6 +23,7 @@ export class ModelRouter {
   readonly refreshProfile;
   readonly refreshGroup;
   readonly rankHistory;
+  readonly reviseSearch;
   readonly researchTools;
   readonly drawingProvider;
   readonly drawingText;
@@ -49,6 +50,7 @@ export class ModelRouter {
     this.refreshProfile = context.refreshProfile;
     this.refreshGroup = context.refreshGroup;
     this.rankHistory = context.rankHistory;
+    this.reviseSearch = context.reviseSearch;
   }
 
   get agentModels() {

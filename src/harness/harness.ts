@@ -107,6 +107,7 @@ export class Harness {
     if (command) {
       if (message.isSelf) return { status: 'self' };
       if (this.messages.get(groupId, message.id)) return { status: 'duplicate' };
+      this.delegations.interrupt(groupId);
       this.repeater.interrupt(groupId);
       this.commandIds.add(key);
       if (this.commandIds.size > 2048) this.commandIds.delete(this.commandIds.values().next().value!);
@@ -118,6 +119,11 @@ export class Harness {
       };
     }
     if (!this.conversations.append(message)) return { status: 'duplicate' };
+    if (!message.isSelf && this.delegations.observe(message)) {
+      message.noRepeat=true;
+      this.repeater.interrupt(groupId);
+      return {status:'observed'};
+    }
     return this.batches.accept(message, prepare, drawAccess);
   }
 
@@ -142,6 +148,7 @@ export class Harness {
     const mayContain=(trigger:string)=>inMemory(trigger) ||
       !!this.ports.archive?.references(groupId,trigger,messageId);
     for (const id of ids) {
+      this.delegations.withdraw(groupId,id);
       this.withdrawn.add(JSON.stringify([groupId,id]));
       if (this.withdrawn.size>4096) this.withdrawn.delete(this.withdrawn.values().next().value!);
       this.batches.withdraw(groupId,id,mayContain);
@@ -154,6 +161,7 @@ export class Harness {
   }
 
   forget(groupId: string) {
+    this.delegations.interrupt(groupId);
     this.cancelGroups((group) => group === groupId);
     this.conversations.forget(groupId);
   }

@@ -2,6 +2,7 @@ import { existsSync, lstatSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { repeatSettings } from './repeat-settings.js';
+import { localInterest } from './interest-policy.js';
 import { configSchema, personaSchema } from './contracts.js';
 import {z} from 'zod';
 
@@ -27,6 +28,7 @@ export function initLocalConfig(folder: string) {
     url: 'ws://127.0.0.1:6700/', selfId: '', groups: [], friends: [],
   });
   createMissing(resolve(folder, 'repeat.local.json'), repeatSettings.parse({}));
+  createMissing(resolve(folder, 'interest.local.json'), localInterest.parse({}));
   createMissing(resolve(folder, 'voice.local.json'), {enabled:false, provider:'qwen3-tts', profiles:{}, port:8091, voice:'', timeoutSeconds:60});
   createMissing(resolve(folder, 'search.local.json'), {searxng:null});
   createMissing(resolve(folder, 'qq-network.json'), { proxy: 'direct' });
@@ -74,6 +76,12 @@ export function loadConfig(path: string | URL) {
 export function readConfig(file:string) {
   const folder=dirname(file);
   const { personaFile, ...settings } = JSON.parse(readFileSync(file, 'utf8'));
+  const interestFile=resolve(folder,'interest.local.json');
+  if (basename(file)==='harness.json' && existsSync(interestFile)) {
+    const stat=lstatSync(interestFile);
+    if (!stat.isFile() || stat.size>262144) throw new Error('Invalid interest configuration.');
+    settings.interestGroups=localInterest.parse(JSON.parse(readFileSync(interestFile,'utf8'))).byGroup;
+  }
   const repeatFile=resolve(folder,'repeat.local.json');
   if (basename(file)==='harness.json' && existsSync(repeatFile)) {
     const stat=lstatSync(repeatFile);

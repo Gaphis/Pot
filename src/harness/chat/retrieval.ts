@@ -10,6 +10,7 @@ import type { Segment } from '../contracts.js';
 import type { Delegations, Progress } from '../delegations.js';
 import type { GateHistory } from '../gate-history.js';
 import type { ImagePreparation } from './image-preparation.js';
+import type { LookupUpdates } from './lookup-updates.js';
 import { planImages } from '../image-query.js';
 import { includesPage } from './page-targets.js';
 import type { HarnessPorts, SelectedTurn } from '../ports.js';
@@ -18,11 +19,13 @@ import { type ResearchTask } from '../web.js';
 type RetrievalPorts = Pick<HarnessPorts, 'models' | 'archive' | 'readCard' | 'search' | 'profiles' | 'web' | 'inspect' | 'research' | 'researchAvailable' | 'stickers'>;
 interface Continuation {
   history: GateHistory;
+  updates: LookupUpdates;
   send: (segments: Segment[], abort: AbortSignal, sequence?: 1 | 2, replyToId?:string, beforeDelivery?:()=>void) => Promise<void>;
   ask: (
     history: GateHistory,
     abort: AbortSignal,
     followUp: boolean,
+    textOnly?: boolean,
   ) => Promise<MainAnswer>;
 }
 
@@ -40,7 +43,7 @@ export class Retrieval {
     const { context, last, decision, recentRefs, sources, allowed } = turn;
     const { groupId, userId } = last;
     const { models, profiles, search } = this.ports;
-    const { history, ask: askMain, send } = continuation;
+    const { history, ask: askMain, send, updates } = continuation;
     const assignment = { message: last, sourceIds: context.triggers.map((m) => m.id), send, allowed };
     const internal=(context.tools ?? mainTools).resolve(context,this.policy,()=>models.mainModelKey,true);
     context.profileRead=!!profiles?.prepareRead && !!context.profileEnabled && isGroup(groupId) &&
@@ -144,6 +147,7 @@ export class Retrieval {
       return this.delegations.submit(
         {
           ...assignment,
+          updates,
           name,
           acknowledgement,
           run: async (abort, progress) => {
@@ -151,16 +155,24 @@ export class Retrieval {
               await gather(abort, progress);
               for (const m of context.triggers) view.refresh(m);
             }
-            const research = async (task: ResearchTask) => {
-              abort.throwIfAborted();
-              if (!allowed() || !eligible(task)) return { status: 'blocked' as const, sources: [] };
+            const research = async (task: ResearchTask,active=abort) => {
+              active.throwIfAborted();
+              if (!allowed() || !eligible(task) || (!task.url && provider!==(this.policy.providers.web_research ?? 'pi')))
+                return { status: 'blocked' as const, sources: [] };
               progress(task.url ? 'fetch' : 'search');
-              return this.ports.research!(groupId, task, abort, (value) => progress(value.stage, value));
+              return this.ports.research!(groupId, task, active, value=>{
+                if (!active.aborted) progress(value.stage, value);
+              });
             };
             // Never forward a previously acknowledged query to a newly selected service.
             if (web && !web.url && provider!==(this.policy.providers.web_research ?? 'pi'))
               return [{type:'text',text:'搜索服务已切换，这次查询已取消。需要的话请重新发起。'}];
-            if (web) context.web = await research(web);
+            if (web) context.web = await updates.search(abort,active=>research(web,active),async()=>{
+              if (!allowed() || !eligible(web)) return {status:'blocked' as const,sources:[]};
+              progress('search');
+              const prompt=await models.reviseSearch(web.prompt,updates.notes,abort);
+              return prompt ? research({...web,prompt}) : {status:'blocked' as const,sources:[]};
+            });
             progress('writing');
             let final = await askMain(view, abort, true);
             // Main can refine an image or memory question with one public lookup.
@@ -171,6 +183,11 @@ export class Retrieval {
                 // Nested lookups must stay on the original, refreshed view.
                 phase:'followUp',...lookupHost(()=>view),
                 stickers:this.ports.stickers,active:()=>allowed() && tool.active(),
+                textOnly:async signal=>{
+                  const answer=await askMain(view,signal,true,true);
+                  if (answer.tool || !answer.text) throw new BridgeError('INVALID_MAIN_SCHEMA','Expected text reply.');
+                  return [{type:'text',text:answer.text}];
+                },
                 research:async task=>{
                   context.web=await research(task);
                   return 'observed';

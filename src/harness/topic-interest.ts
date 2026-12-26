@@ -1,10 +1,8 @@
 import { channelFor } from '../shared/channel.js';
 import { z } from 'zod';
-import type { Config, Message, Trigger } from './contracts.js';
-
-export type InterestPolicy = Pick<Config,
-  'proactiveInterestThreshold' | 'continuationInterestThreshold' | 'directInterestThreshold'
->;
+import type { Message, Trigger } from './contracts.js';
+import type { InterestPolicy } from './interest-policy.js';
+export type { InterestPolicy } from './interest-policy.js';
 
 export interface InterestHint {
   mode: 'direct' | 'continuation' | 'mention';

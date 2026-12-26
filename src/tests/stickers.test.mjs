@@ -458,20 +458,21 @@ test('memory follow-ups reuse the receipt, recheck the grant and count only conf
   assert.deepEqual(library.stats,{offered:3,selected:3,matched:3,delivered:1});
 });
 
-test('a stale captionless follow-up gets a reviewed text answer, revoking the tool never resends',async t=>{
+test('a sticker-only revocation preserves acknowledged text, a room revocation stops all delivery',async t=>{
   const {library}=setup(t);
   const {personaFile,...defaults}=JSON.parse(readFileSync(new URL('../../config/harness.defaults.json',import.meta.url)));
   const config=configSchema.parse({...defaults,persona:'测试',directWindowMs:0,tools:{outboundReview:true}});
-  const sent=[],fallback=[],reviews=[];
+  const sent=[],fallback=[],reviews=[],stages=[];
   await library.upload(await png(),'开心');
   const [row]=library.list('global').items;
-  let mode;
+  let mode,allowed=true;
   const models=new ModelRouter(config,'deepseek',{deepseek:{async complete(req){
     if (req.role==='interest') return {text:'{"reply":true,"reason":"直接请求","needRag":true}'};
     if (req.role==='outbound') {
       reviews.push(req.content);
       if (req.content.includes('表情包描述')) {
         if (mode==='revoke') config.tools.disabled=['reply_sticker'];
+        else if (mode==='revoke-room') allowed=false;
         else if (mode==='delete') library.delete('global',row.digest);
         else library.update('global',row.digest,'开心 '+mode,false,true);
       }
@@ -479,24 +480,29 @@ test('a stale captionless follow-up gets a reviewed text answer, revoking the to
       return {text:'{"verdict":"allow"}'};
     }
     if (req.tools?.some(tool=>tool.name==='reply_sticker')) return tool('reply_sticker',{mood:'开心'});
+    stages.push([bot.delegations.snapshot(()=>group)[0]?.stage,req.tools]);
     fallback.push(JSON.parse(req.content).toolFeedback);
     if (mode==='offline') throw new BridgeError('DISABLED','offline');
     return {text:'{"text":"记得呀，明天见"}'};
   }}});
-  const bot=new Harness(config,{models,stickers:library,profiles:{async get(){return '记得';}},
+  const bot=new Harness(config,{models,stickers:library,canReply:()=>allowed,profiles:{async get(){return '记得';}},
     output:{async send(reply){sent.push(reply);}}});
   t.after(()=>bot.stop());
-  for (mode of ['revoke','revoke-text','offline','delete']) {
+  for (mode of ['revoke','revoke-text','revoke-room','offline','delete']) {
+    allowed=true;
     config.tools.disabled=[];
     bot.receive({...message(mode),text:'还记得吗',sticker:undefined,attachments:[],mentionedBot:true});
     await bot.flush();
   }
   assert.deepEqual(sent.map(r=>[r.replyToId,r.sequence]),[
-    ['revoke',1],['revoke-text',1],['offline',1],['offline',2],['delete',1],['delete',2],
+    ['revoke',1],['revoke',2],['revoke-text',1],['revoke-text',2],['revoke-room',1],
+    ['offline',1],['offline',2],['delete',1],['delete',2],
   ]);
-  assert.match(sent[3].segments[0].text,/模型暂时不可用/);
+  for (const index of [1,3]) assert.deepEqual(sent[index].segments,[{type:'text',text:'记得呀，明天见'}]);
+  assert.match(sent[6].segments[0].text,/模型暂时不可用/);
   assert.deepEqual(sent.at(-1).segments,[{type:'text',text:'记得呀，明天见'}]);
-  assert.deepEqual(fallback,Array(3).fill({name:'reply_sticker',data:{status:'no_sticker_available'}}));
+  assert.deepEqual(stages,Array(4).fill(['整理回复',undefined]));
+  assert.deepEqual(fallback,[undefined,...Array(3).fill({name:'reply_sticker',data:{status:'no_sticker_available'}})]);
   assert.match(reviews.at(-1),/记得呀，明天见/);
   assert.equal(library.stats.delivered,0);
 });

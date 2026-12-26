@@ -19,7 +19,7 @@ export function registerShareCard(tools:MainToolRegistry) {
       const view=host.view();
       const name='parse_share_card';
       return {
-        kind:'defer',name:'分享卡片解析',acknowledgement:'我去看看这条分享。',
+        kind:'defer',name:'分享卡片解析',acknowledgement:'我去看看这条分享。',acceptUpdates:true,
         run:async (abort,progress)=>{
           host.check(name,abort);
           progress('fetch');

@@ -1,4 +1,7 @@
 import { updateConfig } from '../shared/config-store.js';
+import { basename, dirname, join } from 'node:path';
+import { InputError } from '../shared/errors.js';
+import { groupRule, interestScope, localInterest, thresholds } from '../harness/interest-policy.js';
 import { z } from 'zod';
 import { mentionBonus } from '../harness/topic-interest.js';
 import { configSchema, type Config } from '../harness/contracts.js';
@@ -9,24 +12,50 @@ const settings = configSchema.pick({
   directInterestThreshold: true,
 }).strip();
 const defaults = settings.parse({});
-const fields = z.strictObject({
-  proactiveInterestThreshold: settings.shape.proactiveInterestThreshold.unwrap(),
-  continuationInterestThreshold: settings.shape.continuationInterestThreshold.unwrap(),
-  directInterestThreshold: settings.shape.directInterestThreshold.unwrap(),
-});
-const change = z.strictObject({ previous: fields, next: fields });
+const change = z.union([
+  z.strictObject({ previous: thresholds, next: thresholds }),
+  z.strictObject({ scope:interestScope, previous:groupRule, next:groupRule }),
+]);
 
 // The running gate reads the same config object on every decision. Persist
 // just the three fields so transient Pi routes and persona text never leak.
 export class InterestSettings {
-  constructor(private readonly config: Config, private readonly file?: string) {}
+  constructor(private readonly config: Config, private readonly file?: string,
+    private readonly groups:()=>string[]=()=>[]) {}
 
   snapshot() {
-    return { values: settings.parse(this.config), defaults, editable: !!this.file, mentionBonus };
+    const byGroup=Object.fromEntries(this.groups().filter(id=>this.config.interestGroups[id])
+      .map(id=>[id,this.config.interestGroups[id]]));
+    return { values: settings.parse(this.config), defaults, editable: !!this.file, mentionBonus,
+      ...(Object.keys(byGroup).length && {byGroup}) };
   }
 
   save(input: unknown) {
-    const { previous, next } = change.parse(input);
+    const edit=change.parse(input);
+    if ('scope' in edit) {
+      const {scope,previous,next}=edit;
+      if (!this.file || basename(this.file)!=='harness.json' || !this.groups().includes(scope))
+        throw new InputError('该群当前不可编辑。');
+      const apply=(rules:Config['interestGroups'])=>{
+        if (Object.keys(next).length) rules[scope]=next;
+        else delete rules[scope];
+      };
+      updateConfig(join(dirname(this.file),'interest.local.json'),{
+        previous,current:this.config.interestGroups[scope] ?? {},
+        read:disk=>localInterest.parse(disk).byGroup[scope] ?? {},
+        patch:disk=>{
+          const rules=localInterest.parse(disk).byGroup;
+          apply(rules);
+          disk.byGroup=rules;
+          if (Buffer.byteLength(JSON.stringify(disk,null,2)+'\n')>262144)
+            throw new InputError('群门控配置过大。');
+        },
+        apply:()=>apply(this.config.interestGroups),
+        conflict:'本群设置已变化，请重新载入后再修改。',
+      });
+      return;
+    }
+    const {previous,next}=edit;
     updateConfig(this.file, {
       previous, current: settings.parse(this.config),
       read: disk => settings.parse(disk),

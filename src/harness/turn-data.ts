@@ -11,6 +11,10 @@ import type { InterestHint } from './topic-interest.js';
 export interface TurnData {
   kind: Trigger;
   canDefer?: boolean;
+  attentionNote?: string;
+  privateTurn?: {canDefer:boolean;threshold:number};
+  recentAmbient?: import('./chat/ambient.js').AmbientRow[];
+  lookupSupplements?:string[];
   groupProfile?: string;
   historyEnabled?: boolean;
   fuzzyEnabled?: boolean;
@@ -44,6 +48,7 @@ export interface TurnData {
   pendingTasks?: string[];
   mention?: MentionContext;
   followUp?: boolean;
+  textOnly?: boolean;
   web?: WebEvidence;
   voiceEnabled?: boolean;
   stickerEnabled?: boolean;

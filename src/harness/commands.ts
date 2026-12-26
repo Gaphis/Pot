@@ -39,7 +39,7 @@ export function redactConversation(message:Message) {
     row.text=clean(row.text);
     if (row.sender) row.sender=redactCredentials(row.sender);
   }
-  for (const asset of message.attachments) {
+  for (const asset of message.attachments ?? []) {
     if (asset.description) asset.description=clean(asset.description);
   }
 }

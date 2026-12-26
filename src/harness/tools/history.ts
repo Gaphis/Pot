@@ -9,7 +9,7 @@ function search(host:LookupHost,request:HistoryRequest):ToolOutcome {
   if (!archive) throw new BridgeError('HISTORY_UNAVAILABLE','No group archive.');
   const view=host.view();
   return {
-    kind:'defer',name:'群记录查询',acknowledgement:'我翻一下群里的聊天记录。',
+    kind:'defer',name:'群记录查询',acknowledgement:'我翻一下群里的聊天记录。',acceptUpdates:true,
     run:async (abort,progress)=>{
       host.check(request.name,abort);
       progress('memory');

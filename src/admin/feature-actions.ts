@@ -151,7 +151,7 @@ export function settingsActions(config:Config, configFile:string|undefined, tool
     },
     'interest-settings': (body: unknown) => {
       interest.save(body);
-      events.record('log', 'system', '已更新兴趣门控阈值，下一次门控判断生效。');
+      events.record('log', 'system', '兴趣门控已更新，下一次判断生效。');
     },
     clear: (body: unknown) =>
       events.clear(z.strictObject({ channel: z.enum(['live', 'log']) }).parse(body).channel),

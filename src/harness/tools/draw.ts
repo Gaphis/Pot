@@ -20,8 +20,9 @@ export function registerDraw(tools:MainToolRegistry) {
     validate:(args,turn)=>{
       const option=turn.drawOptions?.find(o=>o.source===args.source);
       const reference=option?.reference ?? 'none';
-      return !!option && (reference==='none' ? args.mode==='generate' :
-        (reference==='current'||reference==='quote') && args.mode==='edit');
+      // A missing or ambiguous original is a valid edit request. The host
+      // asks for one image before contacting a provider. Never generate instead.
+      return !!option && args.mode===(reference==='none' ? 'generate' : 'edit');
     },
     providerIds:({drawings})=>drawings?.providerIds() ?? [],
     execute:({source,mode,prompt,acknowledgement},ctx)=>{

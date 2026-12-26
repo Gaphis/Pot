@@ -1,4 +1,5 @@
 import { prepareReply } from './capabilities.js';
+import { LookupUpdates } from './lookup-updates.js';
 import { deliveredText, setFeedback } from './tool-results.js';
 import { BridgeError } from '../../shared/errors.js';
 import { readMainAnswer, type MainAnswer } from '../models/output.js';
@@ -35,6 +36,7 @@ export class ChatReplies {
     const history = turn.deferred ? live.resume(turn.deferred.view) : live;
     prepareReply(turn,this.ports,this.delegations,this.drawing.queues);
     const sourceIds = context.triggers.map((m) => m.id);
+    const updates=new LookupUpdates(context.triggers);
     const reference = turn.access.get(last)?.reference;
     const send = async (segments: Segment[], abort: AbortSignal, sequence?: 1 | 2, replyToId = last.id, beforeDelivery?:()=>void) => {
       abort.throwIfAborted();
@@ -43,7 +45,7 @@ export class ChatReplies {
         {
           groupId,
           replyToId,
-          sourceIds: replyToId === last.id ? sourceIds : [replyToId],
+          sourceIds: replyToId === last.id ? [...sourceIds,...updates.ids] : [replyToId],
           segments,
           ...(sequence && { sequence, reference: sequence === 1 ? reference : undefined }),
         },
@@ -60,12 +62,14 @@ export class ChatReplies {
       if (delivered) turn.trackReply(delivered);
     };
     const assignment = { message: last, sourceIds, send, allowed };
-    const askMain = async (timeline: GateHistory, abort: AbortSignal, followUp = false):Promise<MainAnswer> => {
+    const askMain = async (timeline: GateHistory, abort: AbortSignal, followUp = false, textOnly = false):Promise<MainAnswer> => {
       abort.throwIfAborted();
       if (!allowed()) throw new BridgeError('QQ_DENIED', 'Reply no longer permitted.');
       // Re-read the scoped inventory after waiting for image or memory work.
       const stickers=this.ports.stickers;
-      const stickerEnabled=!context.toolFeedback && !context.web && !!stickers?.available(groupId);
+      const notes=followUp && updates.notes.length ? [...updates.notes] : undefined;
+      if (notes) textOnly=true;
+      const stickerEnabled=!textOnly && !context.toolFeedback && !context.web && !!stickers?.available(groupId);
       const result = await models.ask(
         'main',
         {
@@ -77,6 +81,8 @@ export class ChatReplies {
           recent: [],
           mainHistory: timeline,
           followUp,
+          textOnly,
+          lookupSupplements:notes,
           ...(followUp && {
             scheduleEnabled: false,
             drawEnabled: false,
@@ -97,7 +103,7 @@ export class ChatReplies {
 
     const { name, delegate, eligible, gather, lookupHost } = this.retrieval.plan(
       turn,
-      { history, send, ask: askMain },
+      { history, send, ask: askMain, updates },
       signal,
     );
     if (name && context.interest?.mode === 'direct' && context.interest.lowInterest) {
@@ -117,6 +123,11 @@ export class ChatReplies {
     }
     if (!allowed() || context.triggers.every((m) => repeated(m))) return 'skipped';
     if (answer.silent) return 'skipped';
+    if (answer.defer) {
+      if (turn.waitForMore?.()) return 'deferred';
+      await send([{type:'text',text:'可以再说具体一点吗？'}],signal);
+      return 'replied';
+    }
     const invocation=answer.tool;
     if (!invocation) {
       await send([{type:'text',text:answer.text}], signal);
@@ -135,7 +146,7 @@ export class ChatReplies {
     const result=await invocation.invoke({groupId,triggers:context.triggers,allowed,signal,host});
     if (result.kind==='handled') return result.outcome;
     if (result.kind==='defer') return this.delegations.submit({
-      ...assignment,...result,allowed:active,
+      ...assignment,...result,allowed:active,updates:result.acceptUpdates ? updates : undefined,
     },signal);
     if (result.kind==='feedback') {
       setFeedback(context,invocation.name,result.data);

@@ -55,7 +55,8 @@ test('gate history grows beyond the raw message ring, keeps stable prefixes and 
   assert.equal(last.messages.length,301);
   assert.deepEqual(last.triggerIds,['300']);
   assert.equal(last.kind,'direct');
-  bot.receive({...msg('qq:1:friend:G',0,'private'),explicit:true});
+  // A quoted private question still takes the full gate path.
+  bot.receive({...msg('qq:1:friend:G',0,'private'),explicit:true,unresolvedQuote:true});
   await bot.flush();
   assert.equal(requests.at(-1).data.messages,undefined);
   assert.equal(requests.at(-1).data.recent.length,0);

@@ -18,12 +18,12 @@ export interface PreparedReply {
   beforeDelivery?: () => void;
   delivered?: () => void;
   // A private sentinel raised by beforeDelivery, never a transport error code.
-  fallback?: {reason:Error; check:()=>void; prepare:(signal:AbortSignal)=>Promise<Segment[]>};
+  fallback?: {reason:Error; check:()=>void; prepare:(signal:AbortSignal,progress:Progress)=>Promise<Segment[]>};
 }
 export type ToolOutcome =
   | ({kind:'deliver'} & PreparedReply)
   | {kind:'feedback'; data:unknown}
-  | {kind:'defer'; name:string; acknowledgement:string; run:(signal:AbortSignal,progress:Progress)=>Promise<Segment[]>}
+  | {kind:'defer'; name:string; acknowledgement:string; acceptUpdates?:boolean; run:(signal:AbortSignal,progress:Progress)=>Promise<Segment[]>}
   | {kind:'handled'; outcome:Outcome};
 
 export interface ToolExecutionContext<A = object> {
@@ -171,7 +171,7 @@ export class ToolRegistry<A = object> {
 
   resolve(input: TurnData, policy: ToolPolicy, model: string | (()=>string), internal=false) {
     const group=input.triggers[0]!.groupId;
-    const eligible=(entry:Registered<A>)=>entry.internal===internal && (internal || (!input.toolFeedback && !input.web)) &&
+    const eligible=(entry:Registered<A>)=>entry.internal===internal && (internal || (!input.textOnly && !input.toolFeedback && !input.web)) &&
       permitted(policy,group,entry.spec.name,typeof model==='function' ? model() : model) && entry.available(input,policy.providers[entry.spec.name]);
     const entries=[...this.entries.values()].filter(eligible);
     if (!internal && entries.length>maxTurnTools)

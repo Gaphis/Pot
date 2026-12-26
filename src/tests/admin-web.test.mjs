@@ -378,6 +378,41 @@ test('gate sliders keep unsaved changes across polls, preview locally and resolv
   assert.equal($('gateNotice').hidden,true);
 });
 
+test('per-group gate editing saves only overrides, respects polls, and restores inherited values',async t=>{
+  page(t);
+  const scope='a'.repeat(12);
+  const values={proactiveInterestThreshold:8,continuationInterestThreshold:5,directInterestThreshold:5};
+  const data={interest:{values,defaults:values,editable:true},archiveGroups:[{scope,label:'群 A'}]};
+  const saved=[];
+  const render=interestPanel({async act(action,body){
+    saved.push([action,body]);
+    data.interest.byGroup={[scope]:body.next};
+    render(data);
+  }});
+  render(data);
+  const selector=$('gateScope');
+  selector.value=scope;
+  selector.onchange();
+  const input=$('proactiveInterestThreshold'),note=$('attentionNote');
+  input.value='4';input.oninput();
+  note.value='讨论新番时积极参与';note.oninput();
+  render(data);
+  assert.equal(input.value,'4');
+  assert.equal(selector.disabled,true);
+  const next={proactiveInterestThreshold:4,attentionNote:note.value};
+  await $('gateForm').onsubmit({preventDefault(){}});
+  assert.deepEqual(saved[0],['interest-settings',{scope,previous:{},next}]);
+  assert.equal($('gateSave').disabled,true);
+  $('gateDefault').onclick();
+  assert.equal(input.value,'8');
+  assert.equal(note.value,'');
+  await $('gateForm').onsubmit({preventDefault(){}});
+  assert.deepEqual(saved[1],['interest-settings',{scope,previous:next,next:{}}]);
+  render({...data,archiveGroups:[]});
+  assert.equal(selector.value,'');
+  assert.equal($('gateGroup').hidden,true);
+});
+
 function rebootPage(t, reload) {
   page(t);
   const dialog = $('restartPanel');

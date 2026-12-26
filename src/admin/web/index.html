@@ -93,6 +93,7 @@
       </section>
       <form class="card gateCard" id="gateForm" aria-labelledby="gateTitle">
         <div class="cardTitle"><h2 id="gateTitle">兴趣门控</h2><a href="#/interest" class="more" data-pages="overview">查看详情<i data-i="right"></i></a></div>
+        <label class="gateScope">应用范围<select id="gateScope"><option value="">全局默认</option></select></label>
         <div id="gateSliders">
           <div class="rangeRow">
             <label for="proactiveInterestThreshold">主动接话</label><output for="proactiveInterestThreshold" id="proactiveValue">—</output>
@@ -110,6 +111,11 @@
             <small id="directHint">低分仍交给主模型，可回应或婉拒</small>
           </div>
         </div>
+        <div id="gateGroup" hidden>
+          <label for="attentionNote">本群参与规则</label>
+          <textarea id="attentionNote" rows="3" maxlength="200" placeholder="例如，讨论动画时可以积极参与，比赛直播期间尽量旁听。"></textarea>
+          <small class="hint">仅门控模型可见，最多 200 字。规则影响接话意愿，无法变更权限。</small>
+        </div>
         <p id="gateNotice" class="warning" hidden role="status"></p>
         <div class="gateActions"><button type="button" id="gateDefault" disabled>恢复默认</button><button type="button" id="gateUndo" hidden>撤销</button>
           <button class="primary" id="gateSave" disabled>保存设置</button>
@@ -121,7 +127,8 @@
         <div class="rangeRow"><label for="sampleScore">试算兴趣分</label><output id="sampleValue" for="sampleScore"></output>
           <input id="sampleScore" type="range" min="0" max="10" step="0.5" value="6"></div>
         <div id="sampleResults" aria-live="polite"></div>
-        <p class="hint">群内单纯 @ 或点名只加 1 分，最多 10 分，单轮不叠加。续聊仍按降温后的分数判断。预计下一轮低于门槛时，机器人会自然收尾。设置对所有会话生效，保存后无需重启。</p>
+        <p class="hint">群内单纯 @ 或点名只加 1 分，最多 10 分，单轮不叠加。续聊仍按降温后的分数判断。预计下一轮低于门槛时，机器人会自然收尾。</p>
+        <p class="hint">先选择应用范围。单群只覆盖你调整过的项目，其余跟随全局。保存后下一轮生效，切换群聊前请先保存或撤销。</p>
       </section>
     </div>
     <section class="card" data-pages="interest" hidden>

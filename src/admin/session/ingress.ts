@@ -1,5 +1,5 @@
 import { parseCommand, redactConversation } from '../../harness/commands.js';
-import type { Message } from '../../harness/contracts.js';
+import { messageSchema, type Message } from '../../harness/contracts.js';
 import type { DrawingQueues } from '../../harness/drawings.js';
 import type { Harness } from '../../harness/harness.js';
 import type { SenderInfo, ImageSource } from '../../shared/channel.js';
@@ -33,14 +33,17 @@ export class MessageIngress {
     if (this.passiveIds.size > 2048) this.passiveIds.delete(this.passiveIds.values().next().value!);
   }
 
-  receive(host: Harness, message: Message, sources?: ImageSource[], sender?: SenderInfo, draining=false) {
+  receive(host: Harness, input: Message, sources?: ImageSource[], sender?: SenderInfo, draining=false) {
     const { access: policy, events, members, personality, profiles, media, drawings, ready } = this.options;
-    if (!host || message.isSelf) return;
-    const archivedImage = (reference?: string) => {
-      const images = this.options.archive.quote(message, reference)?.images;
-      return images?.length === 1 ? images[0] : undefined;
-    };
+    if (!host || input.isSelf) return;
     try {
+      // Commands, redaction and storage also run for messages that never
+      // reach Harness.receive. Apply transport defaults before any of them.
+      const message=messageSchema.parse(input);
+      const archivedImage = (reference?: string) => {
+        const images = this.options.archive.quote(message, reference)?.images;
+        return images?.length === 1 ? images[0] : undefined;
+      };
       const observing = policy.gateOnly(message.groupId);
       const active = !draining && ready() && (policy.managed
         ? policy.canRead(message.groupId)

@@ -37,6 +37,7 @@ test('first launch creates empty local settings without overwriting personal dat
   assert.equal(read('onebot.json').selfId, '');
   assert.deepEqual(read('comfyui.json').models, {});
   assert.equal(read('qq-network.json').proxy, 'direct');
+  assert.deepEqual(read('interest.local.json'),{byGroup:{}});
   assert.deepEqual(read('repeat.local.json'),{enabled:true,minMembers:2,cooldownSeconds:0,ignoredMembers:[],groups:{}});
   writeFileSync(join(dir,'repeat.local.json'),JSON.stringify({minMembers:3,cooldownSeconds:20}));
   assert.equal(loadConfig(config).repeat.minMembers,3);

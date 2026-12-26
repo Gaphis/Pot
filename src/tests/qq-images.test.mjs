@@ -639,11 +639,18 @@ test('QQ edits bind the current original or quoted drawing without registration,
   assert.deepEqual(jobs[2].referenceImage,png);
   assert.equal(downloads.length,1);
   await push('foreign','帮我改图',scene('idx4','sent-2'),'other');
+  assert.deepEqual(options.at(-1),[{source:0,reference:'missing'}]);
+  assert.equal(sent.at(-1).replyToId,'foreign');
   assert.match(sent.at(-1).segments[0].text,/原图/);
+  assert.equal(downloads.length,1);
+  await push('ambiguous','帮我改图',{attachments:[photo,{...photo,url:url+'-2'}]});
+  assert.deepEqual(options.at(-1),[{source:0,reference:'multiple'}]);
+  assert.equal(sent.at(-1).replyToId,'ambiguous');
+  assert.match(sent.at(-1).segments[0].text,/一张/);
   await push('many','/draw 变成蓝色',{attachments:[photo,{...photo,url:url+'-2'}]});
   assert.match(sent.at(-1).segments[0].text,/一张/);
   assert.equal(jobs.length,3);
-  assert.equal(downloads.length,1);
+  assert.equal(downloads.length,3); // Only the three attached images were fetched.
   assert.doesNotMatch(JSON.stringify(panel.snapshot()),/private-test-parameter|rkey=|base64,/);
 });
 

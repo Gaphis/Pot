@@ -17,6 +17,13 @@ export const decisionSchema = z.strictObject({
     .optional()
     .catch(undefined),
   defer: z.boolean().optional(),
+  context:z.object({
+    ambient:z.enum(['none','recent','extended']).optional(),
+    mention:z.boolean().optional(),
+    memory:z.boolean().optional(),
+    vision:z.boolean().optional(),
+  }).optional().catch(undefined),
+  needMentionContext:z.boolean().optional().catch(undefined),
   ...interestDecision.shape,
   needRag: z.boolean().default(false),
 });
@@ -25,6 +32,7 @@ export const answerSchema = z.strictObject({
   profileHints:hints,
 });
 const voluntary = z.union([answerSchema,z.strictObject({silent:z.literal(true)})]);
+const privateReply=z.union([answerSchema,z.strictObject({quiet:z.literal(true)}),z.strictObject({defer:z.literal(true)})]);
 
 export function mayStaySilent(input:TurnData) {
   return (input.kind==='batch' || input.kind==='direct') && !requiresAnswer(input) &&
@@ -33,6 +41,12 @@ export function mayStaySilent(input:TurnData) {
 }
 
 export function readMainAnswer(text:string,input:TurnData,finalAttempt=false):MainAnswer {
+  if (input.privateTurn && !input.followUp && !input.toolFeedback) {
+    const result=structured(text,privateReply,true);
+    if ('quiet' in result) return {text:'',silent:true};
+    if ('defer' in result) return input.privateTurn.canDefer ? {text:'',defer:true} : {text:'可以再说具体一点吗？'};
+    return result;
+  }
   const value=structured(text,voluntary,true);
   if (!('silent' in value)) return value;
   if (mayStaySilent(input)) return {text:'',silent:true};
@@ -42,7 +56,7 @@ export function readMainAnswer(text:string,input:TurnData,finalAttempt=false):Ma
     ? '这次没能整理出可靠的结果。' : '我没太明白，可以再说具体一点吗？'};
 }
 
-export type MainAnswer = z.infer<typeof answerSchema> & {silent?:true;tool?: import('../tools.js').Invocation<import('../tools/host.js').ToolHost>};
+export type MainAnswer = z.infer<typeof answerSchema> & {silent?:true;defer?:true;tool?: import('../tools.js').Invocation<import('../tools/host.js').ToolHost>};
 
 export function structured<T>(text: string, schema: z.ZodType<T>, main = false): T {
   let value: unknown;
