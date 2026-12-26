@@ -253,3 +253,23 @@ test('an accepted background task finishes with one short notice if the model be
   assert.match(sent[1].text,/模型暂时不可用/);
   assert.doesNotMatch(sent[1].text,/raw|BRIDGE_EXIT/);
 });
+
+test('only an addressed gate failure gets a rate-limited notice after all four attempts',async t=>{
+  const calls=[];
+  const {panel,sent,emit}=await managed(t,async req=>{
+    calls.push(req.role);
+    return {text:'{"reply":"invalid"}'};
+  });
+  emit('G','group',false);
+  await panel.live.flush();
+  assert.equal(sent.length,0);
+  assert.deepEqual(calls,Array(4).fill('interest'));
+  emit();
+  await panel.live.flush();
+  assert.equal(calls.length,8);
+  assert.equal(sent.length,1);
+  assert.match(sent[0].segments[0].text,/没处理好/);
+  emit();
+  await panel.live.flush();
+  assert.equal(sent.length,1);
+});

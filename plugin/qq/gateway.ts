@@ -7,7 +7,7 @@ import { references } from './references.js';
 import { safeText, transcript } from './transcript.js';
 import { normalizeFaces } from './faces.js';
 import { imageUrl,type QQImage } from './images.js';
-import { inputFormat,inputBytes,validDocument,type DocumentSource } from '../../shared/documents.js';
+import { attachmentName,inputFormat,inputBytes,validDocument,type DocumentSource } from '../../shared/documents.js';
 import { SingleFlight } from '../../network/single-flight.js';
 import { qqAgent } from '../../network/qq.js';
 import { BridgeError, ImageUploadRejected } from '../../shared/errors.js';
@@ -164,7 +164,7 @@ export function translate(appId: string, type: string, payload: unknown, voice?:
       attach(kind,raw.url,raw.size,path || undefined,quoted || item.message_type === 103);
       if (!path && !quoted && item.message_type!==103 && raw.url && attachments.length>previousCount &&
           !kind.startsWith('image') && (raw.size??0)<=inputBytes) {
-        const format=inputFormat(raw.filename??raw.file_name,kind);
+        const format=inputFormat(attachmentName(raw.filename,raw.file_name),kind);
         if (format) {
           try {
             documents.push({id:attachments.at(-1)!.id,format,url:imageUrl(raw.url).href,size:raw.size});

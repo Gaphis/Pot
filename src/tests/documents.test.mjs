@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { crc32, deflateRawSync } from 'node:zlib';
+import { pdf,zip } from './document-fixtures.mjs';
 import { readFileSync } from 'node:fs';
 import { SessionDocuments } from '../../bin/harness/documents/store.js';
 import { extractDocument } from '../../bin/harness/documents/extract.js';
@@ -25,45 +25,6 @@ const config=()=>{
   const {personaFile,...defaults}=JSON.parse(readFileSync(new URL('../../config/harness.defaults.json',import.meta.url)));
   return configSchema.parse({...defaults,persona:'offline',directWindowMs:0});
 };
-
-function pdf(text) {
-  const body='BT /F1 14 Tf 30 70 Td ('+text+') Tj ET';
-  const objects=[
-    '<< /Type /Catalog /Pages 2 0 R >>',
-    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>',
-    '<< /Length '+body.length+' >>\nstream\n'+body+'\nendstream',
-    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
-  ];
-  let data='%PDF-1.4\n';
-  const offsets=[];
-  for(const [i,object] of objects.entries()) {
-    offsets.push(String(data.length).padStart(10,'0')+' 00000 n ');
-    data+=(i+1)+' 0 obj\n'+object+'\nendobj\n';
-  }
-  const at=data.length;
-  return Buffer.from(data+'xref\n0 6\n0000000000 65535 f \n'+offsets.join('\n')+'\ntrailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n'+at+'\n%%EOF\n');
-}
-
-function zip(entries) {
-  const files=[],central=[];
-  let size=0;
-  for (const [name,body] of entries) {
-    const raw=Buffer.from(body),data=deflateRawSync(raw),key=Buffer.from(name);
-    const local=Buffer.alloc(30),index=Buffer.alloc(46);
-    local.writeUInt32LE(0x04034b50);local.writeUInt16LE(20,4);local.writeUInt16LE(8,8);
-    local.writeUInt32LE(crc32(raw),14);local.writeUInt32LE(data.length,18);
-    local.writeUInt32LE(raw.length,22);local.writeUInt16LE(key.length,26);
-    index.writeUInt32LE(0x02014b50);index.writeUInt16LE(20,4);local.copy(index,6,4,30);
-    index.writeUInt32LE(size,42);
-    files.push(local,key,data);central.push(index,key);
-    size+=local.length+key.length+data.length;
-  }
-  const end=Buffer.alloc(22);
-  end.writeUInt32LE(0x06054b50);end.writeUInt16LE(entries.length,8);end.writeUInt16LE(entries.length,10);
-  end.writeUInt32LE(Buffer.concat(central).length,12);end.writeUInt32LE(size,16);
-  return Buffer.concat([...files,...central,end]);
-}
 
 test('PDF and DOCX extract text in workers without rendering scripts, external references or deleted runs',async()=>{
   assert.match(await extractDocument(pdf('Pot fixture'),'pdf',signal(),1),/Pot fixture/);
@@ -306,4 +267,128 @@ test('OneBot file actions carry only allowed recipients and inline generated con
     assert.equal(payload.params.name,'notes.txt');
   }
   assert.throws(()=>encode(cfg,{groupId:'ob11:1:group:3',replyToId:'17',segments:[doc('notes.txt','hello')]}));
+});
+
+test('a quote can carry a new outer upload but never authorizes an embedded file or an unrelated earlier document',async t=>{
+  const store=new SessionDocuments(async()=>Buffer.from('current'));
+  t.after(()=>store.clear(()=>true));
+  const outer={id:'asset',kind:'file'},nested={id:'inside',kind:'file',quoted:true,path:'1'};
+  const quote=msg('quote',{replyToId:'prior',embedded:[{path:'1',kind:'quote',text:'旧问题'}],attachments:[outer,nested]});
+  store.observe(quote,[source,{...source,id:'inside'}]);
+  assert.deepEqual(store.options(quote,[quote]).map(d=>d.attachment),[0]);
+  const fresh=msg('new',{attachments:[outer]});
+  store.observe(fresh,[source]);
+  const last=msg('last',{replyToId:'someone-else'});
+  store.observe(last,[]);
+  const options=store.options(last,[fresh,last]);
+  assert.equal(options.length,1);
+  assert.equal(options[0].source,0);
+  assert.equal((await store.read(last,options[0].id,undefined,signal())).excerpt,'current');
+  store.withdraw(room,fresh.id);
+  await assert.rejects(store.read(last,options[0].id,undefined,signal()),{code:'QQ_DENIED'});
+  for(const m of [msg('other',{attachments:[outer],unresolvedQuote:true}),
+    msg('fwd',{attachments:[outer],embedded:[{kind:'forward',text:'转发'}]})]){
+    store.observe(m,[source]);assert.deepEqual(store.options(m,[m]),[]);
+  }
+});
+
+test('rejected document bytes are unavailable during review and absent from later tool choices',async t=>{
+  const entered=Promise.withResolvers(),release=Promise.withResolvers();
+  const {store,ask,tasks,sent,requests}=chat(t,data=>data.triggerIds[0]==='file'
+    ? tool('document_create',{title:'私有',content:'内部样本',format:'txt'})
+    : {text:'{"text":"没有文件"}'},{review:async text=>{
+      if (!text.includes('内部样本'))return 'allow';
+      entered.resolve();await release.promise;return 'privacy';
+    }});
+  const work=ask(msg('file'));
+  await entered.promise;
+  const current=msg('during');store.observe(current,[]);
+  const visible=store.options(current,[current]);
+  release.resolve();
+  await work;
+  assert.deepEqual(visible,[]);
+  assert.ok(tasks.some(t=>t.error==='OUTBOUND_BLOCKED'));
+  assert.equal(sent.length,0);
+  await ask(msg('after'));
+  const next=requests.filter(r=>r.role==='main').at(-1);
+  assert.equal(next.input.documents,undefined);
+  assert.ok(!next.tools.some(t=>['document_send','document_read'].includes(t.name)));
+});
+
+test('same-author @ and file supplement keep the outer request, first quote and checked attachment',async t=>{
+  const cfg={...config(),directWindowMs:3000};
+  const sent=[],seen=[];
+  const models=new ModelRouter(cfg,'deepseek',{deepseek:{async complete(req){
+    const data=JSON.parse(req.content);
+    if(req.role==='interest')return {text:JSON.stringify({reply:true,reason:'被点名',interestScore:10,focus:[0,1]})};
+    if(data.toolFeedback)return {text:'{"text":"看到了"}'};
+    seen.push(data);
+    return tool('document_read',{id:data.documents[0].id});
+  }}});
+  const host=new Harness(cfg,{models,documents:new SessionDocuments(async()=>Buffer.from('一份文档')),
+    output:{async send(reply){sent.push(reply);}}});
+  t.after(()=>host.stop());
+  host.receive(msg('ask',{text:'〔表情：滑稽〕读一下文档〔表情：滑稽〕'}),undefined,{reference:'question'});
+  host.receive(msg('attachment',{text:'',mentionedBot:false,attachments:[{id:'asset',kind:'file'}]}),undefined,
+    {reference:'supplement'},[source]);
+  await host.flush();
+  assert.equal(seen[0].documents[0].source,1);
+  assert.deepEqual(sent.map(r=>[r.replyToId,r.sequence,r.reference]),
+    [['attachment',1,'question'],['attachment',2,undefined]]);
+});
+
+test('CSV validates whole cells including quoted numbers and multiline data',()=>{
+  for (const cell of ['-','-24','"-3.50"','"hello, world"','"first\nsecond"','"a""b"'])
+    assert.equal(validDocument(doc('safe.csv','title,value\nrow,'+cell)),true,cell);
+  for (const cell of ['-1+2','"-1+2"','  +1','"=2"','"unterminated','-2 ignored'])
+    assert.equal(validDocument(doc('blocked.csv','title,value\nrow,'+cell)),false,cell);
+});
+
+test('a truncated document reports an incomplete search even when its last retained character was whitespace',async t=>{
+  const xml='<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'+
+    '<w:p><w:r><w:t>'+'a'.repeat(128*1024)+'</w:t></w:r></w:p><w:p><w:r><w:t>later</w:t></w:r></w:p></w:body></w:document>';
+  const file=zip([['word/document.xml',xml]]);
+  const store=new SessionDocuments(async()=>file);
+  t.after(()=>store.clear(()=>true));
+  const m=msg('file',{attachments:[{id:'asset',kind:'file'}]});
+  store.observe(m,[{...source,format:'docx'}]);
+  assert.deepEqual(await store.read(m,store.options(m,[m])[0].id,'later',signal()),{status:'not_found',truncated:true});
+});
+
+test('empty filename hints fall through and OneBot numeric size strings retain the file limit',()=>{
+  const base={id:'e',timestamp:new Date().toISOString(),group_openid:'G',author:{member_openid:'alice'},content:'请读'};
+  const event=translate('123','GROUP_MESSAGE_CREATE',{...base,attachments:[{filename:' ',file_name:'a.pdf',url}]});
+  assert.equal(event.sender.documents[0].format,'pdf');
+  const docs=[];
+  decode({selfId:'1',groups:['2'],friends:[]},{self_id:1,post_type:'message',message_type:'group',time:1,
+    user_id:3,group_id:2,message_id:8,message:[{type:'file',data:{name:'',file_name:'a.csv',url,file_size:'42'}},
+      {type:'file',data:{file:'a.pdf',url,size:String(inputBytes+1)}}]},docs);
+  assert.deepEqual(docs.map(d=>[d.format,d.size]),[['csv',42],['pdf',inputBytes+1]]);
+});
+
+test('OneBot unsupported file action on a local WebSocket results in one text fallback and no repeated upload',async t=>{
+  const {createRequire}=await import('node:module');
+  const {once}=await import('node:events');
+  const {OneBot}=await import('../../bin/plugin/onebot11/index.js');
+  const {WebSocket,WebSocketServer}=createRequire(new URL('../../bin/package.json',import.meta.url))('ws');
+  const server=new WebSocketServer({host:'127.0.0.1',port:0});
+  await once(server,'listening');
+  const connected=once(server,'connection');
+  const client=new WebSocket('ws://127.0.0.1:'+server.address().port);
+  await once(client,'open');
+  const [peer]=await connected;
+  t.after(()=>{client.terminate();peer.terminate();server.close();});
+  const frames=[];
+  peer.on('message',buf=>{
+    const frame=JSON.parse(buf.toString());
+    frames.push(frame);
+    const fail=frame.action==='upload_group_file';
+    peer.send(JSON.stringify({echo:frame.echo,status:fail?'failed':'ok',retcode:fail?1404:0}));
+  });
+  const adapter=OneBot.attach({selfId:'1',groups:['2'],friends:[]},client,()=>{});
+  const {ask}=chat(t,()=>tool('document_create',{title:'记录',content:'示例',format:'md'}),
+    {send:reply=>adapter.send(reply,signal())});
+  await ask(msg('44',{groupId:'ob11:1:group:2',userId:'3',text:'生成文档'}));
+  assert.deepEqual(frames.map(x=>x.action),['upload_group_file','send_group_msg']);
+  assert.match(frames[1].params.message[1].data.text,/平台没有接受文件上传/);
 });

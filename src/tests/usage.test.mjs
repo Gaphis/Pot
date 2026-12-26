@@ -215,3 +215,22 @@ test('network, missing credential and unknown model codes remain observable thro
   assert.deepEqual(meter.snapshot().recent.map(row=>row.failureCode),
     ['UNKNOWN_MODEL','NO_KEY','NETWORK_ERROR']);
 });
+
+test('gate issues are whitelisted, retry costs and prefix counters survive restart without raw diagnostics',async t=>{
+  const file=storage(t),meter=new UsageMeter(file);
+  meter.record({...sample({input:20,cacheRead:35,output:8},'interest',true),attempt:1,
+    failureCode:'INVALID_MODEL_OUTPUT',gateIssue:'focus',historyPrefix:{blocks:2,matched:0,settingsChanged:true}});
+  meter.record({...sample({input:10,cacheRead:20,output:2}),attempt:2,historyPrefix:{blocks:2,matched:2}});
+  meter.record({...sample(undefined,'interest',true),gateIssue:'untrusted diagnostic',failureCode:'unknown details'});
+  const {recent,session}=meter.snapshot();
+  assert.match(recent[2].gateIssue,/focus/);
+  assert.equal(recent[0].gateIssue,undefined);
+  assert.equal(session.interest.failed,2);
+  assert.equal(session.rows[0].failures[recent[2].gateIssue],1);
+  assert.equal(session.rows[0].failures.MODEL_ERROR,1);
+  assert.doesNotMatch(JSON.stringify({recent,session}),/untrusted diagnostic|unknown details/);
+  await meter.flush();
+  assert.doesNotMatch(readFileSync(file,'utf8'),/focus|diagnostic|INVALID_MODEL_OUTPUT|failures/);
+  const {interest}=new UsageMeter(file).snapshot().today;
+  assert.deepEqual([interest.prefixChecks,interest.prefixChanges,interest.retryTokens,interest.retryUncached],[2,1,32,10]);
+});

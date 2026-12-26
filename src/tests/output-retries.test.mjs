@@ -256,3 +256,39 @@ test('an empty compaction retries only the summary and folds history once',async
   assert.deepEqual(events.map(e=>e.role),['compact','compact','interest']);
   assert.equal(history.stats().compactions,1);
 });
+
+test('file hints and memory availability change only gate tail, null hints do not consume retry budget',async()=>{
+  const calls=[];
+  const {models,events}=router(async req=>{
+    calls.push(req);
+    return {text:'{"reply":true,"defer":null,"needRag":null,"focus":null}'};
+  });
+  const h=new GateHistory('interest');
+  for(const active of [false,true,false]){
+    const m=messageSchema.parse({...trigger('m'+calls.length),userId:'member'+calls.length,
+      attachments:active?[{id:'local',kind:'file'}]:[]});
+    h.append(m);
+    const result=await models.ask('interest',{kind:'direct',triggers:[m],gateHistory:h,ragEnabled:active,
+      researchEnabled:active,drawEnabled:active,scheduleEnabled:active},AbortSignal.timeout(1000));
+    assert.equal(result.decision.reply,true);
+    assert.equal(result.decision.needRag,false);
+  }
+  assert.deepEqual(events.map(e=>e.attempt),[1,1,1]);
+  assert.equal(new Set(calls.map(c=>c.system)).size,1);
+  assert.deepEqual(calls.map(c=>JSON.parse(c.content).gateOptions),[[],['memory','research','schedule','draw','document'],[]]);
+  for(const text of ['{"reply":null}','{"reply":true,"action":"send"}','{"reply":false,"focus":["1"]}'])
+    assert.throws(()=>readDecision(text),{code:'INVALID_MODEL_OUTPUT'});
+});
+
+test('bad history ranking retries only the constrained ranking step',async()=>{
+  const calls=[];
+  const {models}=router(async req=>{
+    calls.push(JSON.parse(req.content));
+    return {text:calls.length===1?'{"indexes":[9]}':'{"indexes":[1]}'};
+  });
+  const items=[{text:'一'},{text:'二'}];
+  const result=await models.rankHistory('二',items,1,AbortSignal.timeout(1000));
+  assert.deepEqual(result,[items[1]]);
+  assert.match(calls[1].outputRetry,/indexes/);
+  assert.deepEqual(calls[0].items,calls[1].items);
+});

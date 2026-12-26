@@ -117,14 +117,17 @@ export class InterestGate {
     const distant=canAnalyze && context.triggers.some(m=>m.mentionedBot && m.replyToId &&
       !context.recent?.slice(-8).some(r=>r.id===m.replyToId) && this.history.messages.get(m.groupId,m.replyToId));
     let pendingMention=distant ? this.ports.mentions?.start(last,allowed,context.triggers) : undefined;
+    turn.inference?.(true);
     const gate = await models
       .ask('interest', { ...context, gateHistory, imageOptions, recentTopics,attentionNote:policy.attentionNote }, signal, gateGroup)
       .catch(async(error) => {
+        turn.inference?.(false);
         pendingMention?.cancel?.();
         await notifyUnavailable(this.ports.notifyModelUnavailable,last,error,signal,
-          gateGroup===undefined && addressed(context.triggers));
+          gateGroup===undefined && addressed(context.triggers),true);
         throw error;
       });
+    turn.inference?.(false);
     const parsed = gate.decision ?? readDecision(gate.text);
     const result = {...parsed,needRag:!!context.ragEnabled && (parsed.context?.memory ?? parsed.needRag),
       imageQuery:parsed.context?.vision===false ? undefined : parsed.imageQuery ??
@@ -196,7 +199,7 @@ export class InterestGate {
     // turn now. Re-enter the foreground only to answer this original @.
     const snapshot = snapshotTurn(context, decision, recentRefs, sources);
     const selected: SelectedTurn = {
-      ...snapshot, access, repeated, last, suggest, allowed,
+      ...snapshot, access, repeated, last, suggest, allowed, inference:turn.inference,
       trackReply: message => interest.delivered(shortId(message.id, groupId)),
     };
     const respond = (signal: AbortSignal) => this.reply({

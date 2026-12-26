@@ -1,8 +1,9 @@
 import { prepareReply } from './capabilities.js';
+import { acceptsDocuments } from '../documents/store.js';
 import { LookupUpdates } from './lookup-updates.js';
 import { deliveredText, setFeedback } from './tool-results.js';
 import { BridgeError } from '../../shared/errors.js';
-import { isGroup } from '../../shared/channel.js';
+import { channelFor } from '../../shared/channel.js';
 import { readMainAnswer, type MainAnswer } from '../models/output.js';
 import type { ChatHost } from '../tools/host.js';
 import type { Segment } from '../contracts.js';
@@ -23,15 +24,17 @@ function quoteFor(turn:SelectedTurn, selectedId?:string, sequence?:1|2) {
   const {last, context:{triggers,kind}, decision, access}=turn;
   const target=selectedId ? triggers.find(m=>m.id===selectedId) : last;
   if (!target || target.isSelf || target.groupId!==last.groupId) return;
-  if (sequence===1) return access.get(target)?.reference;
-  if (!isGroup(target.groupId)) return;
+  const scope=channelFor(target.groupId).scopeKind;
+  if (scope==='private' || target.scopeKind==='private') return;
+  if (scope==='unknown') return sequence===1 ? access.get(target)?.reference : undefined;
   const directed=selectedId || target.mentionedBot || target.explicit || target.replyToId || target.unresolvedQuote ||
     decision.focus?.length || decision.continueFrom || ['直接请求','被点名','延续对话','群聊问句'].includes(decision.reason ?? '');
-  if (!directed && kind!=='direct') return;
+  if (!directed && kind!=='direct' && sequence!==1) return;
   if (!selectedId && kind==='direct') {
     // A quick supplement can follow the actual @ or quoted question.
-    const question=triggers.findLast((m,i)=>m.userId===target.userId && !m.isSelf &&
-      (decision.focus?.length ? decision.focus.includes(i) : m.mentionedBot || m.replyToId || m.unresolvedQuote));
+    const candidates=triggers.filter((m,i)=>m.userId===target.userId && !m.isSelf &&
+      (!decision.focus?.length || decision.focus.includes(i)));
+    const question=candidates.findLast(m=>m.mentionedBot || m.replyToId || m.unresolvedQuote) ?? candidates.at(-1);
     if (question) return access.get(question)?.reference;
   }
   return access.get(target)?.reference;
@@ -59,10 +62,9 @@ export class ChatReplies {
     prepareReply(turn,this.ports,this.delegations,this.drawing.queues);
     const sourceIds = context.triggers.map((m) => m.id);
     const updates=new LookupUpdates(context.triggers);
-    if (this.ports.documents && (last.explicit || last.mentionedBot || context.interest?.mode==='direct') &&
-        context.triggers.every(m=>!m.isSelf && !m.clipped && m.userId===last.userId &&
-          (!m.embedded?.length || (m.replyToId && m.embedded.every(row=>row.kind==='quote')))) &&
-        context.triggers.some(m=>m.text.trim() && !/^(@|〔.*〕)$/u.test(m.text.trim()))) {
+    if (this.ports.documents && (context.triggers.some(m=>m.explicit || m.mentionedBot) || context.interest?.mode==='direct') &&
+        context.triggers.every(m=>m.userId===last.userId && acceptsDocuments(m)) &&
+        context.triggers.some(m=>/[^@\s]/u.test(m.text.replace(/〔[^〔〕]*〕/gu,'')))) {
       context.documentEnabled=true;
       context.documentOptions=this.ports.documents.options(last,context.triggers);
     }
@@ -148,12 +150,15 @@ export class ChatReplies {
       await gather(signal);
     }
     let answer:MainAnswer;
+    turn.inference?.(true);
     try{answer=await askMain(history, signal);}
     catch(error){
+      turn.inference?.(false);
       await notifyUnavailable(this.ports.notifyModelUnavailable,last,error,signal,
         !context.triggers.every(m=>repeated(m)) && addressed(context.triggers,turn.decision.reason));
       throw error;
     }
+    turn.inference?.(false);
     if (!allowed() || context.triggers.every((m) => repeated(m))) return 'skipped';
     if (answer.silent) return 'skipped';
     if (answer.defer) {

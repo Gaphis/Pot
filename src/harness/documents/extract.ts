@@ -38,7 +38,7 @@ async function binaryText(bytes:Buffer,format:'pdf'|'docx',signal:AbortSignal,pa
   } finally {await worker?.terminate();active--;}
 }
 
-export async function extractDocument(bytes:Buffer,format:InputFormat,signal:AbortSignal,page?:number) {
+export async function extractDocumentText(bytes:Buffer,format:InputFormat,signal:AbortSignal,page?:number) {
   signal.throwIfAborted();
   if (!bytes.length || bytes.length>inputBytes) throw Error('Invalid size');
   const pdf=bytes.toString('ascii',0,5)==='%PDF-',zip=bytes.length>=4 && bytes.readUInt32LE(0)===0x04034b50;
@@ -48,5 +48,11 @@ export async function extractDocument(bytes:Buffer,format:InputFormat,signal:Abo
   const raw=format==='pdf'||format==='docx' ? await binaryText(bytes,format,signal,page) : decodeText(bytes);
   signal.throwIfAborted();
   if (format==='json') JSON.parse(raw);
-  return redactCredentials(raw).replace(/[\u202a-\u202e\u2066-\u2069]/gu,'').trim().slice(0,limit+1);
+  // The worker's extra character may itself be removed during cleanup.
+  const clean=redactCredentials(raw).replace(/[\u202a-\u202e\u2066-\u2069]/gu,'').trim();
+  return {text:clean.slice(0,limit),truncated:raw.length>limit || clean.length>limit};
+}
+
+export async function extractDocument(bytes:Buffer,format:InputFormat,signal:AbortSignal,page?:number) {
+  return (await extractDocumentText(bytes,format,signal,page)).text;
 }

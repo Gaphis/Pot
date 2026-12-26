@@ -1,3 +1,5 @@
+import { structured } from './models/output.js';
+import { BridgeError } from '../shared/errors.js';
 import { GroupSamples, type Sample } from './group-samples.js';
 import { randomUUID } from 'node:crypto';
 import { constants, closeSync, fstatSync, lstatSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -14,7 +16,7 @@ const entry = z.strictObject({
   category, text:z.string().trim().min(2).max(80).refine(value => !unsafe.test(value)),
   sources:z.array(z.int().nonnegative()).min(2).max(6),
 });
-const proposals = z.strictObject({items:z.array(entry).max(6)});
+const proposals = z.strictObject({items:z.array(z.unknown()).max(6)});
 type Item = z.infer<typeof entry>;
 export interface GroupWork { cursor:number; samples:Sample[]; content:string; more:boolean }
 
@@ -26,7 +28,13 @@ export const groupPrompt =
   '最多 6 项，每项 80 字以内。证据不足或与已有背景相同就省略，没有新内容输出 {"items":[]}。';
 
 export function parseGroupNotes(raw:string) {
-  return proposals.parse(JSON.parse(raw)).items;
+  const {items}=structured(raw,proposals);
+  const valid=items.flatMap(item=>{
+    const result=entry.safeParse(item);
+    return result.success ? [result.data] : [];
+  });
+  if (items.length && !valid.length) throw new BridgeError('INVALID_MODEL_OUTPUT','Invalid group notes.');
+  return valid;
 }
 
 // Only a projection is editable on disk. The source positions and processing

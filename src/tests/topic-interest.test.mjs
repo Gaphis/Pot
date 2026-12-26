@@ -199,6 +199,7 @@ test('Main can decline a passing group mention silently, but private and explici
   await turn('chat','感兴趣',10);
   assert.equal(main.length,1);
   assert.match(main[0].system,/silent/);
+  assert.equal(main[0].data.canStaySilent,true);
   assert.equal(tasks.at(-1).outcome,'skipped');
   assert.equal(sent.length,0);
   assert.ok(!bot.mainHistories.get(room).snapshot().rows.some(r=>JSON.parse(r).isSelf));
@@ -212,7 +213,8 @@ test('Main can decline a passing group mention silently, but private and explici
     const decision=await turn(id,reason,1,extra,{reply:false});
     assert.equal(decision.interest.lowInterest,true);
     assert.equal(decision.interest.mode,'direct');
-    assert.doesNotMatch(main.at(-1).system,/silent/);
+    assert.equal(main.at(-1).data.canStaySilent,undefined);
+    assert.equal(main.at(-1).system,main[0].system);
     assert.equal(tasks.at(-1).outcome,'replied');
     assert.equal(sent.at(-1).replyToId,id);
     assert.ok(sent.at(-1).segments[0].text.trim());

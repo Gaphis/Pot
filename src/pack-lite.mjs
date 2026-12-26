@@ -1,6 +1,6 @@
 // Assemble the portable host from the existing locked installation. No second npm install.
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 process.chdir(fileURLToPath(new URL('../', import.meta.url)));
@@ -16,7 +16,19 @@ try {
   writeFileSync(stage + '/bin/package.json', '{"private":true,"type":"module"}\n');
   // Zod uses the ESM export and ws loads a CommonJS implementation from its ESM wrapper.
   const wasm = ['@emnapi/runtime','tslib'].filter(name=>existsSync('bin/node_modules/'+name));
-  for (const dep of ['ws', 'zod', 'sharp', '@img', 'semver', 'detect-libc', ...wasm, '@mixmark-io/domino', 'silk-wasm', 'https-proxy-agent', 'agent-base', 'proxy-agent-negotiate', 'debug', 'ms',
+  // Include each installed document parser's runtime closure. PDF.js also
+  // uses an optional platform-specific canvas implementation on Node.
+  const parsers = new Set();
+  function include(name) {
+    if (parsers.has(name)) return;
+    parsers.add(name);
+    const pkg = JSON.parse(readFileSync('bin/node_modules/' + name + '/package.json','utf8'));
+    for (const child of Object.keys(pkg.dependencies ?? {})) include(child);
+    for (const child of Object.keys(pkg.optionalDependencies ?? {}))
+      if (existsSync('bin/node_modules/' + child + '/package.json')) include(child);
+  }
+  for (const root of ['saxes','yauzl','pdfjs-dist']) include(root);
+  for (const dep of [...parsers, 'ws', 'zod', 'sharp', '@img', 'semver', 'detect-libc', ...wasm, '@mixmark-io/domino', 'silk-wasm', 'https-proxy-agent', 'agent-base', 'proxy-agent-negotiate', 'debug', 'ms',
     '@tencent-connect/qqbot-connector', 'qrcode-terminal', 'uqr']) {
     const from = 'bin/node_modules/' + dep;
     cpSync(from, stage + '/' + from, {

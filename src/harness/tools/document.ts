@@ -12,22 +12,31 @@ function asFile(args:z.infer<typeof create>):DocumentSegment {
   return {type:'document',name:args.title+'.'+args.format,data:Buffer.from(args.content,'utf8')};
 }
 
-async function send(host:ChatHost,key:string,signal:AbortSignal):Promise<ToolOutcome> {
+async function send(host:ChatHost,file:string|DocumentSegment,signal:AbortSignal):Promise<ToolOutcome> {
   const {last}=host.turn;
   const store=host.documents!;
+  let key=typeof file==='string' ? file : undefined;
   const check=()=>{
     signal.throwIfAborted();
     if (!host.active()) throw new BridgeError('QQ_DENIED','Document tool revoked.');
     host.check('document_send',signal);
-    store.check(last,key);
+    if (key) store.check(last,key);
   };
   check();
   try {
-    await host.send([store.generated(last,key)],signal,undefined,undefined,check);
+    const outgoing=typeof file==='string' ? store.generated(last,file) : file;
+    await host.send([outgoing],signal,undefined,undefined,()=>{
+      check();
+      // Keep new bytes private to this invocation until outbound review passes.
+      key??=store.create(last,host.turn.context.triggers,outgoing);
+    });
   } catch(error) {
+    const code=error instanceof BridgeError ? error.code : undefined;
+    const cancelled=signal.aborted || code==='QQ_DENIED' || code==='CANCELLED';
+    if (key && (code==='OUTBOUND_BLOCKED' || (typeof file!=='string' && cancelled))) store.discard(last,key);
     // Never retry after an ambiguous final send. Only a rejected upload
     // or a known unsupported action can be replaced with a text notice.
-    if (!(error instanceof BridgeError) || error.code!=='DOCUMENT_UPLOAD') throw error;
+    if (code!=='DOCUMENT_UPLOAD') throw error;
     check();
     await host.send([{type:'text',text:'平台没有接受文件上传，文件还在本次会话里，可以稍后让我重发。'}],
       signal,undefined,undefined,check);
@@ -76,15 +85,19 @@ export function registerDocuments(tools:MainToolRegistry) {
       const host=chat(ctx.host),store=host.documents;
       if (!store) invalidTool();
       const {last,context}=host.turn;
-      const key=store.create(last,context.triggers,asFile(args));
-      if (args.send===false) return {kind:'deliver',segments:[{type:'text',text:'文件已暂存，一小时内可以在这里让我发给你。'}]};
+      const file=asFile(args);
+      if (args.send===false) {
+        store.create(last,context.triggers,file);
+        return {kind:'deliver',segments:[{type:'text',text:'文件已暂存，一小时内可以在这里让我发给你。'}]};
+      }
       try {host.check('document_send',ctx.signal);}
       catch(error) {
         ctx.signal.throwIfAborted();
         if (!ctx.allowed() || !host.active() || !(error instanceof BridgeError) || error.code!=='QQ_DENIED') throw error;
+        store.create(last,context.triggers,file);
         return {kind:'deliver',segments:[{type:'text',text:'文件已暂存，当前会话没有开启文件发送。'}]};
       }
-      return send(host,key,ctx.signal);
+      return send(host,file,ctx.signal);
     },
   });
   tools.register({

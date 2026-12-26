@@ -119,8 +119,10 @@ export class MessageIngress {
       if (active) {
         const prepare = policy.official ? media.prepare(host, sources, observing, views) : undefined;
         const access =
-          policy.official && policy.allowedReply(message.groupId) && (drawings.regularAvailable || sender?.replyIndex)
-            ? media.drawAccess(policy.official, host, message, sources, sender, digest)
+          policy.official && policy.allowedReply(message.groupId)
+            ? drawings.regularAvailable
+              ? media.drawAccess(true, host, message, sources, sender, digest)
+              : sender?.replyIndex ? {reference:sender.replyIndex, registered:()=>false, register:()=>false} : undefined
             : undefined;
         const result = host.receive(message, prepare, access,sender?.documents);
         if (result.status === 'duplicate') return;

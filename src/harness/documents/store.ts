@@ -3,7 +3,7 @@ import { BridgeError } from '../../shared/errors.js';
 import { channelFor,type Message } from '../../shared/channel.js';
 import { inputBytes,validDocument,type DocumentOption,type DocumentSegment,type DocumentSource } from '../../shared/documents.js';
 import { boundedText } from '../gate-summary.js';
-import { extractDocument } from './extract.js';
+import { extractDocumentText } from './extract.js';
 
 type Loader=(source:DocumentSource,signal:AbortSignal)=>Promise<Buffer>;
 type Entry={
@@ -12,6 +12,11 @@ type Entry={
 };
 const hour=3600000;
 const token=()=> 'd_'+randomBytes(12).toString('hex');
+
+export function acceptsDocuments(m:Message) {
+  return !m.isSelf && !m.clipped && !m.unresolvedQuote &&
+    (!m.embedded?.length || (!!m.replyToId && m.embedded.every(row=>row.kind==='quote')));
+}
 
 // Volatile and session-local. Incoming documents retain only the adapter's
 // opaque download handle. Generated content never becomes a filesystem path.
@@ -40,10 +45,9 @@ export class SessionDocuments {
   // Freeze the visible handles at arrival, so a delayed turn cannot select
   // a newer upload or a file belonging to another member.
   observe(m:Message,sources:readonly DocumentSource[]) {
-    if (m.isSelf || m.clipped || channelFor(m.groupId).scopeKind==='unknown') return;
+    if (!acceptsDocuments(m) || channelFor(m.groupId).scopeKind==='unknown') return;
     this.prune();
-    const items=m.embedded?.length ? [] : sources.slice(0,4);
-    for (const source of items) {
+    for (const source of sources.slice(0,4)) {
       const attachment=m.attachments.findIndex(a=>a.id===source.id && !a.path && !a.quoted);
       if (attachment<0 || (source.size??0)>inputBytes) continue;
       this.add({group:m.groupId,owner:m.userId,sourceIds:[m.id],original:{...source},
@@ -58,6 +62,17 @@ export class SessionDocuments {
     this.prune();
     const attached=triggers.some(t=>t.attachments.some(a=>!a.quoted && !a.path &&
       (a.kind==='file'||a.kind.startsWith('application/')||a.kind.startsWith('text/'))));
+    if (triggers.at(-1)!==m || !this.grants.has(m) ||
+        triggers.some(t=>t.groupId!==m.groupId || t.userId!==m.userId || !acceptsDocuments(t))) return [];
+    // Only carry forward files actually attached to these turns. A later
+    // quote must not hide a new upload or grant an unrelated older one.
+    if (attached) {
+      const ids=triggers.flatMap(t=>(this.grants.get(t)??[]).filter(id=>{
+        const e=this.entries.get(id);
+        return e?.original && e.sourceIds.includes(t.id);
+      }));
+      this.grants.set(m,[...new Set(ids)].slice(-8));
+    }
     return (this.grants.get(m)??[]).flatMap(id=>{
       const e=this.entries.get(id);
       if (!e || e.group!==m.groupId || e.owner!==m.userId) return [];
@@ -81,15 +96,15 @@ export class SessionDocuments {
     signal.throwIfAborted();
     const bytes=item.file?.data ?? await this.load(item.original!,signal);
     this.check(m,id);
-    const text=await extractDocument(bytes,item.option.format,signal,page);
+    const {text,truncated}=await extractDocumentText(bytes,item.option.format,signal,page);
     this.check(m,id);
-    if (!text) return {status:'no_text'};
+    if (!text) return {status:'no_text',truncated};
     const hit=query ? text.toLowerCase().indexOf(query.toLowerCase()) : 0;
-    if (hit<0) return {status:'not_found',truncated:text.length>128*1024};
+    if (hit<0) return {status:'not_found',truncated};
     let from=Math.max(0,hit-360);
     if (from && /[\udc00-\udfff]/.test(text[from]??'')) from--;
     const excerpt=boundedText(text.slice(from),6000);
-    return {status:'ok',format:item.option.format,page,excerpt,truncated:from>0 || excerpt.length<text.length};
+    return {status:'ok',format:item.option.format,page,excerpt,truncated:truncated || from>0 || excerpt.length<text.length};
   }
 
   create(m:Message,triggers:Message[],file:DocumentSegment) {
@@ -100,7 +115,12 @@ export class SessionDocuments {
       option:{id,generated:true,format:file.name.slice(dot+1) as DocumentOption['format'],
         size:file.data.length,title:file.name.slice(0,dot)}});
     this.grants.set(m,[...this.grants.get(m)??[],id]);
+    this.deliveries.set(file,this.entries.get(id)!);
     return id;
+  }
+
+  discard(m:Message,id:string) {
+    if (this.grants.get(m)?.includes(id) && this.entries.get(id)?.file) this.entries.delete(id);
   }
 
   generated(m:Message,id:string) {

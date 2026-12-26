@@ -29,7 +29,7 @@ export interface HarnessPorts {
   mentions?: MentionAgent;
   onlineSince?: () => number;
   output: OutputAdapter;
-  notifyModelUnavailable?:(message:Message,signal:AbortSignal)=>Promise<void>;
+  notifyModelUnavailable?:(message:Message,signal:AbortSignal,reason?:'gate-output')=>Promise<void>;
   voice?: VoiceProvider;
   stickers?: StickerProvider;
   documents?:import('./documents/store.js').SessionDocuments;
@@ -65,6 +65,7 @@ export interface HarnessPorts {
   profileEnabled?: (groupId: string) => boolean;
   profileHint?: (message: Message) => void;
   onTask?: (task: Task) => void;
+  onRepeatFailure?: (groupId:string) => void;
   onSkip?: (groupId: string, reason: 'QUEUE_FULL' | 'STALE_BATCH' | 'BATCH_LIMIT', count: number) => void;
   gateOnly?: (groupId: string) => string | undefined;
   personality?: (message: Message) => PersonalityPermit | undefined;
@@ -82,6 +83,7 @@ export type Prepare = (message: Message, signal: AbortSignal) => Promise<void>;
 export const maxWaiting = 32;
 
 export interface Turn {
+  inference?: (active:boolean)=>void;
   context: ContextInput;
   waitForMore?: () => boolean;
   access: ReadonlyMap<Message, DrawAccess>;

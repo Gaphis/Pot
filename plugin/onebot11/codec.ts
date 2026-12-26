@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { Message, Reply } from '../../shared/channel.js';
-import { inputFormat,validDocument,type DocumentSource } from '../../shared/documents.js';
+import { attachmentName,attachmentSize,inputFormat,validDocument,type DocumentSource } from '../../shared/documents.js';
 import { imageUrl } from '../qq/images.js';
 
 export const account = z.string().regex(/^[1-9]\d*$/).refine(id => Number.isSafeInteger(Number(id)));
@@ -79,11 +79,11 @@ export function decode(config: Settings, frame: unknown,documents?:DocumentSourc
       if (['image', 'record', 'audio', 'video', 'file', 'forward', 'face', 'sticker'].includes(type) && result.attachments.length < 32) {
         result.attachments.push({ id: m.message_id + '.' + index, kind: type });
         if (type==='file' && documents && typeof data.url==='string') {
-          const format=inputFormat(data.name??data.file_name??data.file,'file');
+          const format=inputFormat(attachmentName(data.name,data.file_name,data.file),'file');
           if (format) {
             try {
               documents.push({id:m.message_id+'.'+index,format,url:imageUrl(data.url).href,
-                size:typeof data.size==='number' ? data.size : undefined});
+                size:attachmentSize(data.size,data.file_size)});
             } catch { /* Never accept local protocol paths or arbitrary URLs. */ }
           }
         }

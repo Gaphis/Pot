@@ -78,6 +78,12 @@ export function readDecision(text: string, retries = 0) {
     const {ambient, ...rest} = value;
     if (ambientMode.safeParse(ambient).success) value = {...rest, context:{ambient}};
   }
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    // Explicit null is equivalent to omitting these optional hints. Never
+    // drop unrecognized keys or coerce reply, indexes or action choices.
+    const fields=value as Record<string,unknown>;
+    for (const name of ['focus','defer','needRag']) if (fields[name]===null) delete fields[name];
+  }
   const parsed = decisionSchema.safeParse(value);
   if (parsed.success) return parsed.data;
   const first = parsed.error.issues[0];

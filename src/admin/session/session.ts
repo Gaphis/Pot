@@ -260,6 +260,7 @@ export class ChatSession {
       onProgress: events.changed,
       onDecision: events.onDecision,
       onSkip: events.onSkip,
+      onRepeatFailure: group=>events.record('log','error',gateLabel(group)+' · 复读未确认发送，继续处理同批其他消息。'),
       onTask: task=>events.task(task),
       output,
       notifyModelUnavailable:this.notices.forSession(config,{

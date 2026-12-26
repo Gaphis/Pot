@@ -30,8 +30,8 @@ const html=readFileSync(new URL('../../bin/admin/web/index.html',import.meta.url
 
 // Exercise the shipped UI and markup with the existing offline DOM parser.
 // Only polyfill browser primitives that the parser does not implement.
-function page(t) {
-  const win=createWindow(html,'http://127.0.0.1:8787/');
+function page(t,source=html) {
+  const win=createWindow(source,'http://127.0.0.1:8787/');
   const globals={window:win,document:win.document,location:win.location,confirm:()=>true,navigator:{clipboard:{}}};
   for(const [key,value] of Object.entries(globals)){
     const old=Object.getOwnPropertyDescriptor(globalThis,key);
@@ -58,7 +58,7 @@ function page(t) {
   }
   proto.append ??= function(...nodes){for(const node of nodes)this.appendChild(node);};
   proto.replaceChildren ??= function(...nodes){this.textContent='';this.append(...nodes);};
-  for(const list of [$('modes').children,$('period').children,document.querySelectorAll('button')]){
+  for(const list of [$('modes')?.children,$('period')?.children,document.querySelectorAll('button')].filter(Boolean)){
     const listProto=Object.getPrototypeOf(list);
     listProto[Symbol.iterator] ??= Array.prototype[Symbol.iterator];
   }
@@ -375,6 +375,7 @@ test('role rows open the selected inline editor only on demand and never send it
   pi(data);overview(data);
   assert.equal(frame.hidden,false);
   const confirm=t.mock.method(globalThis,'confirm',()=>false);
+  assert.equal(pi.leaveRoles(),false);
   $('roleCancel').onclick();
   assert.equal(frame.hidden,false);
   confirm.mock.mockImplementation(()=>true);
@@ -383,6 +384,10 @@ test('role rows open the selected inline editor only on demand and never send it
   assert.equal($('roleList').hidden,false);
   assert.deepEqual(calls,[['/api/pi-session',{}],['/api/pi-session-close',{ticket:'role-ticket'}]]);
   await receive({source:child,origin,data:'pi-apply'});
+  await $('roleEdit').onclick();
+  assert.equal(pi.leaveRoles(),true);
+  assert.equal(frame.hasAttribute('src'),false);
+  assert.equal(calls.at(-1)[0],'/api/pi-session-close');
 });
 
 test('gate sliders keep unsaved changes across polls, preview locally and resolve conflicts before saving',async t=>{
@@ -643,6 +648,9 @@ test('usage shows history prefix, voice declarations and measured token shares a
   assert.match($('usageEvents').textContent,/失败，等待重试.*限流（RATE_LIMITED）.*HTTP 429.*2\.5 秒后重试/);
   assert.match($('usageEvents').textContent,/重试成功.*限流（RATE_LIMITED）.*第 2 次/);
   assert.match($('tokenLegend').textContent,/缓存读取 66%/);
+  assert.match($('roleUsage').textContent,/本次运行内 · 限流 × 1/);
+  assert.match($('roleUsage').textContent,/重试用量 12 · 非缓存输入 10/);
+  assert.match($('roleUsage').textContent,/指令或工具变化 1 \/ 2/);
   assert.equal($('tokenBar').children.length,3);
   $('period').querySelector('[data-range="session"]').onclick();
   assert.equal($('periodLabel').textContent,'本次运行');
@@ -1018,4 +1026,46 @@ test('paused models show a local reason and leave the existing reply grant revoc
   assert.match($('liveHint').textContent,/自动恢复/);
   render({...data,modelReady:true,allowSend:true,modelPauses:[]},false);
   assert.doesNotMatch($('liveHint').textContent,/限流|自动恢复/);
+});
+
+test('Pi assignment frame directly edits an inherited model, reports pending edits and locks while saving',async t=>{
+  const {runInNewContext}=await import('node:vm');
+  page(t,readFileSync(new URL('../../bin/bridge/web/index.html',import.meta.url),'utf8'));
+  window.Element.prototype.scrollIntoView??=()=>{};
+  const origin='http://127.0.0.1:8787',messages=[],calls=[];
+  const parent={postMessage(message,target){assert.equal(target,origin);messages.push(message);}};
+  let receive;
+  const frame={parent,addEventListener(name,handler){if(name==='message')receive=handler;}};
+  const routes={roles:['main','interest','mention'],agents:{},inheritFrom:{mention:'interest'},
+    defaultModel:{provider:'local',model:'a'},providers:[{id:'local',name:'Local',
+      models:['a','b'].map(id=>({id,levels:['low','high'],defaultLevel:'low'}))}]};
+  const pending=Promise.withResolvers();
+  const fetch=async(path,options)=>{
+    calls.push([path,JSON.parse(options.body)]);
+    if(path==='/agents')return Response.json(routes);
+    if(path==='/agents/save')return pending.promise;
+    throw Error('unexpected request');
+  };
+  runInNewContext(readFileSync(new URL('../../bin/bridge/web/auth.js',import.meta.url),'utf8'),
+    {window:frame,document,fetch,AbortSignal,structuredClone,confirm:()=>true});
+  const data={type:'pi-open',ticket:'fixture',current:{},view:'agents',role:'interest'};
+  await receive({origin,source:{},data});
+  assert.equal(calls.length,0);
+  await receive({origin,source:parent,data});
+  assert.equal($('agents').hidden,false);
+  assert.equal(document.querySelector('nav').hidden,true);
+  assert.equal($('agentApply').disabled,true);
+  const pick=$('model-interest');
+  assert.ok(pick,$('agentNote').textContent);
+  pick.value='b';
+  pick.onchange();
+  assert.equal($('provider-interest').value,'local');
+  assert.match($('model-mention').textContent,/local \/ b/);
+  assert.deepEqual(messages,['pi-ready','pi-dirty']);
+  const applying=$('agentApply').onclick();
+  assert.equal($('agents').inert,true);
+  assert.deepEqual(calls,[['/agents',{}],['/agents/save',{agents:{interest:{provider:'local',model:'b'}}}]]);
+  pending.resolve(Response.json({ok:true}));
+  await applying;
+  assert.equal(messages.at(-1),'pi-apply');
 });

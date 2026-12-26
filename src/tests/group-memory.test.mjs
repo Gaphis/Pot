@@ -39,7 +39,7 @@ test('room Markdown survives restart and manual edits during synthesis, only sup
   const {host,archive,file,push,calls}=setup(t,{respond:async role=>{
     if (role==='memory') {entered.resolve(); await release.promise;}
   }});
-  push(msg(1,'星图适合用来找星座'));
+  push(msg(1,'星图适合用来找星座',{timestamp:Date.now()-2*3600000}));
   await host.flush();
   assert.ok(existsSync(file));
   assert.equal(calls.filter(c=>c.role==='memory').length,0);
@@ -190,7 +190,7 @@ test('read-only groups do not generate or inject a shared profile',async t=>{
 test('a backlog of eligible group evidence drains in order and keeps each inference bounded',async t=>{
   const {archive,host,calls}=setup(t,{respond:role=>role==='memory'?{items:[]}:undefined});
   const expected=Array.from({length:100},(_,i)=>'观星地图样本'+i);
-  expected.forEach((text,i)=>archive.receive(msg(i+1,text,i%2 ? member : {})));
+  expected.forEach((text,i)=>archive.receive(msg(i+1,text,{timestamp:Date.now()-3*3600000,...(i%2 ? member : {})})));
   host.receive(msg(100,expected[99],member));
   await host.flush();
   const batches=calls.filter(c=>c.role==='memory').map(c=>c.data.messages);
@@ -252,4 +252,44 @@ test('old plaintext credentials cannot return through a quote, an archive tool o
     new AbortController().signal,async r=>r);
   assert.ok(result.items.some(item=>item.text.includes('凭据已移除')));
   assert.doesNotMatch(JSON.stringify(result),/ZZZZ/);
+});
+
+test('room synthesis waits for evidence or two hours and never publishes a withdrawn sample',async t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.now()});
+  const {host,archive,calls,push}=setup(t);
+  push(msg(1,'喜欢看流星'));
+  push(msg(2,'今天有流星雨',member));
+  await host.flush();
+  assert.equal(calls.filter(c=>c.role==='memory').length,0);
+  t.mock.timers.tick(2*3600000-1);
+  await host.flush();
+  assert.equal(calls.filter(c=>c.role==='memory').length,0);
+  t.mock.timers.tick(1);
+  await host.flush();
+  assert.equal(calls.filter(c=>c.role==='memory').length,1);
+  for(let i=3;i<15;i++)push(msg(i,'观测地点'+i,i%2?member:{}));
+  await host.flush();
+  assert.deepEqual(calls.filter(c=>c.role==='memory').map(c=>c.data.messages.length),[2,12]);
+  push(msg(15,'手绘星图'));
+  push(msg(16,'手绘月亮',member));
+  await host.flush();
+  archive.withdraw(groupId,'16');
+  host.withdraw(groupId,'16');
+  t.mock.timers.tick(2*3600000);
+  await host.flush();
+  assert.equal(calls.filter(c=>c.role==='memory').length,2);
+});
+
+test('group notes retry a broken envelope and keep only independently valid entries',async()=>{
+  const calls=[];
+  const models=new ModelRouter({...config,outputRetries:1},'deepseek',{deepseek:{
+    async complete(req){
+      calls.push(JSON.parse(req.content));
+      return {text:calls.length===1?'broken':'```json\n'+JSON.stringify({items:[proposal,{text:'bad'}]})+'\n```'};
+    },
+  }});
+  const notes=await models.refreshGroup('group','{"messages":[]}',AbortSignal.timeout(2000),()=>{});
+  assert.deepEqual(notes,[proposal]);
+  assert.match(calls[1].outputRetry,/items/);
+  assert.equal(calls.length,2);
 });

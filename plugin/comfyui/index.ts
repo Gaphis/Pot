@@ -12,6 +12,17 @@ import type {DrawingRequest} from '../../shared/drawing.js';
 import {parsePrompt,settings,workflow,type Profile,type Settings} from './workflow.js';
 import {ComfyMemory,type Call} from './memory.js';
 
+class ComfyHttpError extends Error {
+  constructor(readonly status:number) {super('ComfyUI request failed');}
+}
+
+function transientPoll(error:unknown) {
+  if (error instanceof ComfyHttpError) return error.status===408 || error.status===429 || error.status>=500;
+  if (error instanceof SyntaxError) return true;
+  return error instanceof Error && (['AbortError','TimeoutError'].includes(error.name) ||
+    ['ECONNRESET','ECONNREFUSED','EPIPE','ETIMEDOUT'].includes((error as NodeJS.ErrnoException).code ?? ''));
+}
+
 // Only access the operator's loopback service. Chat text cannot change the
 // target, select filesystem paths, inject nodes or override sampler settings.
 function transport(port:number):Call {
@@ -29,7 +40,7 @@ function transport(port:number):Call {
           chunks.push(chunk);
         });
         res.on('end',()=>{
-          if(res.statusCode!==200)reject(new Error('ComfyUI request failed'));
+          if(res.statusCode!==200)reject(new ComfyHttpError(res.statusCode ?? 0));
           else resolve(Buffer.concat(chunks));
         });
       });
@@ -114,12 +125,24 @@ export class ComfyEndpoint implements DrawingProvider {
 
   private async submit(prompt:ReturnType<typeof workflow>,abort:AbortSignal) {
     const id=randomUUID();
-    let finished=false;
+    let submitted=false,finished=false;
     try {
       const receipt=JSON.parse((await this.call('/prompt',abort,{prompt_id:id,prompt})).toString());
       if(receipt.prompt_id!==id)throw new Error('Mismatched ComfyUI job');
+      submitted=true;
+      let failures=0;
       for (;;) {
-        const entry=JSON.parse((await this.call('/history/'+id,abort)).toString())[id];
+        let entry;
+        try {
+          entry=JSON.parse((await this.call('/history/'+id,abort)).toString())[id];
+          failures=0;
+        } catch (error) {
+          abort.throwIfAborted();
+          if (!transientPoll(error)) throw error;
+          // Keep the same prompt ID and the original render deadline.
+          await delay(Math.min(5000,1000*++failures),undefined,{signal:abort});
+          continue;
+        }
         if(entry) {
           finished=true;
           if(entry.status?.status_str==='error')throw new Error('ComfyUI render failed');
@@ -139,7 +162,7 @@ export class ComfyEndpoint implements DrawingProvider {
         await delay(1000,undefined,{signal:abort});
       }
     } finally {
-      if(!finished && abort.aborted) {
+      if(!finished && (submitted || abort.aborted)) {
         // Never clear the global queue or interrupt a different client's job.
         const cleanup=AbortSignal.timeout(2000);
         await this.call('/queue',cleanup,{delete:[id]}).catch(()=>{});

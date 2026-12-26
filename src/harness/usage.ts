@@ -3,7 +3,7 @@ import { JsonWriter } from './json-writer.js';
 import { z } from 'zod';
 import { agentRole, modelSchema } from '../shared/model-contract.js';
 import { type TokenUsage, type TransportFailure } from '../shared/errors.js';
-import { safeAttempt, safeFailureCode, safeRetryDelay, safeTransport } from '../shared/model-diagnostics.js';
+import { gateIssues, safeAttempt, safeFailureCode, safeRetryDelay, safeTransport } from '../shared/model-diagnostics.js';
 import type { UsageEvent } from './models.js';
 
 const dayFormat = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' });
@@ -12,6 +12,8 @@ const counters = z.object({
   calls: count, failed: count, missing: count, retries:count.default(0),
   uncached: count, cacheRead: count, cacheWrite: count, unclassified: count,
   output: count, totalTokens: count,
+  retryTokens:count.default(0),retryUncached:count.default(0),
+  prefixChecks:count.default(0),prefixChanges:count.default(0),
 });
 const dimensions = z.object({
   role: agentRole,
@@ -27,6 +29,7 @@ type Row = z.infer<typeof row>;
 type Counts = z.infer<typeof counters>;
 type FailureSample = {
   failureCode?:string;
+  gateIssue?:string;
   transport?:TransportFailure;
   retryDelayMs?:number;
   retryCause?:string;
@@ -36,7 +39,7 @@ type Sample = Row & FailureSample & { time: number; durationMs: number; routing?
 
 function empty(): Counts {
   return { calls: 0, failed: 0, missing: 0, retries:0, uncached: 0, cacheRead: 0, cacheWrite: 0,
-    unclassified: 0, output: 0, totalTokens: 0 };
+    unclassified: 0, output: 0, totalTokens: 0, retryTokens:0, retryUncached:0, prefixChecks:0, prefixChanges:0 };
 }
 
 function increment(dest: Counts, delta: Counts) {
@@ -62,10 +65,12 @@ function summary<T extends Counts>(stats: T) {
   return { ...stats, inputTokens: known + stats.unclassified, hitRate: known ? stats.cacheRead / known : null };
 }
 
+// Diagnostic labels are scoped to the lifetime of the in-memory row.
+const reasons=new WeakMap<Row,Record<string,number>>();
 function report(rows: Row[]) {
   const total = empty();
   for (const item of rows) increment(total, item);
-  return { ...summary(total), rows: rows.map(item => summary(item)) };
+  return { ...summary(total), rows: rows.map(item => ({...summary(item),...(reasons.has(item) && {failures:{...reasons.get(item)}})})) };
 }
 export type UsageReport = ReturnType<typeof report>;
 
@@ -122,7 +127,19 @@ export class UsageMeter {
     this.revision++;
     const { role, task, gateGroup, target: { provider, model }, durationMs, usage, failed } = event;
     const delta = measure(usage, failed);
-    delta.retries=Number((event.attempt ?? 1)>1);
+    const attempt=safeAttempt(event.attempt);
+    const failureCode=safeFailureCode(event.failureCode);
+    const gateIssue=role==='interest' && failed && event.gateIssue && Object.hasOwn(gateIssues,event.gateIssue)
+      ? gateIssues[event.gateIssue] : undefined;
+    if ((attempt ?? 1)>1) {
+      delta.retries=1;
+      delta.retryTokens=delta.totalTokens;
+      delta.retryUncached=delta.uncached;
+    }
+    if (event.historyPrefix?.matched!=null) {
+      delta.prefixChecks=1;
+      delta.prefixChanges=Number(!!event.historyPrefix.settingsChanged);
+    }
     for (const rows of [this.session, this.data.today, this.data.all]) {
       let item = rows.find(r => r.role === role && r.task===task && r.provider === provider && r.model === model && r.gateGroup === gateGroup);
       if (!item) {
@@ -130,14 +147,18 @@ export class UsageMeter {
         rows.push(item);
       }
       increment(item, delta);
+      if (failed) {
+        const label=gateIssue ?? failureCode ?? 'MODEL_ERROR';
+        const counts=reasons.get(item) ?? {};
+        counts[label]=(counts[label] ?? 0)+1;
+        reasons.set(item,counts);
+      }
     }
-    const failureCode=safeFailureCode(event.failureCode);
     const retryCause=safeFailureCode(event.retryCause);
     const transport=safeTransport(event.transport);
     const retryDelayMs=safeRetryDelay(event.retryDelayMs);
-    const attempt=safeAttempt(event.attempt);
     this.recent.unshift({ time: Date.now(), role, task, routing:event.routing, provider, model, gateGroup, durationMs,
-      ...(failureCode && {failureCode}),
+      ...(failureCode && {failureCode}),...(gateIssue && {gateIssue}),
       ...(retryCause && {retryCause}),
       ...(transport && {transport}),...(retryDelayMs!==undefined && {retryDelayMs}),...(attempt && {attempt}),
       ...(event.historyPrefix && {historyPrefix:event.historyPrefix}),

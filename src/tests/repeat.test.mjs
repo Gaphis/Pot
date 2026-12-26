@@ -384,3 +384,18 @@ test('three-person image repeats require a complete chain of matching originals'
   await host.flush();
   assert.deepEqual(sent[0].sourceIds,['2','3','4']);
 });
+
+test('an uncertain repeat consumes its own run once and keeps an unrelated question in the batch',async t=>{
+  const failed=[],sends=[];
+  const {host,calls}=setup(t,{onRepeatFailure:group=>failed.push(group),output:{
+    async send(reply){sends.push(reply);throw Error('receipt unknown');},
+  }});
+  host.receive(post('1','c','明天几点见？'));
+  host.receive(post('2','a'));
+  host.receive(post('3','b'));
+  await host.flush();
+  assert.deepEqual(failed,[groupId]);
+  assert.equal(sends.length,1);
+  assert.ok(sends[0].repeat);
+  assert.deepEqual(calls.map(r=>JSON.parse(r.content).triggerIds),[['1']]);
+});

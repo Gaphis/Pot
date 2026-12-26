@@ -249,3 +249,24 @@ test('a Codex text block paired with a native sticker call survives JSONL as a s
   assert.equal(result.kind,'handled');
   assert.deepEqual(sent.map(segments=>segments.map(s=>s.type==='text' ? s.text : s.type)),[['真的服了🤦‍♂️','image']]);
 });
+
+test('gate history prefixes survive switching authors, memory eligibility and new file attachments',async()=>{
+  const {router,calls,meter}=setup();
+  const h=new GateHistory('interest');
+  for(let n=0;n<120;n++) h.append(row(n,'今晚的讨论会还在原来的教室吗？'));
+  for(let n=0;n<10;n++){
+    const current=row(n+120,'今天的活动呢？',{userId:'member'+n%2,
+      attachments:n%3===2?[{id:'file',kind:'file'}]:[]});
+    h.append(current);
+    await router.ask('interest',{kind:'batch',triggers:[current],gateHistory:h,
+      profileEnabled:true,detailEnabled:true,ragEnabled:n%2===1},AbortSignal.timeout(1000));
+  }
+  assert.equal(calls.length,10);
+  const {session,recent}=meter.snapshot();
+  assert.equal(session.interest.prefixChanges,0);
+  assert.equal(session.interest.prefixChecks,9);
+  for(const {historyPrefix:prefix} of recent.slice(0,-1)){
+    assert.ok(prefix.blocks>0);
+    assert.equal(prefix.matched,prefix.blocks);
+  }
+});

@@ -146,6 +146,8 @@ async function local(t,mode='ok',name='anima') {
     }
     if(req.url.startsWith('/history/')){
       const id=req.url.split('/').at(-1);
+      if (mode==='transient' && requests.filter(r=>r.path===req.url).length===1) return res.writeHead(503).end();
+      if (mode==='denied') return res.writeHead(403).end();
       return send(mode==='wait'?{}:{[id]:{status:{status_str:'success'},outputs:{
         14:{images:[{filename:'local.png',type:'temp',subfolder:''}]},
       }}});
@@ -435,4 +437,19 @@ test('manual maintenance cannot overlap the named lane and leaves the regular la
   const pending=queues.offer({model:'anima',groupId:'qq:bot:g:1',userId:'u'},()=>true,async()=>{});
   assert.equal(queues.releaseMemory('vram'),false);
   pending.cancel();
+});
+
+test('a temporary ComfyUI history failure only repeats the read, while rejection cleans up its own job',async t=>{
+  for (const mode of ['transient','denied']) {
+    const {bot,submit,requests,sent}=await local(t,mode);
+    submit(1,'1024x1024 sunset');
+    await bot.flush();
+    const jobs=requests.filter(r=>r.path==='/prompt');
+    assert.equal(jobs.length,1);
+    const id=jobs[0].body.prompt_id;
+    assert.equal(requests.filter(r=>r.path==='/history/'+id).length,mode==='transient'?2:1);
+    assert.equal(sent[1].segments[0].type,mode==='transient'?'image':'text');
+    assert.deepEqual(requests.filter(r=>r.path==='/queue' && r.body).map(r=>r.body),mode==='denied'?[{delete:[id]}]:[]);
+    assert.deepEqual(requests.filter(r=>r.path==='/interrupt').map(r=>r.body),mode==='denied'?[{prompt_id:id}]:[]);
+  }
 });

@@ -46,6 +46,13 @@ export class Scheduler {
     return this.queues.command.length + this.queues.direct.length + this.queues.batch.length + this.queues.memory.length;
   }
 
+  pendingIn(group:string) {
+    let count=0;
+    for (const queue of Object.values(this.queues)) for (const entry of queue)
+      if (entry.task.groupId===group) count++;
+    return count;
+  }
+
   get busy() { return !!(this.active.size || this.pendingCount || this.preparations.size); }
 
   cancelAll(matches: (groupId: string) => boolean = () => true) {

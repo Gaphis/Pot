@@ -83,5 +83,5 @@ setupNavigation(client, page => {
   if (page === 'sessions') void client.poll();
   pages[page]?.(latest);
   overview(latest);
-});
+}, page => page !== 'models' || pi.leaveRoles());
 client.start();

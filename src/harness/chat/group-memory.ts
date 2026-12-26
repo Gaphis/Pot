@@ -6,8 +6,12 @@ import { maxWaiting, type HarnessPorts } from '../ports.js';
 import type { Scheduler } from '../scheduler.js';
 import { permitted, type ToolPolicy } from '../tools.js';
 
+const minimumBatch=12;
+const maximumWaitMs=2*60*60*1000;
+
 // Background synthesis is independent of personal profiles and their mention quota.
 export class GroupMemory {
+  private readonly timers = new Map<string,NodeJS.Timeout>();
   private readonly jobs = new Map<string, {id: string; pending: boolean}>();
 
   constructor(
@@ -31,6 +35,14 @@ export class GroupMemory {
     if (job) this.queue.cancel(job.id);
   }
 
+  cancel(matches:(group:string)=>boolean) {
+    for (const [group,job] of this.jobs) if (matches(group)) job.pending=false;
+    for (const [group,timer] of this.timers) if (matches(group)) {
+      clearTimeout(timer);
+      this.timers.delete(group);
+    }
+  }
+
   update(group:string) {
     const {archive,models}=this.ports;
     if (!archive || !this.allowed(group) || this.queue.pendingCount>=maxWaiting) return;
@@ -43,7 +55,25 @@ export class GroupMemory {
     // No synthetic task for an empty or single-speaker tail. The CLI
     // observes task completions, and a scheduled read must recheck evidence
     // after any wait behind other jobs in this room.
-    if (!ready() || !archive.prepareGroup(group)) return;
+    if (!ready()) return;
+    const batch=archive.prepareGroup(group);
+    if (!batch) return;
+    // Small multi-speaker exchanges often contain no common conclusion.
+    // Keep the archive cursor in place until more evidence or a fixed age.
+    clearTimeout(this.timers.get(group));
+    this.timers.delete(group);
+    if (batch!=='continue' && !batch.more && batch.samples.length<minimumBatch) {
+      const now=Date.now();
+      const oldest=Math.min(now,...batch.samples.map(s=>s.at));
+      const wait=oldest+maximumWaitMs-now;
+      if (wait>0) {
+        this.timers.set(group,setTimeout(()=>{
+          this.timers.delete(group);
+          this.update(group);
+        },wait).unref());
+        return;
+      }
+    }
     const {id,done}=this.queue.schedule('memory',group,[],async signal=>{
       const check=()=>{
         signal.throwIfAborted();

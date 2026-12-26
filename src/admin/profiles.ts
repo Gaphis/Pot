@@ -10,22 +10,26 @@ import { memberKey } from './members.js';
 import { sourceKey } from '../shared/storage.js';
 import { GroupProfiles,type Work } from './profile-store.js';
 
+function profileRequest(text:string) {
+  return text.replace(/<@!?[a-zA-Z0-9_-]+>/g,'').replace(/\s+/gu,'')
+    .replace(/[。！!]+$/u,'').replace(/^(?:请|麻烦|帮我|帮忙)+/u,'');
+}
+const refreshCommand=/^\/?(?:(?:刷新|更新|重建|重新生成)(?:一下)?(?:我的?|自己的?)?(?:成员|个人)?画像|画像(?:刷新|更新)|profile(?:refresh)?)$/iu;
 export function isProfileCommand(text:string) {
-  const clean=text.replace(/<@!?[a-zA-Z0-9_-]+>/g,' ').trim();
-  if (/^\/?profile\b/iu.test(clean)) return true;
-  if (readsProfile(clean) && !/删除|清除|纠正|修改/u.test(clean)) return false;
-  if (/(?:刷新|更新|重建|重新生成|修改|纠正|删除|清除|生成).{0,20}(?:画像|个人档案)|画像.{0,10}(?:刷新|更新|重建|删除|纠正)/u.test(clean)) return true;
-  const request=clean.replace(/^(?:请帮我|请|麻烦|帮我)\s*/u,'');
-  return /^(?:记住|记一下|忘掉|忘记)\s*(?:我的?)?(?:个人档案|画像)|^忘记我[。！!]*$/u.test(request);
+  const request=profileRequest(text);
+  // Reserve management requests, never unrelated sentences about portraits.
+  return refreshCommand.test(request) ||
+    /^\/?(?:(?:刷新|更新|重建|重新生成|生成|修改|纠正|删除|清除)(?:一下)?(?:我的?|自己的?)?(?:成员|个人)?(?:画像|个人档案)|画像(?:重建|删除|纠正))$/u.test(request) ||
+    /^(?:记住|记一下|忘掉|忘记)(?:我的?)?(?:个人档案|画像)|^忘记我$/u.test(request);
 }
 export function refreshTarget(m:Message,sender?:QQSender) {
   if(!/^qq:[^:]+:group:/.test(m.groupId) || (sender?.role!=='admin' && sender?.role!=='owner') ||
     m.embedded?.length || m.clipped || sender.refs?.parent || sender.ambiguousTarget || m.replyToId || m.unresolvedQuote)return;
-  const clean=m.text.replace(/<@!?[a-zA-Z0-9_-]+>/g,' ').replace(/\s/g,'').replace(/[。！!]$/,'');
+  const clean=profileRequest(m.text);
   const targets=sender.targets??[];
   if(targets.length>1 || /<@all>|@/i.test(clean))return;
-  if(!/^(?:请|帮我|请帮我)?\/?(?:(?:刷新|更新|重建|重新生成)(?:一下)?(?:我的?)?(?:成员|个人)?画像|画像(?:刷新|更新)|profile(?:refresh)?)$/i.test(clean))return;
-  if(targets.length===1)return /我的?画像/.test(clean)?undefined:targets[0];
+  if(!refreshCommand.test(clean))return;
+  if(targets.length===1)return /我|自己/u.test(clean)?undefined:targets[0];
   return m.userId;
 }
 

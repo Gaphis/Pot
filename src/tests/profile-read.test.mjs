@@ -244,3 +244,10 @@ test('only published communication hints reach Main and a copied guide never bec
     assert.doesNotMatch(protectProfileReply(text,result),/咖啡|温和|鼓励|guidance/);
   assert.equal(protectProfileReply('看过啦',result),'看过啦');
 });
+
+test('portrait drawings and game updates pass through to chat while explicit profile requests remain reserved',()=>{
+  for(const text of ['帮我生成一张李白的画像','游戏更新了角色画像','那个画像明天才更新','profile 这个词怎么翻译'])
+    assert.equal(isProfileCommand(text),false,text);
+  for(const text of ['<@900> 请帮我刷新一下我的画像！','/profile refresh','删除我的画像','忘记我。'])
+    assert.equal(isProfileCommand(text),true,text);
+});

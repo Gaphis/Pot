@@ -33,6 +33,7 @@ export function usagePanel({ scopeTitle }) {
     else if((row.attempt??1)>1 || row.retryCause)parts.push('重试成功');
     const code=row.failureCode ?? row.retryCause;
     if(code && failureCodes[code])parts.push(failureCodes[code]+'（'+code+'）');
+    if(row.gateIssue)parts.push(row.gateIssue);
     if(row.transport?.kind && failureKinds[row.transport.kind])parts.push(failureKinds[row.transport.kind]);
     if(Number.isInteger(row.transport?.status))parts.push('HTTP '+row.transport.status);
     if((row.attempt??1)>1)parts.push('第 '+row.attempt+' 次');
@@ -96,7 +97,15 @@ export function usagePanel({ scopeTitle }) {
         name.append(element('small', row.voiceDeclared ? '已携带语音工具' : '请求缺少语音工具', row.voiceDeclared ? '' : 'error'));
       const failure=recent && failureText(row);
       if(failure)name.append(element('small',failure,row.failed ? 'error' : 'positive'));
+      if (!recent && row.failed) {
+        name.append(element('small','失败尝试 '+number.format(row.failed)+' 次','error'));
+        const reasons=Object.entries(row.failures ?? {}).map(([code,n])=>(failureCodes[code] ?? code)+' × '+n);
+        if (reasons.length) name.append(element('small','本次运行内 · '+reasons.join('、')));
+      }
       if (row.retries) name.append(element('small', recent ? '重试' : '含重试 ' + row.retries + ' 次'));
+      if (!recent && row.retryTokens) name.append(element('small','重试用量 '+number.format(row.retryTokens)+
+        ' · 非缓存输入 '+number.format(row.retryUncached)));
+      if (!recent && row.prefixChecks) name.append(element('small','指令或工具变化 '+row.prefixChanges+' / '+row.prefixChecks+' 次对比'));
       const values = [
         recent ? row.durationMs + ' ms' : number.format(row.calls),
         data.uncached,

@@ -6,6 +6,7 @@ import { beijing } from './timing.js';
 import type { Config, Evidence, Message, Role } from './contracts.js';
 import type { TurnData } from './turn-data.js';
 import { voiceTurn } from './voice-tool.js';
+import { mayStaySilent } from './models/output.js';
 import { systemPrompt } from './models/prompts.js';
 
 export { answerSchema, decisionSchema, structured } from './models/output.js';
@@ -67,6 +68,16 @@ function profileExcerpt(raw: string | undefined, budget: number) {
 export function buildContext(config: Config, role: Role, input: ContextInput, output = 0) {
   const timeline = role === 'interest' ? input.gateHistory : role === 'main' ? input.mainHistory : undefined;
   const system = systemPrompt(config, role, input, !!timeline);
+  // Per-turn availability belongs after the reusable history. Gate decisions
+  // are still checked against the real capability flags before any lookup.
+  const gateOptions = role === 'interest' ? [
+    input.ragEnabled && 'memory',
+    input.researchEnabled && 'research',
+    input.scheduleEnabled && 'schedule',
+    input.drawEnabled && 'draw',
+    input.triggers.some(m=>m.attachments.some(a=>!a.path && !a.quoted &&
+      (a.kind==='file' || a.kind.startsWith('application/') || a.kind.startsWith('text/')))) && 'document',
+  ].filter(Boolean) : undefined;
   if (timeline) {
     const main = role === 'main';
     const day = input.webEnabled || input.researchEnabled ? today() : undefined;
@@ -76,6 +87,7 @@ export function buildContext(config: Config, role: Role, input: ContextInput, ou
           ...shared,
           today: day,
           interest: input.interest,
+          canStaySilent:mayStaySilent(input) || undefined,
           privateTurn:input.followUp ? undefined : input.privateTurn,
           profileTarget:input.profileMention ? 'mentioned' : undefined,
           stickerMoods: input.stickerMoods,
@@ -125,7 +137,7 @@ export function buildContext(config: Config, role: Role, input: ContextInput, ou
     }
     const tail = main
       ? extra
-      : { ...shared, canDefer: input.canDefer, imageOptions: input.imageOptions, recentTopics: input.recentTopics, today: day };
+      : { ...shared, gateOptions, canDefer: input.canDefer, imageOptions: input.imageOptions, recentTopics: input.recentTopics, today: day };
     return timeline.prepare(
       system,
       input.kind,
@@ -146,6 +158,7 @@ export function buildContext(config: Config, role: Role, input: ContextInput, ou
   const main = role === 'main';
   const data = {
     kind: input.kind,
+    gateOptions,
     canDefer: role === 'interest' ? input.canDefer : undefined,
     interest: main ? input.interest : undefined,
     lookupOffer: main ? input.lookupOffer : undefined,

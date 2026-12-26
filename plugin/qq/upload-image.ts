@@ -10,7 +10,7 @@ export async function compatibleImage(bytes: Buffer, signal: AbortSignal) {
   const meta = await sharp(bytes, options).metadata();
   signal.throwIfAborted();
   const pages = meta.pages ?? 1;
-  if (pages > 160 || meta.width * meta.height * pages > limitInputPixels) return;
+  if (!meta.width || !meta.height || pages > 160 || meta.width * meta.height * pages > limitInputPixels) return;
   if (pages > 1) {
     const animation = await sharp(bytes, {...options, animated:true}).timeout({seconds:5})
       .gif({effort:2}).toBuffer();

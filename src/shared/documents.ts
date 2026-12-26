@@ -30,6 +30,39 @@ export function inputFormat(name:unknown,kind:string) {
 export const documentTitle=z.string().min(1).max(48).regex(/^[\p{L}\p{N}][\p{L}\p{N} _-]*$/u)
   .refine(s=>!containsCredentials(s) && !/^(?:con|prn|aux|nul|com\d|lpt\d)$/i.test(s.trim()));
 
+export function attachmentName(...names:unknown[]) {
+  return names.find((name):name is string=>typeof name==='string' && !!name.trim())?.trim();
+}
+
+export function attachmentSize(...sizes:unknown[]) {
+  for (const value of sizes) {
+    const size=typeof value==='string' && /^\d+$/u.test(value.trim()) ? Number(value) : value;
+    if (typeof size==='number' && Number.isSafeInteger(size) && size>=0) return size;
+  }
+}
+
+// Parse cell boundaries before checking the whole value, including quoted
+// fields and doubled quotes. Reject ambiguous or unterminated quoting.
+function safeCsv(text:string) {
+  let cell='',quoted=false,closed=false;
+  for (let i=0;i<=text.length;i++) {
+    const c=text[i];
+    if (quoted) {
+      if (c==='"' && text[i+1]==='"') {cell+='"';i++;}
+      else if (c==='"') {quoted=false;closed=true;}
+      else if (c===undefined) return false;
+      else cell+=c;
+    } else if (c===undefined || /[,;\t\r\n]/u.test(c)) {
+      const value=cell.trim().replace(/^['"\s]+/u,'');
+      if (/^[=+@＝＋＠]/u.test(value) || (/^[-－]/u.test(value) && !/^-(?:\d+(?:\.\d+)?)?$/u.test(value))) return false;
+      cell='';closed=false;
+    } else if (c==='"' && !closed && !cell.trim()) quoted=true;
+    else if (c==='"' || (closed && c.trim())) return false;
+    else cell+=c;
+  }
+  return true;
+}
+
 export function validDocument(file:DocumentSegment) {
   const dot=file.name.lastIndexOf('.');
   const format=file.name.slice(dot+1);
@@ -42,6 +75,6 @@ export function validDocument(file:DocumentSegment) {
     try { JSON.parse(text); } catch { return false; }
   }
   // Spreadsheet programs can evaluate cells beginning with a formula.
-  if (format==='csv' && /(?:^|[,;\t\r\n])[\s"']*(?:[=+@]|-(?!\d))/u.test(text)) return false;
+  if (format==='csv' && !safeCsv(text)) return false;
   return true;
 }

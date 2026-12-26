@@ -144,3 +144,43 @@ test('a cancellation just after confirmed delivery cannot turn a reply into a ca
   assert.equal(terminal.state,'completed');
   assert.equal(terminal.outcome,'replied');
 });
+
+test('one busy group cannot consume every admission slot',async()=>{
+  const {host,skips,sent}=fixture();
+  const group='ob11:1:group:10';
+  for(let i=0;i<16;i++) assert.equal(host.receive(direct(group,i)).status,'queued');
+  assert.equal(host.receive(direct(group,16)).status,'overloaded');
+  assert.ok(host.messages.get(group,'16'));
+  assert.equal(host.receive(direct('ob11:1:group:20',17)).status,'queued');
+  await host.flush();
+  assert.ok(sent.some(x=>x.replyToId==='17'));
+  assert.deepEqual(skips,[[group,'QUEUE_FULL',1]]);
+});
+
+test('an unrelated recall rebuilds one clean gate or Main turn, never a delivery or a revoked source',async()=>{
+  for(const stage of ['interest','main','sending','source']){
+    const group='ob11:1:group:10',started=Promise.withResolvers(),done=Promise.withResolvers(),sent=[],calls=[];
+    let blocked=false;
+    const hold=async()=>{blocked=true;started.resolve();await done.promise;};
+    const models=new ModelRouter(defaults,'deepseek',{deepseek:{async complete(req){
+      const data=JSON.parse(req.content);
+      if(data.triggerIds[0]==='old')return gate(false,'普通闲聊');
+      calls.push(req.content);
+      if(!blocked && (stage===req.role || stage==='source'))await hold();
+      return req.role==='interest'?gate(true,'直接请求'):answer('ok');
+    }}});
+    const host=new Harness(defaults,{models,output:{async send(reply){
+      sent.push(reply);if(stage==='sending')await hold();
+    }}});
+    host.receive(message(group,'old',{text:'removed-text',userId:'a'}));await host.flush();
+    host.receive(direct(group,'current'));
+    await started.promise;
+    host.withdraw(group,stage==='source'?'current':'old');
+    const previous=calls.length;
+    done.resolve();await host.flush();
+    assert.equal(sent.length,stage==='source'?0:1,stage);
+    assert.equal(calls.length-previous,['interest','main'].includes(stage)?2:0,stage);
+    assert.doesNotMatch(calls.slice(previous).join(''),/removed-text/);
+    await host.stop();
+  }
+});

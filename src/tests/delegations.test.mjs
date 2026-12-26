@@ -245,3 +245,11 @@ test('recall cancels a delegated source, ignores unrelated notices and preserves
     assert.ok(!calls.some(c=>c.id==='later'));
     assert.doesNotMatch(JSON.stringify(host.gateHistories.get('room').snapshot()),/问题web-target|问题later/);
   });
+
+test('private lookup receipts never quote a group-style index',async()=>{
+  const {host,sent}=fixture({research:async()=>({status:'empty',sources:[]})});
+  host.receive(message('web',{groupId:'qq:123:friend:one',explicit:true}),undefined,{reference:'private-ref'});
+  await host.flush();
+  assert.deepEqual(sent.map(r=>[r.sequence,r.reference]),[[1,undefined],[2,undefined]]);
+  await host.stop();
+});

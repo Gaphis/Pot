@@ -25,6 +25,12 @@ export class Supplements {
 
   get size() { return this.windows.size; }
 
+  pendingIn(group:string) {
+    let count=0;
+    for (const window of this.windows.values()) if (window.items[0]?.message.groupId===group) count++;
+    return count;
+  }
+
   private take(id: string) {
     const window = this.windows.get(id);
     if (window) {

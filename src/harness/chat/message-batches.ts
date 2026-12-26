@@ -1,3 +1,5 @@
+import { BridgeError } from '../../shared/errors.js';
+import { isGroup } from '../../shared/channel.js';
 import { Supplements } from './supplements.js';
 import { permitted } from '../tools.js';
 import type { Config, Message } from '../contracts.js';
@@ -8,7 +10,7 @@ import { maxWaiting, type HarnessPorts, type Prepare, type Turn } from '../ports
 import { GroupRepeater, type Pending } from '../repeat.js';
 import { Scheduler, type Outcome } from '../scheduler.js';
 
-type BatchPorts = Pick<HarnessPorts, 'onSkip' | 'onTask' | 'gateOnly' | 'output' | 'inspect' | 'repeatImage' | 'stickers' | 'models'>;
+type BatchPorts = Pick<HarnessPorts, 'onSkip' | 'onRepeatFailure' | 'onTask' | 'gateOnly' | 'output' | 'inspect' | 'repeatImage' | 'stickers' | 'models'>;
 type Route = (turn: Turn, signal: AbortSignal) => Promise<Outcome>;
 
 interface Window {
@@ -32,6 +34,7 @@ export class MessageBatches {
   private readonly windows = new Map<string, Window>();
   private readonly supplements: Supplements;
   private readonly waiting = new Map<string, WaitingBatch>();
+  private readonly reconsider=new Map<string,(id:string,mayContain:(source:string)=>boolean)=>void>();
   private readonly queuedAt = new WeakMap<Message, number>();
   private readonly repeated = new WeakSet<Message>();
 
@@ -41,13 +44,13 @@ export class MessageBatches {
       'participation' | 'repeat' | 'windowMs' | 'directWindowMs' | 'maxDirectWaitMs' | 'maxWaitMs' | 'maxBatch' | 'recentMessages' | 'scheduling' | 'tools'
     >,
     private readonly ports: BatchPorts,
-    private readonly history: Pick<Conversations, 'recent' | 'position'>,
+    private readonly history: Pick<Conversations, 'recent' | 'position' | 'messages'>,
     private readonly images: ImagePreparation,
     private readonly route: Route,
   ) {
     this.supplements = new Supplements(config, (kind, items, final) => {
       const group = items[0]!.message.groupId;
-      if (this.scheduler.pendingCount >= maxWaiting) this.overloaded(group, items.length);
+      if (this.full(group)) this.overloaded(group, items.length);
       else this.enqueue(kind, items, final, true);
     });
     this.repeater = new GroupRepeater(ports.repeatImage, config.participation?.quiet, config.repeat);
@@ -71,6 +74,7 @@ export class MessageBatches {
     for (const group of this.windows.keys()) this.flushGroup(group, true);
   }
   cancel(matches: (group: string) => boolean) {
+    for (const group of this.reconsider.keys()) if (matches(group)) this.reconsider.delete(group);
     this.repeater.clear(matches);
     this.supplements.cancel(matches);
     for (const group of this.windows.keys()) if (matches(group)) this.takeWindow(group);
@@ -95,6 +99,15 @@ export class MessageBatches {
       if (waiting.items.length) this.scheduler.updateBatch(waiting.id,waiting.items.map(item=>item.message.id));
     }
     this.scheduler.cancelSource(group,id,mayContain);
+    this.reconsider.get(group)?.(id,mayContain);
+  }
+
+  full(group:string) {
+    const total=this.scheduler.pendingCount+this.supplements.size;
+    if (total>=maxWaiting) return true;
+    const perRoom=maxWaiting/2;
+    return total>=perRoom && isGroup(group) &&
+      this.scheduler.pendingIn(group)+this.supplements.pendingIn(group)>=perRoom;
   }
 
   accept(message: Message, prepare?: Prepare, drawAccess?: DrawAccess) {
@@ -104,7 +117,7 @@ export class MessageBatches {
     if (
       !message.isSelf &&
       !this.supplements.has(message) &&
-      this.scheduler.pendingCount + this.supplements.size >= maxWaiting &&
+      this.full(groupId) &&
       (direct || !this.waiting.has(groupId))
     ) {
       return this.overloaded(groupId);
@@ -155,7 +168,7 @@ export class MessageBatches {
   private flushGroup(groupId: string, final = false) {
     const triggers = this.takeWindow(groupId);
     if (!triggers) return;
-    if (this.scheduler.pendingCount >= maxWaiting && !this.waiting.has(groupId)) {
+    if (this.full(groupId) && !this.waiting.has(groupId)) {
       this.overloaded(groupId, triggers.length);
       return;
     }
@@ -204,7 +217,16 @@ export class MessageBatches {
         this.repeated.add(item.message);
         if (match !== 'continued' && this.ports.gateOnly?.(groupId) === undefined) {
           const {reply,previousImages}=match;
-          await this.ports.output.send(reply, signal);
+          try {
+            await this.ports.output.send(reply, signal);
+          } catch (error) {
+            signal.throwIfAborted();
+            if (error instanceof BridgeError && (error.code==='QQ_DENIED' || error.code==='CANCELLED')) throw error;
+            // No retry after an uncertain delivery. Only the matched run
+            // is consumed, so the rest of this batch can still reach the gate.
+            this.ports.onRepeatFailure?.(groupId);
+            continue;
+          }
           this.repeater.delivered(groupId);
           work.repeated = true;
           const image=reply.segments.find(s=>s.type==='image');
@@ -232,6 +254,7 @@ export class MessageBatches {
     work: WaitingBatch,
     signal: AbortSignal,
     final: boolean,
+    recovered = false,
   ): Promise<Outcome> {
     // An adjacent match may finish while the first image is being analyzed.
     const triggers: Message[] = [];
@@ -256,15 +279,27 @@ export class MessageBatches {
       if (draw) access.set(m, draw);
     }
     const canDefer = !final && this.ports.gateOnly?.(groupId) === undefined && this.supplements.canWait(triggers);
-    const outcome = await this.route(
-      {
+    // Only a cancelled, read-only inference may be reconsidered. Never
+    // replay a lookup, tool, outbound review, acknowledgement or delivery.
+    let reading=false;
+    if (!recovered && groupId.startsWith('ob11:')) this.reconsider.set(groupId,(id,mayContain)=>{
+      if (!reading || !signal.aborted || !triggers.some(m=>mayContain(m.id)) ||
+          triggers.some(m=>m.id===id || m.replyToId===id || m.quoteSourceId===id ||
+            this.history.messages.get(groupId,m.id)!==m)) return;
+      this.reconsider.delete(groupId);
+      if (this.full(groupId)) return void this.overloaded(groupId,triggers.length);
+      this.scheduler.enqueue(kind,groupId,triggers.map(m=>m.id),
+        next=>this.dispatch(kind,groupId,work,next,true,true));
+    });
+    try {
+      const outcome = await this.route({
         context: { kind, triggers, recent, canDefer }, access, repeated: (m) => this.repeated.has(m),
+        inference:active=>{reading=active;},
         waitForMore: canDefer ? () => this.supplements.defer(kind, triggers, this.collect.bind(this)) : undefined,
-      },
-      signal,
-    );
-    if (!signal.aborted) for (const m of triggers) this.images.describeLater(m);
-    return outcome;
+      },signal);
+      if (!signal.aborted) for (const m of triggers) this.images.describeLater(m);
+      return outcome;
+    } finally { this.reconsider.delete(groupId); }
   }
 
   private enqueue(kind: 'direct' | 'batch', batch: Pending[], final = false, independent = false) {
@@ -319,7 +354,7 @@ export class MessageBatches {
             this.images.scheduler.enqueue('memory', groupId, ids, async (abort) => {
               for (const m of needed) await this.images.prepare(m, abort);
               abort.throwIfAborted();
-              if (this.scheduler.pendingCount >= maxWaiting) this.overloaded(groupId, ids.length);
+              if (this.full(groupId)) this.overloaded(groupId, ids.length);
               else this.scheduler.enqueue(kind, groupId, ids, route);
               return 'observed';
             });

@@ -1,6 +1,6 @@
 import { $, notice } from './dom.js';
 
-export function setupNavigation(client, activate) {
+export function setupNavigation(client, activate, mayLeave = () => true) {
   const links = Array.from($('routes').querySelectorAll('a'));
   const views = Array.from(document.querySelectorAll('[data-pages]'));
   const items = new Map(links.map(a => [a.getAttribute('href').slice(2), a]));
@@ -26,6 +26,11 @@ export function setupNavigation(client, activate) {
     if (!initial && location.hash === '#content') return;
     const requested = location.hash === '#qq' ? 'connection' : location.hash.slice(2);
     const page = items.has(requested) ? requested : 'overview';
+    const previous = document.body.dataset.page;
+    if (previous && previous !== page && !mayLeave(previous)) {
+      history.replaceState(null,'','#/'+previous);
+      return;
+    }
     const link = items.get(page);
     $('pageTitle').textContent = link.textContent.trim();
     document.title = $('pageTitle').textContent + ' · Pot';

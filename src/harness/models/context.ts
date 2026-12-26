@@ -145,7 +145,7 @@ export function createContextModels(engine: ContextExecutor) {
         system: groupPrompt, content,
       },
       result => parseGroupNotes(result.text),
-      {gateGroup:scope, beforeAttempt},
+      {gateGroup:scope, beforeAttempt,retryHint:'只输出完整 JSON。items 为数组，每项含 category、text 和至少两条独立来源的零基下标 sources。证据不足时返回空数组。'},
     );
   }
 
@@ -162,9 +162,10 @@ export function createContextModels(engine: ContextExecutor) {
         content:JSON.stringify({query,limit,items}),
       },
       ({text})=>{
-        const {indexes}=result.parse(JSON.parse(text));
+        const {indexes}=structured(text,result);
         return [...new Set(indexes)].map(i=>items[i]!);
       },
+      {retryHint:'只给 JSON 对象，indexes 只填本批有效的零基下标，数量不超过 limit。'},
     );
   }
 

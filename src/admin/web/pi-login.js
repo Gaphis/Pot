@@ -128,5 +128,6 @@ export function piLogin({ exclusive, refresh }) {
     showMode();
   }
   render.editRole = editRole;
+  render.leaveRoles = () => session?.view !== roles || leaveEditor();
   return render;
 }

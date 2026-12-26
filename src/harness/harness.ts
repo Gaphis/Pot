@@ -114,7 +114,7 @@ export class Harness {
       this.commandIds.add(key);
       if (this.commandIds.size > 2048) this.commandIds.delete(this.commandIds.values().next().value!);
       if (this.ports.gateOnly?.(groupId) !== undefined) return { status: 'observed' };
-      if (this.scheduler.pendingCount >= maxWaiting) return this.batches.overloaded(groupId);
+      if (this.batches.full(groupId)) return this.batches.overloaded(groupId);
       return {
         status: 'queued',
         taskId: this.commands.enqueue(this.scheduler, message, command, drawAccess),
@@ -187,6 +187,7 @@ export class Harness {
   }
 
   cancelGroups(matches: (groupId: string) => boolean, preserveDrawings = false) {
+    this.groupMemory.cancel(matches);
     this.ports.documents?.clear(matches);
     this.batches.cancel(matches);
     if (!preserveDrawings) this.drawings.cancelGroups(matches);

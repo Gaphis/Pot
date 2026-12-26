@@ -497,7 +497,7 @@ test('structured model output accepts one fenced object and keeps strict field v
 test('gate drops needRag with no eligible backend and can still delegate when this room gets evidence',async()=>{
   const {bot,knowledge,calls,config}=fixture({respond:r=>{
     if (r.role==='interest') return {text:JSON.stringify({reply:true,reason:'直接请求',
-      ...(r.system.includes('needRag') ? {needRag:true} : {})})};
+      ...(JSON.parse(r.content).gateOptions.includes('memory') ? {context:{memory:true}} : {})})};
     if (r.role==='rag')return {text:'星图'};
   }});
   knowledge.facts.set('other',[{text:'星图',sourceIds:['outside']}]);
@@ -508,12 +508,15 @@ test('gate drops needRag with no eligible backend and can still delegate when th
   knowledge.facts.set('a',[{text:'星图',sourceIds:['source']}]);
   bot.receive(direct('lookup','查星图'));
   await bot.flush();
-  assert.match(calls[2].system,/needRag/);
+  assert.equal(calls[2].system,calls[0].system);
+  assert.ok(!calls[0].data.gateOptions.includes('memory'));
+  assert.ok(calls[2].data.gateOptions.includes('memory'));
   assert.deepEqual(calls.slice(2).map(c=>c.role),['interest','rag','main']);
   config.tools.disabled.push('recall_memory');
   bot.receive(direct('disabled','再查一下'));
   await bot.flush();
   assert.doesNotMatch(calls.at(-2).system,/needRag/);
+  assert.ok(!calls.at(-2).data.gateOptions.includes('memory'));
   assert.deepEqual(calls.slice(-2).map(c=>c.role),['interest','main']);
 });
 

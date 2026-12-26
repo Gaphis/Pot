@@ -33,3 +33,5 @@ jobs:
         env:
           POT_TEST_CPP: '1'
         run: npm --prefix config test
+      - name: Verify PDF and DOCX extraction from an unpacked Lite installation
+        run: npm --prefix config run pack:lite && node src/ci/check-lite.mjs

@@ -3,12 +3,12 @@ import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import { readsProfile } from './profile-read.js';
 
-export type Sample = { seq:number; sender:string; text:string };
+export type Sample = { seq:number; at:number; sender:string; text:string };
 const pageSize=64;
 const batchSize=32;
 const positions=z.array(z.int().positive()).max(batchSize-1);
 const projection=
-  'SELECT seq,sender,CASE WHEN sender IS NOT NULL AND at>=? AND clipped=0 AND reply IS NULL '+
+  'SELECT seq,at,sender,CASE WHEN sender IS NOT NULL AND at>=? AND clipped=0 AND reply IS NULL '+
   'AND length(body) BETWEEN 1 AND 180 AND NOT EXISTS '+
   '(SELECT 1 FROM archive_receipts r WHERE r.id=m.id AND r.withdrawn=1) THEN body END AS text FROM messages m ';
 
@@ -43,7 +43,7 @@ export class GroupSamples {
       const text=row.text.trim();
       if (!text || text.length>180 || readsProfile(text) || unsafe.test(text) || containsCredentials(text) || text.includes('〔凭据已移除〕') ||
           /^[/／〔]|(?:记住|忘记我|更新画像)/u.test(text)) continue;
-      samples.push({seq:Number(row.seq),sender:String(row.sender),text});
+      samples.push({seq:Number(row.seq),at:Number(row.at),sender:String(row.sender),text});
       if (samples.length<batchSize) continue;
       if (diverse(samples)) return {samples,more:more || row!==page.at(-1)};
       // A long monologue or a repeated line cannot be group consensus.

@@ -17,7 +17,7 @@ export class ModelNotices {
 
   forSession(config: Config, delivery: Delivery) {
     const output=reviewedOutput(config.tools, delivery);
-    return async (message: Message, signal: AbortSignal) => {
+    return async (message: Message, signal: AbortSignal, reason?:'gate-output') => {
       const {groupId,id}=message;
       const expires=passiveUntil(groupId,message.timestamp) ?? Infinity;
       const eligible=()=>!signal.aborted && delivery.canReply(groupId) &&
@@ -31,13 +31,13 @@ export class ModelNotices {
       if (this.next.size>1024) this.next.delete(this.next.keys().next().value!);
       try {
         await output.send({
-          groupId,replyToId:id,sourceIds:[id],segments:[{type:'text',text:'模型暂时不可用，稍后再试吧'}],
+          groupId,replyToId:id,sourceIds:[id],segments:[{type:'text',text:reason==='gate-output' ? '这条没处理好，稍后再试吧' : '模型暂时不可用，稍后再试吧'}],
         },signal,()=>{
           if (!eligible()) throw new Error('Notice no longer permitted.');
         });
       } catch {
         if (eligible()) delivery.events.record('log','error',
-          gateLabel(groupId)+' · 模型不可用提示未确认送达，不重发。');
+          gateLabel(groupId)+' · 模型异常提示未确认送达，不重发。');
       }
     };
   }

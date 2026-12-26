@@ -14,14 +14,14 @@ function outgoingText(segments:Segment[]) {
     s.type==='image' && s.sticker ? '〔表情包描述〕'+s.sticker.description : '').join('');
 }
 
-async function review(ports:Ports, text:string, signal:AbortSignal):Promise<ReviewVerdict|'unavailable'> {
+async function review(ports:Ports, text:string, signal:AbortSignal, document:boolean):Promise<ReviewVerdict|'unavailable'> {
   // Never forward a recognizable raw credential to a second provider.
   if (containsCredentials(text)) return 'credentials';
   if (text.includes('\uFFFD')) return 'garbled';
-  const deadline=AbortSignal.any([signal,AbortSignal.timeout(8000)]);
+  const deadline=AbortSignal.any([signal,AbortSignal.timeout(document ? 20000 : 8000)]);
   try {
     if (!ports.models.roleReady('outbound')) return 'unavailable';
-    return await untilAborted(deadline,()=>ports.models.checkOutbound(text,deadline));
+    return await untilAborted(deadline,()=>ports.models.checkOutbound(text,deadline,document));
   } catch {
     signal.throwIfAborted();
     return 'unavailable';
@@ -42,7 +42,7 @@ export function reviewedOutput(policy:ToolPolicy, ports:Ports):OutputAdapter {
             throw new BridgeError('QQ_DENIED','Delivery permission revoked.');
         };
         check();
-        const outcome=await review(ports,text,signal);
+        const outcome=await review(ports,text,signal,reply.segments.some(s=>s.type==='document'));
         check();
         if (outcome!=='allow') {
           ports.onReview?.(outcome);
