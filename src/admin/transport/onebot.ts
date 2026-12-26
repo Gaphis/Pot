@@ -21,6 +21,21 @@ const options = z.strictObject({
   groups: ids,
   friends: ids,
 });
+const defaultUrl = 'ws://127.0.0.1:6700/';
+
+// The optional OneBot adapter must not prevent QQ and the rest of the worker
+// from starting. Preserve a malformed operator file for manual recovery and
+// use a loopback-only default in memory.
+export function initialOneBotUrl(file:string) {
+  if (!existsSync(file)) return defaultUrl;
+  try {
+    const value=JSON.parse(readFileSync(file,'utf8'))?.url;
+    return options.shape.url.parse(value);
+  } catch {
+    console.warn('OneBot 默认配置不可用，已使用本机默认地址。');
+    return defaultUrl;
+  }
+}
 const connection = options.extend({
   token: z
     .string()
@@ -45,11 +60,15 @@ export class OneBotConnection {
     private readonly file: string,
     initialUrl: string,
   ) {
-    this.prefs = options.parse(
-      existsSync(file)
-        ? JSON.parse(readFileSync(file, 'utf8'))
-        : { mode: 'forward', url: initialUrl, groups: [], friends: [] },
-    );
+    const fallback=options.parse({mode:'forward',url:initialUrl,groups:[],friends:[]});
+    try {
+      this.prefs = existsSync(file)
+        ? options.parse(JSON.parse(readFileSync(file,'utf8')))
+        : fallback;
+    } catch {
+      this.prefs=fallback;
+      this.link.events.record('log','error','OneBot 本机配置无法读取，已保留原文件并暂用默认设置。');
+    }
   }
 
   configure(body: unknown, start: boolean) {
@@ -115,8 +134,10 @@ export class OneBotConnection {
     const session = this.onebot;
     if (!session || this.socket) return socket.terminate();
     this.socket = socket;
+    let failed=false;
     const fail = (message: string, retryable = true) => {
-      if (this.socket !== socket) return;
+      if (failed || this.socket !== socket) return;
+      failed=true;
       const history = this.link.chat.history;
       if (history && this.link.state.identity) {
         session.user = this.link.state.identity.id;
@@ -197,8 +218,19 @@ export class OneBotConnection {
         this.link.chat.start(adapter, session.history, adapter.destinations());
       };
       socket.on('message', read);
-      for (const action of ['get_login_info', 'get_status'])
-        socket.send(JSON.stringify({ action, echo: action, params: {} }));
+      for (const action of ['get_login_info', 'get_status']) {
+        if (failed || this.socket!==socket || socket.readyState!==WebSocket.OPEN) {
+          fail('协议端在账号检查期间断开。');
+          break;
+        }
+        try {
+          socket.send(JSON.stringify({action,echo:action,params:{}}),error=>{
+            if(error)fail('协议端在账号检查期间断开。');
+          });
+        } catch {
+          fail('协议端在账号检查期间断开。');
+        }
+      }
     };
     if (socket.readyState === WebSocket.OPEN) probe();
     else socket.once('open', probe);

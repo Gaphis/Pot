@@ -197,6 +197,13 @@ test('missing key, malformed input and unsupported fields do not stop subsequent
   assert.equal((await call(complete('a', 'hi', ds))).error.code, 'NO_KEY');
   assert.equal((await call('{')).error.code, 'PARSE_ERROR');
   assert.equal((await call('x'.repeat(4 * 1024 * 1024 + 1))).error.code, 'TOO_LARGE');
+  const unicodeId='请求-一';
+  const raw='{"id":'+JSON.stringify(unicodeId)+',"method":"complete","params":{"data":"'+
+    'x'.repeat(4*1024*1024)+'"}}';
+  const oversized=await call(raw);
+  assert.equal(oversized.id,unicodeId);
+  assert.equal(oversized.error.code,'TOO_LARGE');
+  assert.equal((await call('{"id":"crlf","method":"hello"}\r')).id,'crlf');
   const tooBig=await call({id:'oversize',method:'complete',params:{text:'x'.repeat(4194304)}});
   assert.equal(tooBig.id,'oversize');
   assert.equal(tooBig.error.code,'TOO_LARGE');
@@ -209,16 +216,36 @@ test('missing key, malformed input and unsupported fields do not stop subsequent
   assert.equal((await call(hello)).result.protocolVersion, 1);
 });
 
+test('an oversized bridge response is replaced by a correlated error without poisoning the next frame',async t=>{
+  const {call}=start(t,['--enable-deepseek'],true);
+  const response=await call(complete('large-response','"'.repeat(1100000),ds));
+  assert.equal(response.id,'large-response');
+  assert.equal(response.error.code,'TOO_LARGE');
+  assert.equal((await call(hello)).result.protocolVersion,1);
+});
+
 test('DeepSeek errors are distinct, redacted and not retried', async t => {
   const { call } = start(t, ['--enable-deepseek'], true);
-  for (const [status, code] of [
-    ['401', 'AUTH_FAILED'], ['402', 'INSUFFICIENT_BALANCE'],
-    ['429', 'RATE_LIMITED'], ['503', 'PROVIDER_ERROR'],
+  for (const [status, code, transport] of [
+    ['401', 'AUTH_FAILED',{kind:'account',status:401,retryAfterMs:86400000,retryable:false}],
+    ['402', 'INSUFFICIENT_BALANCE',{kind:'account',status:402,retryAfterMs:86400000,retryable:false}],
+    ['429', 'RATE_LIMITED',{kind:'rate_limit',status:429,retryAfterMs:2000,retryable:true}],
+    ['503', 'PROVIDER_ERROR',{kind:'overload',status:503,retryAfterMs:86400000,retryable:true}],
   ]) {
     const { error } = await call(complete(status, status, ds));
     assert.equal(error.code, code);
     assert.match(error.message, new RegExp('HTTP ' + status));
+    assert.deepEqual(error.transport,transport);
   }
+  const network=await call(complete('network','network-error',ds));
+  assert.equal(network.error.code,'NETWORK_ERROR');
+  // The real Pi/OpenAI-compatible adapter preserves the nested ECONNREFUSED
+  // cause, so this is a confirmed pre-connect failure rather than generic text.
+  assert.deepEqual(network.error.transport,{kind:'network',retryable:true});
+  const interrupted=await call(complete('midstream','midstream-error',ds));
+  assert.equal(interrupted.error.code,'PROVIDER_ERROR');
+  assert.deepEqual(interrupted.error.transport,{kind:'interrupted',retryable:false});
+  assert.doesNotMatch(JSON.stringify([network,interrupted]),/offline-fixture|connect refused|partial/);
   assert.equal(JSON.parse((await call(complete('recovered', 'ok'))).result.text).messages.at(-1).content, 'ok');
 });
 
@@ -283,8 +310,12 @@ test('busy, cancellation, timeout and EOF drain', async t => {
   send(complete('1', 'wait', ds));
   assert.equal((await call(complete('2', 'ignored'))).error.code, 'BUSY');
   assert.equal((await call({ id: '3', method: 'cancel', params: { id: '1' } })).result.accepted, true);
-  assert.equal((await read()).error.code, 'CANCELLED');
-  assert.equal((await call(complete('4', 'wait', { ...ds, timeoutMs: 80 }))).error.code, 'TIMEOUT');
+  const cancelled=(await read()).error;
+  assert.equal(cancelled.code, 'CANCELLED');
+  assert.deepEqual(cancelled.transport,{kind:'interrupted',retryable:false});
+  const timeout=(await call(complete('4', 'wait', { ...ds, timeoutMs: 80 }))).error;
+  assert.equal(timeout.code, 'TIMEOUT');
+  assert.deepEqual(timeout.transport,{kind:'timeout',retryable:false});
   send(complete('5', 'after'));
   end();
   assert.equal(JSON.parse((await read()).result.text).messages.at(-1).content, 'after');

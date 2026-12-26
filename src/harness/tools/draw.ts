@@ -19,7 +19,9 @@ export function registerDraw(tools:MainToolRegistry) {
     schema:drawArgs, isAvailable:turn=>!!turn.drawEnabled && !!turn.drawOptions?.length,
     validate:(args,turn)=>{
       const option=turn.drawOptions?.find(o=>o.source===args.source);
-      return !!option && !(args.mode==='generate' && ['current','quote'].includes(option.reference ?? ''));
+      const reference=option?.reference ?? 'none';
+      return !!option && (reference==='none' ? args.mode==='generate' :
+        (reference==='current'||reference==='quote') && args.mode==='edit');
     },
     providerIds:({drawings})=>drawings?.providerIds() ?? [],
     execute:({source,mode,prompt,acknowledgement},ctx)=>{

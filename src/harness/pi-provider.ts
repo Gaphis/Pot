@@ -1,17 +1,19 @@
+import { transportFailure } from '../shared/errors.js';
+import { untilAborted } from '../shared/abort.js';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import {mkdir,mkdtemp,open,rm,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {captionFile,fingerprint,imageType,readImage} from '../bridge/image-file.js';
-import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
+import { boundedJsonLines, BoundedJsonlWriter, leadingJsonId } from '../shared/bounded-jsonl.js';
 import { agentRole,toolCallSchema,BridgeError,maxBridgeRequests,maxFrameBytes,piSelection,piTargetFor,usageSchema,webResults,webLinks,webFetchResult,webFetchTask,type WebFetchTask,type PiSelection } from '../bridge/protocol.js';
 import { codexHistory, HistoryPrefixes } from './codex-history.js';
 import type { ModelProvider, ModelRequest, ModelResult, ModelTarget } from './contracts.js';
 
-type Frame = {id:string; progress?:true; result?:Record<string,unknown>; error?:{code:string;message:string;usage?:unknown}};
+type Frame = {id:string|null; progress?:true; result?:Record<string,unknown>; error?:{code:string;message:string;usage?:unknown;transport?:unknown}};
 type Pending = { resolve:(frame:Frame)=>void; reject:(error:BridgeError)=>void; progress?:()=>void };
 
 // One persistent Pi process. Only the dispatcher reads stdout, including
@@ -62,38 +64,44 @@ export class PiProvider implements ModelProvider {
 
   private spawnWorker() {
     const child = spawn(process.execPath, this.args, { stdio: ['pipe', 'pipe', 'inherit'], env: this.env });
-    const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+    const input = new BoundedJsonlWriter(child.stdin,maxFrameBytes);
     const closed = new Promise<void>(resolve => child.once('close', () => resolve()));
     const pending = new Map<string,Pending>();
-    const worker = { child, pending, closed, started: Date.now(), draining: false };
+    const worker = { child, input, pending, closed, started: Date.now(), draining: false };
     this.workers.add(worker);
     child.once('close', () => this.workers.delete(worker));
     let noise = 0;
-    lines.on('line', line => {
-      let frame: Frame | undefined;
-      try { frame = JSON.parse(line); } catch { /* A diagnostic can precede a valid response. */ }
-      if (typeof frame?.id === 'string' && frame.id.startsWith('cancel-')) return;
-      if (frame?.id === null && frame.error?.code === 'TOO_LARGE' && pending.size === 1) {
-        const [entry] = pending;
-        if (entry) frame.id = entry[0];
-      }
-      const request = frame && pending.get(frame.id);
-      if (!request || !frame) {
-        if (pending.size && ++noise > 16) {
-          for (const item of pending.values()) item.reject(new BridgeError('PROTOCOL_ERROR','Too many unexpected bridge frames.'));
-          pending.clear();
-          child.kill('SIGKILL');
+    const dispatch=async()=>{
+      for await (const line of boundedJsonLines(child.stdout,maxFrameBytes)) {
+        let frame: Frame | undefined;
+        if(line.oversized)frame={id:leadingJsonId(line.prefix)??null,
+          error:{code:'TOO_LARGE',message:'Response exceeds 4 MiB.'}};
+        else try { frame = JSON.parse(line.line); } catch { /* A diagnostic can precede a valid response. */ }
+        if (typeof frame?.id === 'string' && frame.id.startsWith('cancel-')) continue;
+        if (frame?.id === null && frame.error?.code === 'TOO_LARGE' && pending.size === 1) {
+          const [entry] = pending;
+          if (entry) frame.id = entry[0];
         }
-        return;
+        const frameId=typeof frame?.id==='string' ? frame.id : undefined;
+        const request = frameId ? pending.get(frameId) : undefined;
+        if (!request || !frame) {
+          if (pending.size && ++noise > 16) {
+            for (const item of pending.values()) item.reject(new BridgeError('PROTOCOL_ERROR','Too many unexpected bridge frames.'));
+            pending.clear();
+            child.kill('SIGKILL');
+          }
+          continue;
+        }
+        noise = 0;
+        if (frame.progress===true && !frame.result && !frame.error) {
+          request.progress?.();
+          continue;
+        }
+        pending.delete(frameId!);
+        request.resolve(frame);
       }
-      noise = 0;
-      if (frame.progress===true && !frame.result && !frame.error) {
-        request.progress?.();
-        return;
-      }
-      pending.delete(frame.id);
-      request.resolve(frame);
-    });
+    };
+    void dispatch().catch(()=>child.kill('SIGKILL'));
     const lost = () => {
       for (const request of pending.values()) request.reject(new BridgeError('BRIDGE_EXIT','Pi bridge exited.'));
       pending.clear();
@@ -281,13 +289,7 @@ export class PiProvider implements ModelProvider {
     signal.throwIfAborted();
     if (!handshake && this.warming) {
       const warming = this.warming;
-      let stop!: () => void;
-      const aborted = new Promise<never>((_,reject) => {
-        stop = () => reject(signal.reason);
-        signal.addEventListener('abort', stop, { once:true });
-      });
-      try { await Promise.race([warming,aborted]); }
-      finally { signal.removeEventListener('abort',stop); }
+      await untilAborted(signal,()=>warming);
     }
     const worker = this.worker;
     const {child, pending} = worker;
@@ -301,7 +303,8 @@ export class PiProvider implements ModelProvider {
     if (Buffer.byteLength(line) > maxFrameBytes) throw new BridgeError('TOO_LARGE', 'Request exceeds 4 MiB.');
     let cancelTimer: NodeJS.Timeout | undefined;
     const sendCancel = () => {
-      if (child.stdin.writable) child.stdin.write(JSON.stringify({ id: 'cancel-' + id, method: 'cancel', params: { id } }) + '\n');
+      if (child.stdin.writable) void worker.input.write({id:'cancel-'+id,method:'cancel',params:{id}})
+        .catch(()=>child.kill('SIGKILL'));
     };
     // An unresponsive SDK call may still own a bridge slot. Retire the worker
     // after its other bounded requests settle, never replay paid work.
@@ -324,12 +327,15 @@ export class PiProvider implements ModelProvider {
     try {
       const frame = await new Promise<Frame>((resolve,reject) => {
         pending.set(id,{resolve,reject,progress});
-        child.stdin.write(line + '\n');
+        void worker.input.writeLine(line).catch(()=>child.kill('SIGKILL'));
         signal.addEventListener('abort', cancel, { once: true });
       });
       const usage = usageSchema.safeParse(frame.error?.usage ?? frame.result?.usage).data;
       if (signal.aborted) throw new BridgeError('CANCELLED', 'Cancelled by host.', usage);
-      if (frame.error) throw new BridgeError(frame.error.code, frame.error.message, usage);
+      if (frame.error) {
+        const transport=transportFailure.safeParse(frame.error.transport).data;
+        throw new BridgeError(frame.error.code,frame.error.message,usage,transport);
+      }
       if (!frame.result) throw new BridgeError('PROTOCOL_ERROR','Missing bridge result.');
       return decode(frame.result,usage);
     } finally {
@@ -344,10 +350,13 @@ export class PiProvider implements ModelProvider {
   async close() {
     this.stopped = true;
     clearTimeout(this.retry);
-    await Promise.all([...this.workers].map(async ({child,closed}) => {
-      child.stdin.end();
+    await Promise.all([...this.workers].map(async ({child,closed,input}) => {
       const force = setTimeout(() => child.kill('SIGKILL'), 3000);
-      try { await closed; } finally { clearTimeout(force); }
+      try {
+        await Promise.race([closed,input.idle()]);
+        if (child.stdin.writable) child.stdin.end();
+        await closed;
+      } finally { clearTimeout(force); }
     }));
   }
 }

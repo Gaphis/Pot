@@ -64,7 +64,11 @@ test('group database and WAL never receive media payloads, temporary URLs, crede
   const archive=open(t,dir);
   const secret='do-not-store';
   const mediaURL='https://cdn.example/'+secret+'?rkey='+secret;
-  archive.receive(message('first','caption '+mediaURL,{
+  const credentials=['Bearer abcdefghijklmnopqrstuvwxyz','github_pat_ABCDEFGHIJKLMNOPQRSTUVWXYZ123456',
+    'access_token=abcdefghijklmnop','app_secret=abcdefghijklmnop','token=x','"api_key":"tiny"',
+    '-----BEGIN OPENSSH PRIVATE KEY-----'];
+  const publicURL='https://example.org/docs?query=token';
+  archive.receive(message('first','caption '+mediaURL+' '+credentials.join(' ')+' '+publicURL,{
     embedded:[{text:secret,path:'1',kind:'forward'}],
     attachments:[{kind:'image/png',id:mediaURL,description:secret},{id:'temp-'+secret,kind:'audio'}],
   }));
@@ -83,13 +87,15 @@ test('group database and WAL never receive media payloads, temporary URLs, crede
   assert.equal(items[2].media[0].sha256,fingerprint(image));
   assert.deepEqual(items[2].media.map(a=>a.kind),['image','audio','forward']);
   assert.equal(new Set(items[2].media.map(a=>a.id)).size,3);
+  assert.ok(items[2].text.includes(publicURL));
+  for(const value of credentials)assert.ok(!items[2].text.includes(value));
   const storage=join(dir,'groups',hash(group));
   const check=()=>{
     for(const name of readdirSync(storage)){
       const path=join(storage,name);
       assert.match(name,/^messages\.sqlite(?:-(?:shm|wal))?$/);
       const raw=readFileSync(path);
-      for(const value of [secret,mediaURL,'secret-member','sensitive image bytes',image.toString('base64')])
+      for(const value of [secret,mediaURL,...credentials,'secret-member','sensitive image bytes',image.toString('base64')])
         assert.equal(raw.includes(value),false);
     }
   };

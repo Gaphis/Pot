@@ -1,6 +1,7 @@
 import { channelFor } from '../../shared/channel.js';
 import { randomUUID } from 'node:crypto';
 import { messageSchema, type Message, type Delivery, type AssetRef } from '../contracts.js';
+import { redactConversation } from '../commands.js';
 import { GateHistory } from '../gate-history.js';
 import { InMemoryMessages } from '../services.js';
 import type { HarnessPorts } from '../ports.js';
@@ -29,6 +30,7 @@ export class Conversations {
   }
 
   append(message: Message) {
+    redactConversation(message);
     if (!this.messages.append(message)) return false;
     this.order.set(message, ++arrival);
     const { groupId } = message;
@@ -73,6 +75,7 @@ export class Conversations {
   }
 
   refresh(message: Message) {
+    redactConversation(message);
     this.gates.get(message.groupId)?.refresh(message);
     this.main.get(message.groupId)?.refresh(message);
     this.storage.mentions?.histories.get(message.groupId)?.refresh(message);

@@ -6,6 +6,8 @@ import {Harness} from '../../bin/harness/harness.js';
 import {ModelRouter} from '../../bin/harness/models.js';
 import {reviewedOutput} from '../../bin/harness/chat/outbound.js';
 import {UsageMeter} from '../../bin/harness/usage.js';
+import {AdminEvents} from '../../bin/admin/events.js';
+import {containsCredentials,redactCredentials} from '../../bin/shared/sensitive-text.js';
 
 const groupId='qq:1:group:local';
 const msg=id=>({groupId,id,userId:'member',text:'最好不要发送本句',mentionedBot:true});
@@ -99,6 +101,32 @@ test('review covers transcripts, captions, scheduled results and commands while 
   assert.equal(sent.length,0);
   await attempt([{type:'image',data}]);
   assert.equal(sent.length,1);
+});
+
+test('credential detection is shared by storage and logs without hiding ordinary public URLs',()=>{
+  const secrets=[
+    'Bearer abcdefghijklmnopqrstuvwxyz',
+    'github_pat_ABCDEFGHIJKLMNOPQRSTUVWXYZ123456',
+    'access_token=abcdefghijklmnop',
+    'app_secret=abcdefghijklmnop',
+    'token=x',
+    '"api_key":"tiny"',
+    'AKIAABCDEFGHIJKLMNOP',
+    '-----BEGIN PRIVATE KEY-----\nabcdefghijklmnop\n-----END PRIVATE KEY-----',
+    '-----BEGIN OPENSSH PRIVATE KEY-----',
+  ];
+  for(const secret of secrets){
+    assert.equal(containsCredentials(secret),true,secret);
+    assert.doesNotMatch(redactCredentials('before '+secret+' after'),/abcdefghijklmnop|ABCDEFGHIJKLMNOPQRSTUVWXYZ|PRIVATE KEY/);
+  }
+  const publicText='文档 https://example.org/search?query=token 和 token 预算说明，以及 "token" 字段';
+  assert.equal(containsCredentials(publicText),false);
+  assert.equal(redactCredentials(publicText),publicText);
+  const events=new AdminEvents();
+  events.record('log','error','失败 '+secrets[0],'label '+secrets[1]);
+  events.record('live','user',secrets[0]);
+  assert.doesNotMatch(JSON.stringify(events.entries.log),/abcdefghijklmnopqrstuvwxyz|github_pat_/);
+  assert.match(events.entries.live[0].text,/Bearer/);
 });
 
 test('an optional reviewer authentication problem cannot suspend Main using the same provider',async()=>{

@@ -107,6 +107,21 @@ test('tight response budgets keep complete explicit guidance before inferred pre
   assert.match(request.system,/优先本轮明确要求/);
 });
 
+test('tight profile budgets keep ordinary biography fields as valid JSON without reply preferences',async()=>{
+  const {buildContext}=await import('../../bin/harness/agents.js');
+  const {loadConfig}=await import('../../bin/harness/config.js');
+  const {messageSchema}=await import('../../bin/harness/contracts.js');
+  const cfg={...loadConfig(new URL('../../config/harness.json',import.meta.url)),maxContextChars:1024};
+  const trigger=messageSchema.parse(entry(1,'你好'));
+  const profile=JSON.stringify({member:'speaker',summary:'长期兴趣'.repeat(80),
+    recent:[{date:'2026-01-01',text:'近期话题'.repeat(30)}],topics:[{topic:'咖啡',text:'手冲'}]});
+  const request=buildContext(cfg,'main',{kind:'direct',triggers:[trigger],profileEnabled:true,profile});
+  const value=JSON.parse(JSON.parse(request.content).profile);
+  assert.equal(value.member,'speaker');
+  assert.ok(value.summary.length>0);
+  assert.ok(JSON.stringify(value).length<=Math.floor(cfg.maxContextChars/8));
+});
+
 test('profile conclusions must summarize the speaker, keeping short names and rejecting copied sentences',()=>{
   const sentence='下次讲技术问题的时候能不能先说结果再解释原因';
   const rows=events(sentence,'叫我小风');

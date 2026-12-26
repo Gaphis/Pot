@@ -2,7 +2,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import { JsonWriter } from './json-writer.js';
 import { z } from 'zod';
 import { agentRole, modelSchema } from '../shared/model-contract.js';
-import { type TokenUsage } from '../shared/errors.js';
+import { type TokenUsage, type TransportFailure } from '../shared/errors.js';
+import { safeAttempt, safeFailureCode, safeRetryDelay, safeTransport } from '../shared/model-diagnostics.js';
 import type { UsageEvent } from './models.js';
 
 const dayFormat = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' });
@@ -24,7 +25,14 @@ const stored = z.object({
 });
 type Row = z.infer<typeof row>;
 type Counts = z.infer<typeof counters>;
-type Sample = Row & { time: number; durationMs: number; routing?:UsageEvent['routing']; historyPrefix?:UsageEvent['historyPrefix']; voiceDeclared?:boolean };
+type FailureSample = {
+  failureCode?:string;
+  transport?:TransportFailure;
+  retryDelayMs?:number;
+  retryCause?:string;
+  attempt?:number;
+};
+type Sample = Row & FailureSample & { time: number; durationMs: number; routing?:UsageEvent['routing']; historyPrefix?:UsageEvent['historyPrefix']; voiceDeclared?:boolean };
 
 function empty(): Counts {
   return { calls: 0, failed: 0, missing: 0, retries:0, uncached: 0, cacheRead: 0, cacheWrite: 0,
@@ -123,7 +131,15 @@ export class UsageMeter {
       }
       increment(item, delta);
     }
+    const failureCode=safeFailureCode(event.failureCode);
+    const retryCause=safeFailureCode(event.retryCause);
+    const transport=safeTransport(event.transport);
+    const retryDelayMs=safeRetryDelay(event.retryDelayMs);
+    const attempt=safeAttempt(event.attempt);
     this.recent.unshift({ time: Date.now(), role, task, routing:event.routing, provider, model, gateGroup, durationMs,
+      ...(failureCode && {failureCode}),
+      ...(retryCause && {retryCause}),
+      ...(transport && {transport}),...(retryDelayMs!==undefined && {retryDelayMs}),...(attempt && {attempt}),
       ...(event.historyPrefix && {historyPrefix:event.historyPrefix}),
       ...(event.voiceDeclared !== undefined && {voiceDeclared:event.voiceDeclared}), ...delta });
     if (this.recent.length > 20) this.recent.pop();

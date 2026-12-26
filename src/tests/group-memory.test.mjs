@@ -186,3 +186,70 @@ test('read-only groups do not generate or inject a shared profile',async t=>{
   assert.equal(calls[0].data.groupProfile,undefined);
   assert.equal(existsSync(file),false);
 });
+
+test('a backlog of eligible group evidence drains in order and keeps each inference bounded',async t=>{
+  const {archive,host,calls}=setup(t,{respond:role=>role==='memory'?{items:[]}:undefined});
+  const expected=Array.from({length:100},(_,i)=>'观星地图样本'+i);
+  expected.forEach((text,i)=>archive.receive(msg(i+1,text,i%2 ? member : {})));
+  host.receive(msg(100,expected[99],member));
+  await host.flush();
+  const batches=calls.filter(c=>c.role==='memory').map(c=>c.data.messages);
+  assert.deepEqual(batches.map(items=>items.length),[32,32,32,4]);
+  assert.deepEqual(batches.flat().map(row=>row.text),expected);
+  archive.close();
+  assert.equal(archive.prepareGroup(groupId),undefined);
+});
+
+test('a scan passes filtered and single-speaker pages and revalidates pending evidence after reopen',async t=>{
+  const {archive,host,calls}=setup(t);
+  for(let i=1;i<=80;i++) archive.receive(msg(i,'https://example.org/private'));
+  for(let i=81;i<=160;i++) archive.receive(msg(i,'来自甲的星图'+i));
+  host.receive(msg(160,'来自甲的星图160'));
+  await host.flush();
+  assert.equal(calls.filter(c=>c.role==='memory').length,0);
+  archive.close();
+  archive.withdraw(groupId,'160');
+  for(let i=161;i<=235;i++) archive.receive(msg(i,'https://example.org/more'));
+  const next=msg(236,'来自乙的观星建议',member);
+  archive.receive(next);
+  host.receive(next);
+  await host.flush();
+  const memory=calls.filter(c=>c.role==='memory');
+  assert.equal(memory.length,1);
+  const rows=memory[0].data.messages;
+  assert.ok(rows.length<=32 && rows.some(row=>row.text==='来自甲的星图159'));
+  assert.equal(rows.at(-1).text,next.text);
+  assert.doesNotMatch(memory[0].content,/160|https:|private-alice/);
+});
+
+test('a failed group inference keeps its original evidence available to the next run',async t=>{
+  const {archive,host}=setup(t,{respond:role=>{if (role==='memory') throw new Error('offline');}});
+  for(let i=1;i<=66;i++) archive.receive(msg(i,'测试星图'+i,i%2 ? member : {}));
+  host.receive(msg(66,'测试星图66'));
+  await host.flush();
+  archive.close();
+  const retry=archive.prepareGroup(groupId);
+  assert.equal(retry.samples[0].seq,1);
+  assert.equal(retry.samples.at(-1).seq,32);
+});
+
+test('old plaintext credentials cannot return through a quote, an archive tool or group synthesis',async t=>{
+  const {openDatabase}=await import('../../bin/harness/sqlite.js');
+  const {archive,dir}=setup(t);
+  const secret='Bearer '+'Z'.repeat(28);
+  const request=msg('lookup','之前聊到什么',{replyToId:'old'});
+  archive.receive(msg('old','星图指南'));
+  archive.receive(msg('next','我也在研究星图',member));
+  archive.receive(request);
+  archive.close();
+  const db=openDatabase(join(dir,'groups',hash(groupId),'messages.sqlite'));
+  try {db.prepare('UPDATE messages SET body=? WHERE seq=1').run('星图指南 '+secret);}
+  finally {db.close();}
+  assert.match(archive.quote(request).text,/凭据已移除/);
+  assert.doesNotMatch(JSON.stringify(archive.page(groupId)),/ZZZZ/);
+  assert.equal(archive.prepareGroup(groupId),undefined);
+  const result=await archive.withHistory(request,request.id,{name:'history_fuzzy',args:{query:'星图',terms:['星图']}},
+    new AbortController().signal,async r=>r);
+  assert.ok(result.items.some(item=>item.text.includes('凭据已移除')));
+  assert.doesNotMatch(JSON.stringify(result),/ZZZZ/);
+});

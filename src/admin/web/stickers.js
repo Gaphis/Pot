@@ -6,7 +6,7 @@ const pageSize = 24;
 export function stickerPanel(client, {scopeTitle}) {
   const scope = $('stickerScope'), grid = $('stickerGrid'), status = $('stickerStatus');
   const prev = $('stickerPrev'), next = $('stickerNext');
-  let offset = 0, query = '', signature, revision, active = false, pending;
+  let offset = 0, query = '', signature, instanceId, revision, active = false, pending;
   const urls = new Set();
 
   function clear() {
@@ -61,7 +61,9 @@ export function stickerPanel(client, {scopeTitle}) {
         if (await client.act('sticker-delete',{...target,confirmed:true},'已移除')) void load();
       },'danger'),
     );
-    node.append(image,label,info,week,last,expires,toolbar);
+    node.append(image,label);
+    if (row.needsTags) node.append(element('small','待补标签 · 暂不参与自动选图'));
+    node.append(info,week,last,expires,toolbar);
     node.classList.toggle('off',!row.enabled);
     return {node,show:()=>preview(row,image,signal)};
   }
@@ -188,7 +190,9 @@ export function stickerPanel(client, {scopeTitle}) {
       scope.replaceChildren(...options);
       scope.value=groups.some(([id])=>id===old) ? old : 'global';
     }
-    const reload=!active || changed || old!==scope.value;
+    // A label refresh must not rebuild the editor or discard a draft.
+    const reload=!active || instanceId!==data.instanceId || old!==scope.value;
+    instanceId=data.instanceId;
     active=true;
     if (reload) void load(true);
     else if (revision!==data.stickerRevision) status.textContent='图库有变化，可刷新查看。';

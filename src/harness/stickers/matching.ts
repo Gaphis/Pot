@@ -20,16 +20,34 @@ const moods = [
   ['吃瓜','围观','看戏','好奇'],
 ];
 
-export function keywords(value:string) {
-  const text=value.normalize('NFKC').toLowerCase().replace(/表情包|梗图|反应图|\bmeme\b/gu,' ');
+// Preserve the zero-width joiner used by compound emoji. Other formatting
+// and control characters (including bidi overrides) have no role in a label.
+const controls = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
+export function cleanStickerText(text:string) {
+  return text.replace(controls,c=>c==='\u200d' ? c : ' ');
+}
+
+const vocabulary=moods.flat().filter(word=>word!=='ok').sort((a,b)=>b.length-a.length);
+const distinct=new RegExp('哭笑不得|(?:不太|不是|没有|不|没)(?:'+vocabulary.join('|')+')','gu');
+const tokens=/[0-9#*]\ufe0f?\u20e3|\p{Regional_Indicator}{2}|\p{Extended_Pictographic}(?:\ufe0f|\p{Emoji_Modifier}|\u200d\p{Extended_Pictographic})*|[a-z0-9]+|\p{Script=Han}+|[\p{L}\p{N}]+/gu;
+
+export function keywords(value:string,indexing=false) {
   const words=new Set<string>();
+  // Keep negated expressions intact. Neither their synonym nor a bigram
+  // inside the negation should be treated as a positive match.
+  const text=value.normalize('NFKC').toLowerCase().replace(/表情包|梗图|反应图|\bmeme\b/gu,' ')
+    .replace(distinct,term=>{words.add(term);return ' ';});
   for (const group of moods) if (group.some(word=>word==='ok' ? /\bok\b/u.test(text) : text.includes(word))) words.add('@'+group[0]);
-  for (const part of text.match(/[a-z0-9]+|\p{Script=Han}+|\p{Extended_Pictographic}(?:\ufe0f|\p{Emoji_Modifier}|\u200d\p{Extended_Pictographic})*|[\p{L}\p{N}]+/gu) ?? []) {
+  for (const part of text.match(tokens) ?? []) {
     if (part.length<=16) words.add(part);
-    if (/\p{Script=Han}/u.test(part))
-      for (let i=1;i<part.length;i++) words.add(part.slice(i-1,i+1));
+    if (/^\p{Script=Han}/u.test(part)) {
+      const chars=Array.from(part);
+      for (let i=1;i<chars.length;i++) words.add(chars[i-1]!+chars[i]!);
+      // Only a single-character query should match by a single character.
+      if (indexing) for (const char of chars) words.add(char);
+    }
   }
-  return [...words].slice(0,128);
+  return [...words].slice(0,indexing ? 512 : 128);
 }
 
 export function learnedTags(result:Recognition) {
@@ -39,6 +57,6 @@ export function learnedTags(result:Recognition) {
   const full=[mood,scene,result.summary].join(' · ');
   if (/不是表情包|并非表情包|聊天记录|二维码|证件|验证码|联系方式|手机号|自拍|个人信息|账号|密码|口令|截图|https?:|\d{7,}/iu.test(full)) return;
   if (!keywords(mood).length || !keywords(scene).length) return;
-  return full.replace(/[\p{Cc}\p{Cf}]/gu,c=>c==='\u200d'?c:' ')
+  return cleanStickerText(full)
     .slice(0,240).replace(/[\uD800-\uDBFF]$/,'').trim();
 }

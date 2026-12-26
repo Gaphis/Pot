@@ -1,3 +1,4 @@
+import { untilAborted } from '../shared/abort.js';
 import { z } from 'zod';
 import { BridgeError } from '../shared/errors.js';
 import { maxTurnTools, toolSpecSchema, type ToolSpec, type ToolCall } from '../shared/tool-contract.js';
@@ -41,6 +42,9 @@ export interface ToolDefinition<T,A = object> {
   internal?: boolean;
   phases?: readonly ('initial'|'scheduled'|'followUp'|'schedule')[];
   isAvailable?: (turn: TurnData) => boolean;
+  // Opt in to a supplementary text block only after the native call
+  // validates. The resulting arguments must still pass the same schema.
+  withText?: (args:T, text:string) => unknown;
   validate?: (args:T, turn:TurnData) => boolean;
   execute: ToolHandler<T,A> | Providers<ToolHandler<T,A>>;
 }
@@ -58,27 +62,11 @@ type Registered<A> = {
   hint?: string;
   internal: boolean;
   available: (input: TurnData, provider?:string) => boolean;
-  bind: (args:unknown, input:TurnData, active:()=>boolean, provider?:string) => Invocation<A>;
+  bind: (call:ToolCall, input:TurnData, active:()=>boolean, provider?:string) => Invocation<A>;
 };
 
 export function invalidTool(): never {
   throw new BridgeError('INVALID_MAIN_SCHEMA','Tool not permitted for this turn or invalid arguments.');
-}
-
-// Cancellation must release the host even if an extension ignores its signal.
-// Observe late rejections, discard late results and never replay side effects.
-function bounded<T>(signal:AbortSignal, start:()=>T|Promise<T>):Promise<T> {
-  signal.throwIfAborted();
-  return new Promise<T>((resolve,reject)=>{
-    const stop=()=>reject(signal.reason);
-    signal.addEventListener('abort',stop,{once:true});
-    try {
-      Promise.resolve(start()).then(resolve,reject).finally(()=>signal.removeEventListener('abort',stop));
-    } catch (error) {
-      signal.removeEventListener('abort',stop);
-      reject(error);
-    }
-  });
 }
 
 // Binding is pure and may run inside a model retry. Execution is single-use,
@@ -107,12 +95,18 @@ export class ToolRegistry<A = object> {
         const phase=input.scheduleFeedback ? 'schedule' : input.scheduled ? 'scheduled' : input.followUp ? 'followUp' : 'initial';
         return (definition.phases ?? ['initial']).includes(phase) && (definition.isAvailable?.(input) ?? true);
       },
-      bind(raw,input,active,provider) {
+      bind(call,input,active,provider) {
         const execute=definition.execute instanceof Providers
           ? definition.execute.resolve(provider ?? 'default') : definition.execute;
         if (!execute) invalidTool();
-        const args=schema.safeParse(raw);
-        if (!args.success || definition.validate?.(args.data,input) === false) invalidTool();
+        const parsed=schema.safeParse(call.arguments);
+        if (!parsed.success) invalidTool();
+        let args=parsed.data;
+        if (call.accompanyingText && definition.withText) {
+          const combined=schema.safeParse(definition.withText(args,call.accompanyingText));
+          if (combined.success) args=combined.data;
+        }
+        if (definition.validate?.(args,input) === false) invalidTool();
         let used=false;
         return {name,active,async invoke(context) {
           if (used) invalidTool();
@@ -127,7 +121,7 @@ export class ToolRegistry<A = object> {
           };
           const signal=deadline(context.signal);
           guard(signal);
-          const result=await bounded(signal,()=>execute(args.data,{...context,signal,triggers:input.triggers}));
+          const result=await untilAborted(signal,()=>execute(args,{...context,signal,triggers:input.triggers}));
           if (result.kind !== 'handled') guard(signal);
           if (result.kind !== 'defer') return result;
           // The worker owns cancellation once admitted. Waiting for the
@@ -138,7 +132,7 @@ export class ToolRegistry<A = object> {
             started=true;
             const worker=deadline(abort);
             guard(worker);
-            const segments=await bounded(worker,()=>result.run(worker,(stage,web)=>{
+            const segments=await untilAborted(worker,()=>result.run(worker,(stage,web)=>{
               if (!worker.aborted && active() && context.allowed()) progress(stage,web);
             }));
             guard(worker);
@@ -183,7 +177,7 @@ export class ToolRegistry<A = object> {
         const entry=entries.find(e=>e.spec.name===call.name);
         if (!entry) invalidTool();
         const selected=providers.get(call.name);
-        return entry.bind(call.arguments,input,()=>this.entries.get(call.name)===entry &&
+        return entry.bind(call,input,()=>this.entries.get(call.name)===entry &&
           eligible(entry) && policy.providers[call.name]===selected,selected);
       },
     };

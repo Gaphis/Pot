@@ -54,10 +54,25 @@ globalThis.fetch = async (url, options) => {
     }
   }
   const prompt = Array.isArray(part) ? 'vision-data' : part;
+  if (prompt.includes('pot-retry-first-503') && !failed.has('one-overload')) {
+    failed.add('one-overload');
+    return Response.json({error:{message:'fixture unavailable'}},{status:503,headers:{'retry-after-ms':'75'}});
+  }
   if (['401', '402', '429', '503'].includes(prompt)) {
     if (failed.has(prompt)) throw new Error('unexpected retry');
     failed.add(prompt);
-    return Response.json({ error: { message: 'sensitive error: offline-fixture' } }, { status: Number(prompt) });
+    return Response.json({ error: { message: 'sensitive error: offline-fixture' } },
+      { status: Number(prompt),headers:{'retry-after':prompt==='429'?'2':'172800'} });
+  }
+  if(prompt==='network-error'){
+    const cause=Object.assign(new Error('connect refused'),{code:'ECONNREFUSED'});
+    throw new TypeError('fetch failed',{cause});
+  }
+  if(prompt==='midstream-error'){
+    const partial={id:'partial',object:'chat.completion.chunk',created:1,model:body.model,
+      choices:[{index:0,finish_reason:null,delta:{role:'assistant',content:'partial'}}]};
+    return new Response(`data: ${JSON.stringify(partial)}\n\n`,
+      {headers:{'content-type':'text/event-stream'}});
   }
   if (prompt === 'wait') {
     req.signal.throwIfAborted();

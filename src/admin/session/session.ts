@@ -1,3 +1,5 @@
+import { ModelNotices } from './model-notices.js';
+import type { HarnessPorts } from '../../harness/ports.js';
 import { StickerLibrary } from '../../harness/stickers/library.js';
 import { permitted } from '../../harness/tool-policy.js';
 import { sessionDelivery } from './delivery.js';
@@ -50,6 +52,7 @@ export class ChatSession {
   private adapter?: OutputAdapter;
   private destinations: string[] = [];
   private draining = false;
+  private readonly notices = new ModelNotices();
   private readonly media: SessionMedia;
   private readonly inbox: MessageIngress;
   readonly profiles: ProfileManager;
@@ -185,7 +188,18 @@ export class ChatSession {
       void paused.stop();
       drawings.resume();
     }
-    const canReply = (id: string): boolean => this.host === host && access.allowedReply(id);
+    const canReply = (id: string): boolean =>
+      this.host === host && connection.phase==='online' && access.replyGranted(id);
+    const output = sessionDelivery({
+      adapter:()=>this.host===host ? this.adapter : undefined,
+      canReply,archive:this.archive,media:this.media,events,official,managed,
+      repeated:(group,id,bytes)=>this.stickers.repeated(group,id,bytes),
+    });
+    const onReview:NonNullable<HarnessPorts['onReview']> = code =>
+      events.record('log',code==='unavailable' ? 'note' : 'error',{
+        credentials:'出站检查已拦截 · 疑似凭据', privacy:'出站检查已拦截 · 敏感个人信息',
+        garbled:'出站检查已拦截 · 乱码', unavailable:'出站检查不可用 · 已按设置放行',
+      }[code]);
     const host: Harness = new Harness(config, {
       archive: this.archive,
       archivedImages: images?.archivedImages.bind(images),
@@ -240,25 +254,15 @@ export class ChatSession {
               return this.media.inspect(current, plan, signal);
             }
           : undefined,
-      onReview: code => events.record('log',code==='unavailable' ? 'note' : 'error',{
-        credentials:'出站检查已拦截 · 疑似凭据', privacy:'出站检查已拦截 · 敏感个人信息',
-        garbled:'出站检查已拦截 · 乱码', unavailable:'出站检查不可用 · 已按设置放行',
-      }[code]),
+      onReview,
       onProgress: events.changed,
       onDecision: events.onDecision,
       onSkip: events.onSkip,
-      onTask: (task) => {
-        if (this.host === host && task.state === 'failed' && !models.ready && !models.recovering) {
-          access.sending = access.monitoring = false;
-          schedules.bind([]);
-          void host.stop();
-        }
-        events.task(task);
-      },
-      output: sessionDelivery({
-        adapter:()=>this.host===host ? this.adapter : undefined,
-        canReply,archive:this.archive,media:this.media,events,official,managed,
-        repeated:(group,id,bytes)=>this.stickers.repeated(group,id,bytes),
+      onTask: task=>events.task(task),
+      output,
+      notifyModelUnavailable:this.notices.forSession(config,{
+        models,output,onReview,events,canReply:group=>!this.draining && canReply(group),
+        recalled:(group,id)=>this.archive.recalled(group,id),
       }),
     });
     this.host = host;
@@ -274,7 +278,7 @@ export class ChatSession {
     schedules.bind(
       groups.filter((g) => !access.isBlocked(g) && access.allowedReply(g)),
       this.host.runScheduled.bind(this.host),
-      this.options.models.recovering,
+      !this.options.models.ready || this.options.models.recovering,
     );
   }
 

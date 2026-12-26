@@ -405,6 +405,20 @@ test('a default model without reference support never advertises an edit or asks
   assert.doesNotMatch(sent.at(-1).segments[0].text,/重新/);
 });
 
+test('drawing mode must match the host-verified reference state',()=>{
+  const tools=createMainTools(),policy=toolPolicy.parse({});
+  const bind=(reference,mode)=>tools.resolve({...input,drawEnabled:true,
+    drawOptions:[{source:0,reference}]},policy,'model').bind(tool('draw',{
+      source:0,mode,prompt:'fixture',acknowledgement:'我来画',
+    }).toolCall);
+  assert.doesNotThrow(()=>bind('none','generate'));
+  assert.doesNotThrow(()=>bind('current','edit'));
+  assert.doesNotThrow(()=>bind('quote','edit'));
+  for(const [reference,mode] of [['none','edit'],['current','generate'],['quote','generate'],
+    ['missing','generate'],['missing','edit'],['multiple','generate'],['multiple','edit']])
+    assert.throws(()=>bind(reference,mode),{code:'INVALID_MAIN_SCHEMA'});
+});
+
 test('changing the default provider during preflight does not cancel an explicit named command',async()=>{
   const cfg=config(),started=Promise.withResolvers(),release=Promise.withResolvers(),jobs=[];
   const endpoint={

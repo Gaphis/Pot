@@ -13,6 +13,7 @@ import { mediaMaxAge } from '../shared/media.js';
 import { openDatabase, openReadOnly } from './sqlite.js';
 import { GroupProfile, type GroupWork, type parseGroupNotes } from './group-profile.js';
 import { boundedText } from './gate-summary.js';
+import { redactCredentials } from '../shared/sensitive-text.js';
 
 const digest = (text: string) => createHash('sha256').update(text).digest('hex');
 const scoped = (...ids: string[]) => digest(JSON.stringify(ids));
@@ -64,12 +65,12 @@ function kind(type: string) {
 // Copy only the outer text. Never serialize an adapter event, model caption,
 // embedded transcript, signed attachment URL, file path or transport payload.
 function body(text: string) {
-  return redactPrivateText(text)
+  return redactCredentials(redactPrivateText(text)
     .replace(/(?:data:[\w.+/-]+(?:;[\w=-]+)*;base64,|base64:\/\/)[^\s]+/gi, '〔附件已移除〕')
     .replace(/\[CQ:[^\]]*\]/gi, '〔附件已移除〕')
     .replace(/(?:https?:)?\/\/[^\s<>"']+/gi, url =>
-      /[?&](?:rkey|auth_token|access_token|skey|token|signature|api_key)=/i.test(url) ? '〔附件地址已移除〕' : url)
-    .replace(/\b(?:sk-[\w-]{12,}|(?:rkey|auth_token|access_token|skey|api_key|token)=[^\s&]+)/gi, '〔凭据已移除〕');
+      /[?&](?:rkey|auth_token|access_token|skey|token|signature|api_key|app_secret|client_secret)=/i.test(url)
+        ? '〔附件地址已移除〕' : url));
 }
 
 class RoomLog {
@@ -206,7 +207,7 @@ class RoomLog {
     if (!row) return;
     const files = this.db.prepare('SELECT kind,sha256 FROM media WHERE message=? AND quoted=0 ORDER BY position LIMIT 32')
       .all(parent);
-    const text = boundedText(String(row.text), 768);
+    const text = boundedText(redactCredentials(String(row.text)), 768);
     return {
       text, self: row.sender === null, sameSender: row.sender === sender,
       clipped: !!row.clipped || text !== row.text, media: files.map(f => String(f.kind)),
@@ -241,7 +242,7 @@ class RoomLog {
       media.set(key,list);
     }
     const items = page.map(row => ({
-      seq: Number(row.seq), id: String(row.id), at: Number(row.at), text: String(row.text),
+      seq: Number(row.seq), id: String(row.id), at: Number(row.at), text: redactCredentials(String(row.text)),
       sender: row.sender ? '#' + Buffer.from(String(row.sender),'hex').toString('base64url').slice(0,12) : null,
       withdrawn:!!row.withdrawn, reply: row.reply, mentioned: !!row.mentioned, clipped: !!row.clipped, media: media.get(String(row.id)) ?? [],
     }));
@@ -481,7 +482,7 @@ export class GroupArchive {
     if (!isGroup(group) || !this.allowed(group)) return;
     try {
       const room = this.room(group);
-      room.profile.commit(work, items, room.cutoff());
+      return room.profile.commit(work, items, room.cutoff());
     } catch { this.failure(); }
   }
 

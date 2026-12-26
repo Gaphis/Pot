@@ -131,7 +131,7 @@ export class ConversationAccess {
   }
 
   get suspendedSending() {
-    return !this.managed && !!this.suspended?.sending;
+    return !this.managed && (!!this.suspended?.sending || (this.sending && !this.options.ready()));
   }
 
   get revocationOnly() {
@@ -166,6 +166,7 @@ export class ConversationAccess {
         ...row,
         read,
         reply: read && row.requestedReply && send,
+        ...(!send && this.replyGranted(row.groupId) && {noticeOnly:true}),
         name: this.groupNames.get(row.groupId)?.name,
       };
     });
@@ -211,7 +212,10 @@ export class ConversationAccess {
   }
 
   canSend() {
-    if (!this.options.ready()) return false;
+    return this.options.ready() && this.sendEnabled();
+  }
+
+  private sendEnabled() {
     if (this.privateOnly) return this.official && !!this.gateway && this.qq.friends.length > 0;
     return this.options.allowSend;
   }
@@ -241,15 +245,22 @@ export class ConversationAccess {
   }
 
   gateOnly(groupId: string) {
-    if (this.managed) return this.canRead(groupId) && !this.allowedReply(groupId);
+    if (this.managed) return this.canRead(groupId) && !this.replyGranted(groupId);
     const row = this.index.get(groupId);
     return this.official && row?.kind === 'group' && this.qq.gateGroups.includes(row.id);
   }
 
   allowedReply(groupId: string) {
+    return this.options.ready() && this.replyGranted(groupId);
+  }
+
+  // Readiness gates new inferences, not the authorization for an already
+  // accepted delivery or a fixed offline notice. Never grant a new scope here.
+  replyGranted(groupId: string) {
+    if (this.isBlocked(groupId) || !this.sendEnabled()) return false;
     if (this.managed)
-      return this.canRead(groupId) && !!this.index.get(groupId)?.requestedReply && this.canSend();
-    if (!this.sending || !this.canSend() || this.gateOnly(groupId)) return false;
+      return this.canRead(groupId) && !!this.index.get(groupId)?.requestedReply;
+    if (!this.sending || this.gateOnly(groupId)) return false;
     if (!this.official) return !this.privateOnly;
     const row = this.index.get(groupId);
     return !!row && (!this.privateOnly || row.kind === 'friend');

@@ -358,14 +358,16 @@ test('expired stickers disappear from search and preview before hourly file clea
 test('missing sticker keeps the provided caption, allows silence in chat or answers a required request',async()=>{
   const policy=toolPolicy.parse({});
   for(const [explicit,text,expected] of [
-    [false,'接个梗','接个梗'],[false,undefined,null],[true,undefined,'没翻到合适的表情包呀'],
+    [false,'接个梗','接个梗'],[false,undefined,null],[true,undefined,'feedback'],
+    [true,'','feedback'],[true,'   \r\n','feedback'],[true,'真的\r\n服了🤦‍♂️','真的 服了🤦‍♂️'],
   ]) {
     const triggers=[{...message('x'),explicit}],context={kind:'batch',triggers,stickerEnabled:true};
     const choice=mainTools.resolve(context,policy,'m').bind(tool('reply_sticker',{mood:'没找到',text}).toolCall);
     const result=await choice.invoke({groupId:group,triggers,signal:signal(),allowed:yes,host:{
       phase:'initial',turn:{context},stickers:{pick:async()=>undefined},send:()=>assert.fail('no sticker'),
     }});
-    assert.deepEqual(result,expected===null ? {kind:'handled',outcome:'skipped'} :
+    assert.deepEqual(result,expected==='feedback' ? {kind:'feedback',data:{status:'no_sticker_available'}} :
+      expected===null ? {kind:'handled',outcome:'skipped'} :
       {kind:'deliver',segments:[{type:'text',text:expected}]});
   }
 });
@@ -669,4 +671,159 @@ test('original JPEG, GIF and WebP are kept byte-for-byte and served with the cor
     assert.deepEqual(preview.bytes,bytes);
     assert.deepEqual(await forDelivery(await inspectSticker(bytes)),bytes);
   }
+});
+
+test('emoji and mixed labels stay searchable and editable while invisible or generic labels cannot be added',async t=>{
+  const {library,files}=setup(t);
+  const panel=new StickerControl(library,()=>[]);
+  const data=(await png()).toString('base64');
+  const upload=tags=>panel.actions['sticker-import']({data,tags});
+  for (const tags of ['表情包','梗图 meme','\u200d','😂\u202e','\u0000','！']) await assert.rejects(upload(tags));
+  assert.deepEqual(library.list('global').items,[]);
+  const tags='🐈‍⬛🤷‍♀️';
+  await upload(tags);
+  const row=library.list('global').items[0];
+  const update=(tags,favorite=true)=>panel.actions['sticker-update']({
+    scope:'global',digest:row.digest,tags,enabled:true,favorite,
+  });
+  const found=async mood=>(await library.pick(group,mood,signal()))?.digest;
+  assert.equal(await found('🐈‍⬛'),row.digest);
+  update(tags);
+  assert.equal(library.list('global').items[0].favorite,1);
+  for(const value of ['\u202e','表情包','开心\u0000']) assert.throws(()=>update(value));
+  assert.equal(await found('🤷‍♀️'),row.digest);
+  update('一只可爱的小猫 cat笑死 不喜欢 哭笑不得 book');
+  for (const term of ['猫','CAT','大笑','不喜欢','哭笑不得']) assert.equal(await found(term),row.digest,term);
+  for (const term of ['喜欢','抱抱','委屈','收到','哭','可乐']) assert.equal(await found(term),undefined,term);
+  update('OK啦');
+  assert.equal(await found('收到'),row.digest);
+  assert.equal(files().length,1);
+});
+
+test('a legacy sticker reindexes in place and an empty placeholder can be disabled or retagged',async t=>{
+  const {openDatabase}=await import('../../bin/harness/sqlite.js');
+  const {library,root,open}=setup(t);
+  const bytes=await png(),digest=fingerprint(bytes);
+  await library.upload(bytes,'猫咪');
+  const old=await png('#77aa22');
+  await library.upload(old,'旧标签');
+  (await library.pick(group,'猫咪',signal())).delivered();
+  await library.close();
+  const db=openDatabase(join(root,'stickers.sqlite'));
+  try {
+    db.exec('DELETE FROM terms; PRAGMA user_version=0;');
+    db.prepare('UPDATE stickers SET tags=? WHERE digest=?').run('表情包',fingerprint(old));
+  } finally {db.close();}
+  const again=open();
+  again.start();
+  await again.idle();
+  assert.equal((await again.pick(group,'猫',signal())).digest,digest);
+  assert.equal(again.list('global','猫咪').items[0].uses,1);
+  const legacy=again.list('global','表情包').items[0];
+  assert.equal(legacy.needsTags,true);
+  again.update('global',legacy.digest,legacy.tags,false,false);
+  assert.equal(again.list('global','表情包').items[0].enabled,0);
+  again.update('global',legacy.digest,'❤️‍🔥',true,true);
+  assert.equal((await again.pick(group,'❤️‍🔥',signal())).digest,legacy.digest);
+});
+
+test('compound emoji is allowed in sticker arguments but directional control characters stay forbidden',async()=>{
+  const triggers=[message('emoji')];
+  const context={kind:'direct',triggers,stickerEnabled:true};
+  const tools=mainTools.resolve(context,toolPolicy.parse({}),'m');
+  const bind=(mood,text)=>tools.bind(tool('reply_sticker',{mood,text}).toolCall);
+  for(const bad of ['\u0000','\u202e','\u200b','\u2067']) {
+    assert.throws(()=>bind('开心'+bad,'好耶'),{code:'INVALID_MAIN_SCHEMA'});
+    assert.throws(()=>bind('开心','好耶'+bad),{code:'INVALID_MAIN_SCHEMA'});
+  }
+  const sent=[];
+  const result=await bind('🤦‍♂️','看我😮‍💨').invoke({groupId:group,triggers,signal:signal(),allowed:yes,host:{
+    phase:'initial',turn:{context},stickers:{async pick(room,mood){
+      assert.equal(mood,'🤦‍♂️');
+      return {valid:yes,delivered(){},data:await png(),digest:'a'.repeat(64),description:'捂脸'};
+    }}, send:async segments=>sent.push(segments),
+  }});
+  assert.equal(result.outcome,'replied');
+  assert.deepEqual(sent[0].map(s=>s.type),['text','image']);
+  assert.equal(sent[0][0].text,'看我😮‍💨');
+});
+
+test('a cooldown that starts during Main yields one natural text answer without another tool or receipt',async t=>{
+  const {library}=setup(t);
+  const {personaFile,...defaults}=JSON.parse(readFileSync(new URL('../../config/harness.defaults.json',import.meta.url)));
+  const config=configSchema.parse({...defaults,persona:'测试',directWindowMs:0});
+  const sent=[],requests=[];
+  await library.upload(await png(),'开心');
+  const models=new ModelRouter(config,'deepseek',{deepseek:{async complete(req){
+    if(req.role==='interest')return {text:'{"reply":true,"reason":"直接请求"}'};
+    requests.push(req);
+    if(requests.length===1){
+      (await library.pick(group,'开心',signal())).delivered();
+      return tool('reply_sticker',{mood:'开心',text:''});
+    }
+    return {text:'{"text":"当然去呀"}'};
+  }}});
+  const bot=new Harness(config,{models,stickers:library,output:{async send(r){sent.push(r);}}});
+  t.after(()=>bot.stop());
+  bot.receive({...message('ask'),text:'明天去春游吗',sticker:undefined,attachments:[],mentionedBot:true});
+  await bot.flush();
+  assert.equal(requests.length,2);
+  assert.ok(requests[0].tools.some(s=>s.name==='reply_sticker'));
+  assert.equal(requests[1].tools,undefined);
+  assert.deepEqual(JSON.parse(requests[1].content).toolFeedback,
+    {name:'reply_sticker',data:{status:'no_sticker_available'}});
+  assert.deepEqual(sent.map(r=>r.segments),[[{type:'text',text:'当然去呀'}]]);
+  assert.equal(library.list('global').items[0].uses,1);
+});
+
+test('sticker text fallback cannot replace explicit captions or bypass argument and control validation',async()=>{
+  const triggers=[message('mixed')],context={kind:'batch',triggers,stickerEnabled:true};
+  const tools=mainTools.resolve(context,toolPolicy.parse({}),'m');
+  const bind=(args,block)=>tools.bind({name:'reply_sticker',arguments:args,accompanyingText:block});
+  assert.throws(()=>bind({text:'hi'},'{"mood":"开心"}'),{code:'INVALID_MAIN_SCHEMA'});
+  assert.throws(()=>bind({mood:'开心',groupId:other},'hi'),{code:'INVALID_MAIN_SCHEMA'});
+  const invoke=(text,block)=>bind({mood:'开心',text},block).invoke({groupId:group,triggers,signal:signal(),
+    allowed:yes,host:{phase:'initial',turn:{context},stickers:{pick:async()=>undefined}}});
+  assert.equal((await invoke('原配文','多余正文')).segments[0].text,'原配文');
+  assert.equal((await invoke('','{"text":"好耶"}')).segments[0].text,'好耶');
+  for (const block of ['\u202e反向文字','长'.repeat(61),'{"text":"不要发","draw":{}}','{"request":{}}'])
+    assert.deepEqual(await invoke(undefined,block),{kind:'handled',outcome:'skipped'});
+});
+
+test('only a pre-send stale sticker can fall back, an uncertain send or revoked tool is never replayed',async()=>{
+  const triggers=[message('review')],context={kind:'direct',triggers,stickerEnabled:true};
+  const tools=mainTools.resolve(context,toolPolicy.parse({}),'m');
+  const trySend=async cause=>{
+    let active=true, valid=true;
+    const choice={data:Buffer.from('fixture'),description:'开心',digest:'a'.repeat(64),
+      valid:()=>valid,delivered:()=>assert.fail('not delivered')};
+    const bound=tools.bind(tool('reply_sticker',{mood:'开心',text:'好耶'}).toolCall);
+    return bound.invoke({groupId:group,triggers,signal:signal(),allowed:yes,host:{
+      phase:'initial',turn:{context},active:()=>active,stickers:{pick:async()=>choice},
+      send:async(segments,abort,sequence,reference,beforeDelivery)=>{
+        active=cause!=='revoked';
+        valid=cause!=='expired';
+        beforeDelivery();
+        throw new Error('transport uncertain');
+      },
+    }});
+  };
+  assert.deepEqual(await trySend('expired'),{kind:'deliver',segments:[{type:'text',text:'好耶'}]});
+  await assert.rejects(trySend('revoked'),{code:'QQ_DENIED'});
+  await assert.rejects(trySend('sent'),/transport uncertain/);
+});
+
+test('an invalid picture is silent and genuine file errors stay observable after the warning interval',async t=>{
+  const {library,root,warnings,advance}=setup(t);
+  library.learn(message('bad'),Buffer.from('not-a-picture'),approved('开心'),yes);
+  await library.idle();
+  assert.equal(warnings.length,0);
+  const bytes=await png();
+  await library.upload(bytes,'开心');
+  rmSync(join(root,'stickers',fingerprint(bytes)+'.png'));
+  for(const ms of [0,100,60000]){
+    advance(ms);
+    assert.equal(await library.pick(group,'开心',signal()),undefined);
+  }
+  assert.equal(warnings.length,2);
 });

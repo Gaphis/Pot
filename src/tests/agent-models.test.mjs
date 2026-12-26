@@ -137,3 +137,71 @@ test('a fresh Pi selection unlocks authenticated providers and captioning withou
   const caption=await router.drawingText('finished','sample',0,AbortSignal.timeout(1000),Buffer.from('mock'));
   assert.equal(caption.text,'caption');
 });
+
+test('late errors belong to the original Pi handshake even when the same provider object is reused',async()=>{
+  const {BridgeError}=await import('../../bin/shared/errors.js');
+  for (const path of ['main','draw','search']) {
+    const failed=Promise.withResolvers();
+    const provider={
+      complete:()=>failed.promise,generate:()=>failed.promise,search:()=>failed.promise,
+      webFetch:async()=>assert.fail('unexpected fetch'),
+    };
+    const selection=target('deepseek','same',{imageGeneration:true,search:true});
+    const router=new ModelRouter(config,'deepseek',{deepseek:provider},undefined,selection);
+    const signal=AbortSignal.timeout(2000);
+    const health=[];
+    router.onProviderPaused(()=>health.push(router.ready));
+    const active=path==='draw' ? router.drawingProvider().generate({prompt:'test'},signal)
+      : path==='search' ? router.researchTools('one').search('test',signal)
+      : router.ask('main',{kind:'direct',triggers:[{groupId:'one',userId:'u',id:'a',text:'hi',attachments:[]}]},signal);
+    const done=assert.rejects(active,{code:'AUTH_FAILED'});
+    router.refreshPi(selection,{deepseek:provider});
+    failed.reject(new BridgeError('AUTH_FAILED','stale'));
+    await done;
+    assert.equal(router.ready,true,path);
+    assert.deepEqual(health,[]);
+    router.noteFailure('deepseek','AUTH_FAILED');
+    assert.deepEqual(health,[false]);
+    assert.equal(router.ready,false,'a current error must still pause the provider');
+  }
+});
+
+test('a retired provider cannot retry invalid output on an obsolete connection',async()=>{
+  const {BridgeError}=await import('../../bin/shared/errors.js');
+  const response=Promise.withResolvers();
+  const calls=[];
+  const model=target('deepseek','same');
+  const old={async complete(){calls.push('old');return response.promise;}};
+  const current={async complete(){calls.push('new');return {text:'ok'};}};
+  const engine=new ModelExecutor({...config,outputRetries:1},'deepseek',{deepseek:old},undefined,model);
+  const req={role:'memory',signal:AbortSignal.timeout(1000),timeoutMs:1000,content:'{}',system:'test'};
+  const pending=engine.run(config.profiles.deepseek.memory,req,()=>{throw new BridgeError('PROFILE_INVALID','invalid');});
+  engine.refreshPi(model,{deepseek:current});
+  response.resolve({text:'bad'});
+  await assert.rejects(pending,{code:'PROFILE_INVALID'});
+  assert.deepEqual(calls,['old']);
+  assert.equal(await engine.run(config.profiles.deepseek.memory,req,r=>r.text),'ok');
+  assert.deepEqual(calls,['old','new']);
+});
+
+test('queued drawing and research handles stay with the admitted model across route changes',async()=>{
+  const calls=[];
+  const provider={
+    async complete(){calls.push('summary');return {text:'stale'};},
+    async webFetch(){calls.push('fetch');return {};},
+    async search(){calls.push('search');return [];},
+    async generate(){calls.push('draw');return {image:Buffer.from('irrelevant')};},
+  };
+  const selection=target('deepseek','first',{search:true,imageGeneration:true});
+  const router=new ModelRouter(config,'deepseek',{deepseek:provider},undefined,selection);
+  const draw=router.drawingProvider(),web=router.researchTools('one');
+  const signal=AbortSignal.timeout(2000);
+  router.refreshPi({...selection,model:'next'},{deepseek:provider});
+  assert.equal(draw.available(),false);
+  await assert.rejects(draw.generate({prompt:'do not reroute'},signal),{code:'TOOL_POLICY_CHANGED'});
+  await assert.rejects(web.search('private task',signal),{code:'TOOL_POLICY_CHANGED'});
+  await assert.rejects(web.fetch('https://example.com',signal),{code:'TOOL_POLICY_CHANGED'});
+  await assert.rejects(web.summarize('task',[],signal),{code:'TOOL_POLICY_CHANGED'});
+  assert.deepEqual(calls,[]);
+  assert.ok(router.drawingProvider().available());
+});

@@ -6,8 +6,7 @@ import type { StickerLibrary } from '../../harness/stickers/library.js';
 const digest=z.string().regex(/^[0-9a-f]{64}$/);
 const scope=z.union([z.literal('global'),digest]);
 const target=z.strictObject({scope,digest});
-const tags=z.string().trim().min(1).max(240)
-  .refine(value=>!/[\p{Cc}\p{Cf}]/u.test(value.replaceAll('\u200d','')));
+const tags=z.string().trim().min(1).max(240);
 const page=z.strictObject({scope,query:z.string().trim().max(48).default(''),offset:z.int().nonnegative().default(0)});
 const edit=target.extend({tags,favorite:z.boolean(),enabled:z.boolean()});
 const upload=z.strictObject({tags,data:z.string().max(Math.ceil(maxStickerBytes/3)*4).base64()});

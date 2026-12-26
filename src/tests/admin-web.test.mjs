@@ -530,13 +530,20 @@ test('usage shows history prefix, voice declarations and measured token shares a
     historyPrefix:{blocks:3,matched:2,settingsChanged:!voiceDeclared},voiceDeclared,
     usage:{input:20,cacheRead:70,cacheWrite:0,output:10,totalTokens:100,cacheReported:true},
   });
+  meter.record({target:{provider:'openai-codex',model:'fixture'},role:'web',durationMs:1200,failed:true,
+    attempt:1,failureCode:'RATE_LIMITED',retryDelayMs:2500,
+    transport:{kind:'rate_limit',status:429,retryAfterMs:2000,retryable:true}});
+  meter.record({target:{provider:'openai-codex',model:'fixture'},role:'web',durationMs:800,failed:false,
+    attempt:2,retryCause:'RATE_LIMITED',usage:{input:10,cacheRead:0,output:2,totalTokens:12,cacheReported:true}});
   $('usage').open=true;
   render({usage:meter.snapshot()});
   assert.match($('usageEvents').textContent,/开头相同 2 \/ 3 段/);
   assert.match($('usageEvents').textContent,/指令或工具配置变化/);
   assert.match($('usageEvents').textContent,/已携带语音工具/);
-  assert.match($('usageEvents').querySelector('.error').textContent,/请求缺少语音工具/);
-  assert.match($('tokenLegend').textContent,/缓存读取 70%/);
+  assert.ok(Array.from($('usageEvents').querySelectorAll('.error')).some(node=>/请求缺少语音工具/.test(node.textContent)));
+  assert.match($('usageEvents').textContent,/失败，等待重试.*限流（RATE_LIMITED）.*HTTP 429.*2\.5 秒后重试/);
+  assert.match($('usageEvents').textContent,/重试成功.*限流（RATE_LIMITED）.*第 2 次/);
+  assert.match($('tokenLegend').textContent,/缓存读取 66%/);
   assert.equal($('tokenBar').children.length,3);
   $('period').querySelector('[data-range="session"]').onclick();
   assert.equal($('periodLabel').textContent,'本次运行');
@@ -850,4 +857,66 @@ test('retained sticker controls only clear a confirmed scope and drop the listin
   await $('stickerOffline').onclick();
   render(state,'overview');
   assert.equal(rows.children.length,0);
+});
+
+test('sticker tag drafts and page survive renamed groups, but revoked scopes and new runtimes clear them',async t=>{
+  page(t);
+  const key='b'.repeat(64),digest='d'.repeat(64);
+  const requests=[];
+  t.mock.method(globalThis,'fetch',async(url,options)=>{
+    if (!url.endsWith('/sticker-list')) return new Response('preview');
+    const {scope,offset}=JSON.parse(options.body);
+    requests.push([scope,offset]);
+    return Response.json({more:true,items:[{scope,digest,tags:'表情包',needsTags:true,enabled:1,
+      favorite:0,uses:0,week:0,seen:1,format:'png',expires:Date.now()+10000}]});
+  });
+  const panel=stickerPanel({},createLabels());
+  const render=(label,instanceId='one')=>panel({archiveGroups:label ? [{key,label}] : [],instanceId,stickerRevision:1},'stickers');
+  render('原群名');
+  await tick();
+  const scope=$('stickerScope'),grid=$('stickerGrid');
+  scope.value=key;
+  await scope.onchange();
+  $('stickerNext').onclick();
+  await tick();
+  const field=grid.querySelector('input');
+  field.value='还没保存的标签🤦‍♂️';
+  render('新群名');
+  await tick();
+  assert.deepEqual(requests,[['global',0],[key,0],[key,24]]);
+  assert.match(scope.textContent,/新群名/);
+  assert.equal(grid.querySelector('input'),field);
+  assert.equal(field.value,'还没保存的标签🤦‍♂️');
+  assert.match(grid.textContent,/待补标签/);
+  render('');
+  await tick();
+  assert.deepEqual(requests.at(-1),['global',0]);
+  assert.notEqual(grid.querySelector('input'),field);
+  grid.querySelector('input').value='旧实例';
+  render('','two');
+  await tick();
+  assert.equal(grid.querySelector('input').value,'表情包');
+});
+
+test('paused models show a local reason and leave the existing reply grant revocable',t=>{
+  page(t);
+  const actions=[],labels=createLabels();
+  const render=connectionPanel({act:(...args)=>actions.push(args)},labels);
+  const data={managed:true,official:true,phase:'online',modelReady:false,allowSend:false,sending:false,
+    config:{mode:'forward',url:'ws://127.0.0.1:6700/',groups:[],friends:[]},qq:{appId:'123'},
+    counts:{received:0,sent:0,replies:0},peers:[],observations:[],saved:{},
+    dialogues:[{id:'G',kind:'group',read:true,requestedReply:true,reply:false,noticeOnly:true}],
+    modelPauses:[{provider:'fixture',code:'RATE_LIMITED',retryAt:Date.now()+30000}]};
+  labels.refresh(data.dialogues);
+  render(data,true);
+  assert.match($('liveHint').textContent,/fixture.*限流.*按需再试/);
+  assert.match($('dialogues').textContent,/每分钟最多一次/);
+  const reply=$('dialogues').querySelectorAll('button')[1];
+  assert.equal(reply.disabled,false);
+  reply.onclick();
+  assert.deepEqual(actions[0].slice(0,2),['qq-mode',{appId:'123',kind:'group',id:'G',read:true,reply:false}]);
+  render({...data,modelRecovering:true},false);
+  assert.match($('liveHint').textContent,/自动恢复/);
+  render({...data,modelReady:true,allowSend:true,modelPauses:[]},false);
+  assert.doesNotMatch($('liveHint').textContent,/限流|自动恢复/);
 });

@@ -23,6 +23,7 @@
   "maxContextChars": 6000,
   "timeoutMs": 30000,
   "outputRetries": 1,
+  "connectionRetries": 2,
   "profiles": {
     "openai": {
       "interest": { "provider": "openai", "model": "gpt-6.1-terra", "reasoning": "low", "maxTokens": 256 },

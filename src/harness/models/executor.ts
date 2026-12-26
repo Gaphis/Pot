@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { BridgeError } from '../../shared/errors.js';
-import { piTargetFor, type PiSelection, type AgentRole } from '../../shared/model-contract.js';
-import type { Config, ModelProvider, ModelRequest, ModelResult, ModelTarget } from '../contracts.js';
-
-export type Providers = Partial<Record<ModelTarget['provider'], ModelProvider>>;
+import { connectionDelay } from './failures.js';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { BridgeError, type TransportFailure } from '../../shared/errors.js';
+import type { PiSelection, AgentRole } from '../../shared/model-contract.js';
+import type { Config, ModelRequest, ModelResult, ModelTarget } from '../contracts.js';
+import { ModelBindings, type AvailabilityChange, type Providers } from './bindings.js';
+export type { Providers };
 export interface UsageEvent {
   role: ModelRequest['role'] | 'draw';
   task?: 'chat' | 'accepted' | 'finished' | 'full';
@@ -14,6 +16,9 @@ export interface UsageEvent {
   drawError?: string;
   attempt?: number;
   retryCause?: string;
+  failureCode?: string;
+  transport?: TransportFailure;
+  retryDelayMs?: number;
   gateGroup?: string;
   usage?: ModelResult['usage'];
   historyPrefix?: ModelResult['historyPrefix'];
@@ -64,9 +69,18 @@ function corrected(request: ModelRequest, code: string): ModelRequest {
 export class ModelExecutor {
   readonly config: Config;
   readonly routes: Config['profiles'][string];
-  private providers: Providers;
+  private current: ModelBindings;
+  private readonly stateObservers = new Set<(state: AvailabilityChange) => void>();
+  private readonly providerChanged = (source:ModelBindings, state: AvailabilityChange) => {
+    if (source===this.current) for (const observer of this.stateObservers) observer(state);
+  };
+
+  onAvailability(observer:(state:AvailabilityChange)=>void) {
+    this.stateObservers.add(observer);
+    return ()=>{this.stateObservers.delete(observer);};
+  }
+  get bindings() { return this.current; }
   private readonly observers = new Set<(event: UsageEvent) => void>();
-  private readonly suspended = new Map<string, string>();
   // Roles without a timeline can still reuse routing. Only the opaque UUID
   // goes to Pi. Bound the index for installations with many member profiles.
   private readonly sessions = new Map<string, string>();
@@ -96,7 +110,7 @@ export class ModelExecutor {
     profile: string,
     providers: Providers,
     log?: (event: UsageEvent) => void,
-    private selection?: PiSelection,
+    selection?: PiSelection,
     private readonly persistentSession?: (key: string) => string,
   ) {
     const routes = config.profiles[profile];
@@ -104,91 +118,23 @@ export class ModelExecutor {
       throw new BridgeError('UNKNOWN_PROFILE', 'Unknown profile.');
     this.config = config;
     this.routes = routes;
-    this.providers = providers;
+    this.current = new ModelBindings(routes, providers, selection, this.providerChanged);
     if (log) this.onUsage(log);
   }
 
   refreshPi(selection: PiSelection, providers: Providers) {
-    this.selection = selection;
-    this.providers = providers;
-    // Only a fresh handshake for an available provider permits another attempt.
-    for (const [id, provider] of Object.entries(providers)) {
-      if (provider && provider.ready !== false) this.suspended.delete(id);
-    }
+    const next = new ModelBindings(this.routes, providers, selection, this.providerChanged);
+    this.current.retire();
+    this.current = next;
   }
 
-  get recovering() {
-    return Object.values(this.providers).some((provider) => provider?.ready === false);
-  }
-
-  get ready() {
-    if (this.selection) return this.roleReady('main') && this.roleReady('interest');
-    return (
-      !this.recovering &&
-      Object.values(this.routes).every(
-        ({ provider }) => !!this.providers[provider] && !this.suspended.has(provider),
-      )
-    );
-  }
-
-  roleReady(role: AgentRole) {
-    if (!this.selection) return !this.recovering;
-    const m = piTargetFor(this.selection, role);
-    const provider = this.providers[m.provider];
-    return (
-      m.ready &&
-      !!provider &&
-      provider.ready !== false &&
-      !this.suspended.has(m.provider) &&
-      (!(role === 'vision' || role === 'detail') || m.images)
-    );
-  }
-
-  assigned(role: AgentRole, fallback: ModelTarget): ModelTarget {
-    if (!this.selection) return fallback;
-    const { provider, model, reasoning } = piTargetFor(this.selection, role);
-    return { provider, model, reasoning, maxTokens: fallback.maxTokens };
-  }
-
-  async availableModels(signal: AbortSignal) {
-    const current = this.assigned('main', this.routes.main).model;
-    const names = new Set<string>();
-    for (const id of Object.keys(this.providers)) {
-      const provider = this.providers[id];
-      if (!provider || provider.ready === false || this.suspended.has(id)) continue;
-      if (provider.listModels) {
-        try {
-          for (const name of await provider.listModels(id, signal)) names.add(name);
-          continue;
-        } catch {
-          signal.throwIfAborted();
-        }
-      }
-      // A provider without a catalog can only advertise its configured routes.
-      for (const route of Object.values(this.routes)) if (route.provider === id) names.add(route.model);
-    }
-    names.add(current);
-    return { current, names: [...names] };
-  }
+  get ready() { return this.current.ready; }
+  availableModels(signal: AbortSignal) { return this.current.availableModels(signal); }
+  roleReady(role: AgentRole) { return this.current.roleReady(role); }
+  assigned(role: AgentRole, fallback: ModelTarget) { return this.current.assigned(role, fallback); }
 
   onUsage(observer: (event: UsageEvent) => void) {
     this.observers.add(observer);
-  }
-
-  noteFailure(provider: ModelTarget['provider'], code: string) {
-    if (code === 'INSUFFICIENT_BALANCE' || code === 'AUTH_FAILED') this.suspended.set(provider, code);
-  }
-
-  selected(role: AgentRole) {
-    return this.selection && piTargetFor(this.selection, role);
-  }
-
-  provider(id: ModelTarget['provider']) {
-    return this.providers[id];
-  }
-
-  isPaused(id: ModelTarget['provider']) {
-    return this.suspended.has(id);
   }
 
   publish(event: UsageEvent) {
@@ -204,16 +150,15 @@ export class ModelExecutor {
     options: RunOptions = {},
   ): Promise<T> {
     const { role, signal } = original;
-    target = this.assigned(role, target);
-    if (!this.roleReady(role)) throw new BridgeError('DISABLED', 'Pi agent unavailable.');
-    const provider = this.providers[target.provider];
-    if (!provider) throw new BridgeError('DISABLED', 'Provider disabled.');
+    const bindings = this.current;
+    target = bindings.assigned(role, target);
     let retryCause: string | undefined;
+    let correction: string | undefined;
+    let outputRetries=0, connectionRetries=0;
     for (let attempt = 1; ; attempt++) {
       signal.throwIfAborted();
-      const pause = this.suspended.get(target.provider);
-      if (pause) throw new BridgeError(pause, 'Provider paused.');
-      const request = retryCause ? corrected(original, retryCause) : original;
+      const provider = bindings.require(role, target.provider);
+      const request = correction ? corrected(original, correction) : original;
       options.beforeAttempt?.(attempt);
       const routing = this.routing(target, request.cacheSessionId);
       const started = performance.now();
@@ -221,6 +166,8 @@ export class ModelExecutor {
       let historyPrefix: ModelResult['historyPrefix'];
       let voiceDeclared: boolean | undefined;
       let failure: unknown;
+      let retryDelayMs: number | undefined;
+      let correctOutput=false;
       let failed = true;
       try {
         const result = await provider.complete(request, target);
@@ -231,7 +178,7 @@ export class ModelExecutor {
         if (result.toolCall && (result.text || !request.tools?.some(tool => tool.name === result.toolCall?.name)))
           throw new BridgeError('INVALID_MAIN_SCHEMA','Unexpected tool call.');
         if (!result.toolCall && !result.text?.trim()) throw new BridgeError('EMPTY_RESPONSE', 'Model returned empty output.');
-        const value = validate(result, attempt);
+        const value = validate(result, outputRetries+1);
         failed = false;
         return value;
       } catch (err) {
@@ -240,7 +187,15 @@ export class ModelExecutor {
           usage ??= err.usage;
           // An optional reviewer may use a different model on the same
           // provider. Its outage must not suspend the chat delivery path.
-          if (role!=='outbound') this.noteFailure(target.provider, err.code);
+          if (bindings===this.current && !signal.aborted) {
+            correctOutput=role!=='outbound' && role!=='mention' && role!=='personality' &&
+              !original.webSearch && outputErrors.has(err.code) && outputRetries<(this.config.outputRetries ?? 1);
+            if (correctOutput) retryDelayMs=0;
+            else if (!usage) retryDelayMs=connectionDelay(err, original, connectionRetries, this.config.connectionRetries ?? 2);
+            if (retryDelayMs===undefined && role!=='outbound') {
+              bindings.noteFailure(target.provider, err.code, err.transport, role);
+            }
+          }
         }
       } finally {
         options.record?.(usage);
@@ -252,6 +207,9 @@ export class ModelExecutor {
           failed,
           attempt,
           retryCause,
+          ...(failed && {failureCode:signal.aborted ? 'CANCELLED' : failure instanceof BridgeError ? failure.code : 'MODEL_ERROR'}),
+          ...(failure instanceof BridgeError && failure.transport && {transport:failure.transport}),
+          ...(retryDelayMs!==undefined && {retryDelayMs}),
           gateGroup: options.gateGroup,
           durationMs: Math.round(performance.now() - started),
           ...(historyPrefix && {historyPrefix}),
@@ -261,17 +219,19 @@ export class ModelExecutor {
         this.publish(event);
       }
       signal.throwIfAborted();
-      if (
-        role === 'outbound' ||
-        role === 'mention' ||
-        role === 'personality' ||
-        original.webSearch ||
-        !(failure instanceof BridgeError) ||
-        !outputErrors.has(failure.code) ||
-        attempt > (this.config.outputRetries ?? 1)
-      )
-        throw failure;
-      retryCause = failure.code;
+      if (bindings !== this.current || !(failure instanceof BridgeError)) throw failure;
+      if (retryDelayMs===undefined) throw failure;
+      if (!correctOutput) {
+        // A connection retry preserves the exact prompt, including any prior
+        // format correction. No gate, tool or delivery is replayed here.
+        connectionRetries++;
+        retryCause=failure.code;
+        await sleep(retryDelayMs, undefined, {signal});
+        if (bindings!==this.current) throw failure;
+        continue;
+      }
+      outputRetries++;
+      correction = retryCause = failure.code;
     }
   }
 }

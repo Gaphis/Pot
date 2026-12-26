@@ -1,5 +1,5 @@
 import { parseArgs } from 'node:util';
-import { z } from 'zod';
+import { get } from 'node:http';
 
 export const { values } = parseArgs({ options: {
   port: { type: 'string', default: '8787' },
@@ -13,9 +13,73 @@ export const { values } = parseArgs({ options: {
   pi: { type:'boolean', default:false },
   settings: { type: 'string' },
 } });
-export const port = z.coerce.number().int().min(0).max(65535).parse(values.port);
+export const port = Number(values.port);
+if (!Number.isInteger(port) || port<0 || port>65535) throw new Error('端口必须在 0 到 65535 之间。');
 
 if (values['qq-private-send'] && values['onebot-send']) throw new Error('Choose a single send mode.');
 if (values.pi && (values['enable-deepseek'] || values['enable-openai'])) throw new Error('Choose --pi or explicit providers.');
 if (!values.pi && !values['enable-deepseek'] && (values['qq-images'] || values['qq-search']))
   throw new Error('--qq-images and --qq-search require --enable-deepseek or --pi.');
+
+// Also run directly from a source checkout before dependencies are installed.
+// Probe only loopback and never forward proxy settings, credentials or redirects.
+function probe() {
+  return new Promise<'free'|'busy'|'pot'|'outdated'|'hosted'>(resolve=>{
+    const req=get({
+      hostname:'127.0.0.1',port,path:'/api/health',agent:false,
+      headers:{'X-Pot':'admin'},signal:AbortSignal.timeout(1500),
+    },res=>{
+      res.on('error',()=>resolve('busy'));
+      if (res.statusCode!==200) {
+        resolve('busy');
+        res.destroy();
+        return;
+      }
+      let body='';
+      res.setEncoding('utf8');
+      res.on('data',chunk=>{
+        body+=chunk;
+        if (body.length>8192) {
+          resolve('busy');
+          res.destroy();
+        }
+      });
+      res.on('end',()=>{
+        try {
+          const {instanceId,runtime,modelReady,hosted}=JSON.parse(body);
+          const uuid=/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
+          if (uuid.test(instanceId) && uuid.test(runtime?.controlId) &&
+              typeof runtime.phase==='string' && typeof modelReady==='boolean') {
+            resolve(hosted===true ? 'hosted' : runtime.requiresFullRestart ? 'outdated' : 'pot');
+            return;
+          }
+        } catch { /* Another local service may answer with non-JSON. */ }
+        resolve('busy');
+      });
+    });
+    req.on('error',(error:NodeJS.ErrnoException)=>resolve(error.code==='ECONNREFUSED' ? 'free' : 'busy'));
+  });
+}
+
+export async function checkConsole(bindFailed=false) {
+  if (!port) return;
+  const state=await probe();
+  if (state==='free' && !bindFailed) return;
+  const address='127.0.0.1:'+port;
+  if (state==='pot' || state==='outdated' || state==='hosted') {
+    console.log('Pot 管理台已在运行 · http://'+address+'/');
+    const suffix=port===8787 ? '' : ' --port '+port;
+    const cli=process.platform==='win32' ? 'node bin/admin/restart.js' : './start.sh restart';
+    if (state==='hosted') {
+      console.log('重启命令 '+cli+(process.platform==='win32' ? ' --allow-full' : '')+suffix);
+      return;
+    }
+    if (state!=='outdated') console.log('仅重启机器人可用 '+cli+suffix);
+    console.log('更新管理程序需先停止原服务，再完整启动 Pot。');
+    return;
+  }
+  console.error(address+' 已被占用，未能确认是 Pot 管理台。请检查占用进程，或用 --port 指定其他空闲端口。');
+  process.exitCode=1;
+}
+
+if (import.meta.main) await checkConsole();

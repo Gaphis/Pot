@@ -30,16 +30,37 @@ function profileExcerpt(raw: string | undefined, budget: number) {
   if (!raw || raw.length <= budget) return raw;
   let profile;
   try { profile = JSON.parse(raw); } catch { return prefix(raw, budget); }
-  if (!profile?.replyPreferences) return prefix(raw, budget);
-  const { member, replyPreferences } = profile;
-  if (!Array.isArray(replyPreferences.explicit) || !Array.isArray(replyPreferences.inferred)) return undefined;
-  const explicit = [...replyPreferences.explicit], inferred = [...replyPreferences.inferred];
-  while (explicit.length || inferred.length) {
-    const reduced = JSON.stringify({ member, replyPreferences: { explicit, inferred } });
-    if (reduced.length <= budget) return reduced;
-    (inferred.length ? inferred : explicit).pop();
+  if (!profile || typeof profile !== 'object' || Array.isArray(profile)) return undefined;
+  const reduced:Record<string,unknown>={};
+  const fits=(next:Record<string,unknown>)=>JSON.stringify(next).length<=budget;
+  if(typeof profile.member==='string' && fits({member:profile.member}))reduced.member=profile.member;
+  const preferences=profile.replyPreferences;
+  if (preferences && Array.isArray(preferences.explicit) && Array.isArray(preferences.inferred)) {
+    const kept={explicit:[] as unknown[],inferred:[] as unknown[]};
+    for(const kind of ['explicit','inferred'] as const)for(const value of preferences[kind]){
+      const next={...reduced,replyPreferences:{...kept,[kind]:[...kept[kind],value]}};
+      if(fits(next))kept[kind].push(value);
+    }
+    if(kept.explicit.length||kept.inferred.length)reduced.replyPreferences=kept;
   }
-  return undefined;
+  if(typeof profile.summary==='string'){
+    let lo=0,hi=profile.summary.length,best='';
+    while(lo<=hi){
+      const n=Math.floor((lo+hi)/2),value=prefix(profile.summary,n);
+      if(fits({...reduced,summary:value})){best=value;lo=n+1;}else hi=n-1;
+    }
+    if(best)reduced.summary=best;
+  }
+  for(const key of ['recent','topics']){
+    if(!Array.isArray(profile[key]))continue;
+    const values:unknown[]=[];
+    for(const value of profile[key]){
+      if(!fits({...reduced,[key]:[...values,value]}))break;
+      values.push(value);
+    }
+    if(values.length)reduced[key]=values;
+  }
+  return Object.keys(reduced).length ? JSON.stringify(reduced) : undefined;
 }
 
 // Keep data in the user message. Never truncate a serialized JSON object mid-field.

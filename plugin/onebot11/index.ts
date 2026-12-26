@@ -122,9 +122,11 @@ export class OneBot implements OutputAdapter {
     if (socket?.readyState !== WebSocket.OPEN) throw new BridgeError('ONEBOT_DISCONNECTED', 'Not connected.');
     const echo = String(++this.sequence);
     const frame = JSON.stringify({ ...encode(this.config, reply), echo });
+    // Media is sent inline as base64. The peer may upload it before ACK.
+    const timeoutMs = reply.segments.some(s=>s.type==='image') ? 25_000 : 10_000;
     return new Promise<Delivery | void>((resolve, reject) => {
       const abort = () => finish('CANCELLED');
-      const timer = setTimeout(() => finish('ONEBOT_TIMEOUT'), 10000);
+      const timer = setTimeout(() => finish('ONEBOT_TIMEOUT'), timeoutMs);
       const finish = (error?: string, receipt?: Delivery) => {
         if (!this.pending.delete(echo)) return;
         clearTimeout(timer);
@@ -134,7 +136,8 @@ export class OneBot implements OutputAdapter {
       };
       this.pending.set(echo, finish);
       signal.addEventListener('abort', abort, { once: true });
-      socket.send(frame, err => { if (err) finish('ONEBOT_SEND'); });
+      try { socket.send(frame, err => { if (err) finish('ONEBOT_SEND'); }); }
+      catch { finish('ONEBOT_SEND'); }
     });
   }
 }

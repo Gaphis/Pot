@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { fileURLToPath } from 'node:url';
 import { UsageMeter } from '../../bin/harness/usage.js';
 import { JsonWriter } from '../../bin/harness/json-writer.js';
+import { AdminEvents } from '../../bin/admin/events.js';
 
 function storage(t) {
   const dir = mkdtempSync(fileURLToPath(new URL('../../tmp/usage-test-',import.meta.url)));
@@ -165,4 +166,52 @@ test('legacy usage without retry counters retains exact chat rates independently
   assert.equal(snapshot.all.main.retries,1);
   assert.equal(snapshot.all.retries,1);
   assert.equal(snapshot.session.chat.hitRate,null);
+});
+
+test('recent diagnostics keep only bounded failure metadata and never persist it',async t=>{
+  const file=storage(t),meter=new UsageMeter(file);
+  meter.record({...sample(undefined,'main',true),attempt:1,failureCode:'RATE_LIMITED',retryDelayMs:2500,
+    transport:{kind:'rate_limit',status:429,retryAfterMs:2000,retryable:true}});
+  meter.record({...sample({input:2,output:1},'main'),attempt:2,retryCause:'RATE_LIMITED'});
+  meter.record({...sample(undefined,'web',true),attempt:1,failureCode:'private raw failure',
+    transport:{kind:'network',status:503,retryable:true,url:'https://private.invalid/'}});
+  const recent=meter.snapshot().recent;
+  assert.equal(recent[2].failureCode,'RATE_LIMITED');
+  assert.equal(recent[2].retryDelayMs,2500);
+  assert.deepEqual(recent[2].transport,{kind:'rate_limit',status:429,retryAfterMs:2000,retryable:true});
+  assert.equal(recent[0].failureCode,undefined);
+  assert.equal(recent[0].transport,undefined);
+  assert.equal(recent[1].retryCause,'RATE_LIMITED');
+  assert.equal(recent[1].attempt,2);
+  await meter.flush();
+  assert.doesNotMatch(readFileSync(file,'utf8'),/RATE_LIMITED|retryDelay|retryCause|transport|private|url/);
+});
+
+test('admin model diagnostics coalesce repeated failures and report a later recovery without raw errors',()=>{
+  const events=new AdminEvents();
+  const failed={...sample(undefined,'main',true),attempt:1,failureCode:'RATE_LIMITED',retryDelayMs:1500,
+    transport:{kind:'rate_limit',status:429,retryAfterMs:1000,retryable:true},message:'private response'};
+  events.usage(failed);
+  events.usage(failed);
+  assert.equal(events.entries.log.length,1);
+  assert.match(events.entries.log[0].text,/主回复.*服务限流.*RATE_LIMITED.*HTTP 429.*1\.5 秒后重试.*重复 2 次/);
+  events.usage({...sample({input:1,output:1},'main'),attempt:2,retryCause:'RATE_LIMITED'});
+  assert.match(events.entries.log[1].text,/主回复.*服务限流.*第 2 次尝试成功/);
+  events.usage({...sample(undefined,'web',true),failureCode:'private response body'});
+  assert.match(events.entries.log[2].text,/WebFetch.*模型调用失败.*最终失败/);
+  assert.doesNotMatch(JSON.stringify(events.entries.log),/private response|body/);
+});
+
+test('network, missing credential and unknown model codes remain observable through the safe whitelist',()=>{
+  const meter=new UsageMeter(),events=new AdminEvents();
+  for(const [failureCode,label] of [
+    ['NETWORK_ERROR','网络连接失败'],['NO_KEY','凭据未配置'],['UNKNOWN_MODEL','模型不可用'],
+  ]) {
+    const event={...sample(undefined,'interest',true),failureCode};
+    meter.record(event);
+    events.usage(event);
+    assert.match(events.entries.log.at(-1).text,new RegExp(label+'.*'+failureCode));
+  }
+  assert.deepEqual(meter.snapshot().recent.map(row=>row.failureCode),
+    ['UNKNOWN_MODEL','NO_KEY','NETWORK_ERROR']);
 });

@@ -354,3 +354,18 @@ test('clipping and compaction preserve labelled outer image evidence without quo
   assert.match(info.text,/〔图像摘要〕戴蓝帽的小猫/);
   assert.doesNotMatch(plan.compaction.source,/不应保留|private|rkey=/);
 });
+
+test('restoring an older timeline scrubs credentials from nested text, summaries and media fallback',async()=>{
+  const {GateHistory}=await import('../../bin/harness/gate-history.js');
+  const history=new GateHistory('main');
+  const secret='Bearer '+'z'.repeat(28);
+  const saved=history.snapshot();
+  saved.rows=[JSON.stringify({id:'old',userId:'member',text:secret,senderName:secret,
+    embedded:[{path:'1',kind:'quote',text:secret}],attachments:[{kind:'image',description:secret}]})];
+  saved.summary={covered:2,text:secret,media:{until:Date.now()+30000,fallback:secret}};
+  const restored=new GateHistory('main',saved).snapshot();
+  assert.doesNotMatch(JSON.stringify(restored),/zzzz/);
+  assert.match(restored.summary.text,/凭据已移除/);
+  assert.equal(JSON.parse(restored.rows[0]).id,'old');
+  assert.equal(restored.session,saved.session);
+});

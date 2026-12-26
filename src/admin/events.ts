@@ -8,6 +8,8 @@ import type { UsageEvent } from '../harness/models.js';
 import type { ImageView } from './images.js';
 import { recognitionScope } from '../harness/recognition.js';
 import { mediaMaxAge } from '../shared/media.js';
+import { redactCredentials } from '../shared/sensitive-text.js';
+import { failureLabels, safeAttempt, safeFailureCode, safeRetryDelay, safeTransport, transportLabels } from '../shared/model-diagnostics.js';
 
 export const gateLabel = recognitionScope;
 
@@ -55,6 +57,7 @@ export class AdminEvents {
   readonly counts = { received: 0, replies: 0, sent: 0 };
   readonly entries = { live: [] as Entry[], log: [] as Entry[] };
   readonly decisions = new Map<string, { passed: number; skipped: number; messages: number }>();
+  private modelIssue?:{key:string;entry:Entry;base:string;count:number;time:number};
   readonly changed = () => {
     this.version++;
   };
@@ -86,7 +89,9 @@ export class AdminEvents {
     extra?: Pick<Entry, 'check' | 'search' | 'decision'>,
   ) {
     const list = this.entries[channel];
-    list.push({ time: Date.now(), type, text: text.slice(0, 1600), label, images, nested, ...extra });
+    const storedText=channel==='log' ? redactCredentials(text) : text;
+    const storedLabel=channel==='log' ? redactCredentials(label) : label;
+    list.push({ time: Date.now(), type, text: storedText.slice(0, 1600), label:storedLabel, images, nested, ...extra });
     if (list.length > 50) list.shift();
     this.added.set(list.at(-1)!,++this.version);
   }
@@ -99,7 +104,43 @@ export class AdminEvents {
     ].filter(Boolean).join(' · '));
   };
 
+  private modelRecord(key:string,type:string,text:string) {
+    const now=Date.now(),previous=this.modelIssue;
+    if(previous?.key===key && now-previous.time<5000 && this.entries.log.includes(previous.entry)) {
+      previous.count++;
+      previous.time=now;
+      previous.entry.text=previous.base+' · 重复 '+previous.count+' 次';
+      this.edited.set(previous.entry,++this.version);
+      return;
+    }
+    this.record('log',type,text);
+    this.modelIssue={key,entry:this.entries.log.at(-1)!,base:text,count:1,time:now};
+  }
+
   usage(event: UsageEvent) {
+    const stages:Record<string,string>={
+      outbound:'出站检查',personality:'人格更新',mention:'@ 关联抽取',interest:'门控',main:'主回复',web:'WebFetch',
+      vision:'原图识别',detail:'原图补查',memory:'记忆',rag:'检索',compact:'门控压缩',mainCompact:'主回复压缩',draw:'普通绘图',
+    };
+    const code=safeFailureCode(event.failureCode);
+    const retryCode=safeFailureCode(event.retryCause);
+    const displayCode=code ?? retryCode;
+    const transport=safeTransport(event.transport);
+    const codeLabel=displayCode ? failureLabels[displayCode] : undefined;
+    const kindLabel=transport ? transportLabels[transport.kind] : undefined;
+    const status=transport?.status;
+    const attempt=safeAttempt(event.attempt) ?? 1;
+    const retryDelay=safeRetryDelay(event.retryDelayMs);
+    const parts=[stages[event.role] ?? '模型调用'];
+    if(displayCode && codeLabel)parts.push(codeLabel+'（'+displayCode+'）');
+    else if(kindLabel)parts.push(kindLabel);
+    else if(event.failed)parts.push('模型调用失败');
+    if(kindLabel && code && kindLabel!==failureLabels[code])parts.push(kindLabel);
+    if(status!==undefined)parts.push('HTTP '+status);
+    if(event.failed && retryDelay!==undefined)parts.push('第 '+attempt+' 次失败',retryDelay<1000?'即将重试':(retryDelay/1000).toFixed(1)+' 秒后重试');
+    else if(event.failed)parts.push('最终失败');
+    else if(attempt>1 || event.retryCause)parts.push('第 '+attempt+' 次尝试成功');
+    const observable=event.failed || attempt>1 || !!event.retryCause;
     if (event.role === 'draw') {
       const label: Record<string, string> = {
         AUTH_FAILED: '绘图凭据失效',
@@ -124,40 +165,19 @@ export class AdminEvents {
           'GPT Image',
           event.failed ? (label[event.drawError ?? ''] ?? '未取得成图') : '已生成图片',
           event.drawError,
+          kindLabel,
+          status!==undefined ? 'HTTP '+status : undefined,
+          retryDelay!==undefined ? (retryDelay<1000?'即将重试':(retryDelay/1000).toFixed(1)+' 秒后重试') : undefined,
           (event.durationMs / 1000).toFixed(1) + ' 秒',
         ]
           .filter(Boolean)
           .join(' · '),
       );
     }
-    if (event.retryCause) {
-      const role = {
-        outbound: '出站检查',
-        personality: '人格更新',
-        mention: '@ 关联抽取',
-        interest: '门控',
-        main: '主回复',
-        web: 'WebFetch',
-        vision: '原图识别',
-        detail: '原图补查',
-        memory: '记忆',
-        rag: '检索',
-        compact: '门控压缩',
-        mainCompact: '主回复压缩',
-        draw: '普通绘图',
-      }[event.role];
-      this.record(
-        'log',
-        'system',
-        role +
-          ' · ' +
-          event.retryCause +
-          ' · 第 ' +
-          ((event.attempt ?? 2) - 1) +
-          ' 次重试' +
-          (event.failed ? '失败' : '成功'),
-      );
-    }
+    if(event.role!=='draw' && observable) this.modelRecord(
+      [event.role,event.failed ? retryDelay===undefined?'final':'retrying' : 'recovered',
+        displayCode??transport?.kind??'generic',status].join(':'),
+      event.failed && retryDelay===undefined ? 'error' : 'system',parts.join(' · '));
     this.version++;
   }
 
@@ -210,7 +230,7 @@ export class AdminEvents {
         QQ_REPLY_EXPIRED: '原消息回复窗口已过，请重新提交请求。',
       };
       const failure =
-        explanations[task.error ?? ''] ?? (task.error?.startsWith('QQ_SEND') ? 'QQ 未确认发送' : '任务失败');
+        explanations[task.error ?? ''] ?? failureLabels[safeFailureCode(task.error) ?? ''] ?? (task.error?.startsWith('QQ_SEND') ? 'QQ 未确认发送' : '任务失败');
       const stage = {command:'命令',direct:'直接回复',batch:'群聊批次',memory:'后台处理'}[task.kind];
       this.record('live', 'error', [gateLabel(task.groupId), stage + ' #' + task.id, failure, task.error].join(' · '));
     }

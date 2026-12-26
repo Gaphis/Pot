@@ -55,6 +55,7 @@ export class Controller {
   private readonly tools: ToolSettings;
   private readonly configEditable: boolean;
   private readonly models: ModelRouter;
+  private readonly stopWatchingModels:()=>void;
   private readonly images?: ImageCache;
   private readonly contexts?: ModelContexts;
   private readonly members: MemberDirectory;
@@ -147,6 +148,12 @@ export class Controller {
       schedules: this.schedules,
       research: this.research,
     });
+    this.stopWatchingModels=models.onAvailability(({provider,code,retryInMs})=>{
+      if (this.closing) return;
+      this.chat.sync();
+      events.record('log',retryInMs ? 'error' : 'system',provider+' · '+code+
+        (retryInMs ? ' · 暂停 '+Math.ceil(retryInMs/1000)+' 秒，之后按需再试。' : ' · 等待下次请求验证恢复。'));
+    });
     const link: TransportContext = {
       state: connection,
       access: this.access,
@@ -201,6 +208,12 @@ export class Controller {
   }
   attach(socket: WebSocket) {
     this.onebot.attach(socket);
+  }
+
+  modelUnavailableAtStartup(hasSelection: boolean) {
+    this.events.record('log','error',hasSelection
+      ? '模型未就绪，请检查主回复和门控的模型配置与登录状态，修复后重启机器人。'
+      : '无法建立 Pi 连接，请检查本地安装和模型配置，修复后重启机器人。');
   }
 
   bridgeStatus(connected: boolean, web?: WebLookup) {
@@ -263,6 +276,7 @@ export class Controller {
     // Do not run the user-facing disconnect action, which disables auto-login.
     this.closing = true;
     await this.mutations;
+    this.stopWatchingModels();
     this.chat.archive.stopMaintenance();
     await Promise.all([this.disconnect(), ...this.cleanups]);
     await this.chat.stickers.close();

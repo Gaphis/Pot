@@ -1,3 +1,4 @@
+import { containsCredentials, redactCredentials } from '../shared/sensitive-text.js';
 import { z } from 'zod';
 import { createHash, randomUUID } from 'node:crypto';
 
@@ -25,12 +26,12 @@ export interface Recognition {summary:string;sticker?:StickerDecision}
 
 // Legacy plain text is a valid caption but never a collection decision.
 export function parseRecognition(raw:string):Recognition {
-  const clean=(s:string)=>s.trim().replace(/\s+/g,' ').slice(0,480);
+  const clean=(s:string)=>redactCredentials(s).trim().replace(/\s+/g,' ').slice(0,480);
   try {
     const value=JSON.parse(raw.trim().replace(/^\x60{3}(?:json)?\s*|\s*\x60{3}$/gi,''));
     if (typeof value?.summary==='string' && value.summary.trim()) {
       const parsed=stickerDecision.safeParse(value.sticker);
-      return {summary:clean(value.summary),...(parsed.success && {sticker:parsed.data})};
+      return {summary:clean(value.summary),...(parsed.success && !containsCredentials(raw) && {sticker:parsed.data})};
     }
   } catch { /* Plain captions have no sticker decision. */ }
   return {summary:clean(raw)};

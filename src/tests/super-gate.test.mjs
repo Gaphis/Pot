@@ -170,3 +170,26 @@ test('auth storage failures and duplicates are silent, with no fallback into dra
   assert.equal(requests.length,0);
   assert.equal(bot.messages.get('room','1'),undefined);
 });
+
+test('regular messages redact credential-bearing segments before storage, inference and repeat comparison',async t=>{
+  const {bot,requests,sent}=app();
+  t.after(()=>bot.stop());
+  const groupId='qq:123:group:fixture';
+  const secret='x'.repeat(28);
+  const text='参考 https://example.org/guide?q=chat 以及 Bearer '+secret;
+  const first=incoming('a',text,{groupId,mentionedBot:true,senderName:'token='+secret,
+    embedded:[{path:'1',kind:'quote',text:'app_secret='+secret,sender:'ghp_'+secret}],
+    attachments:[{id:'img',kind:'image',description:'api_key='+secret}]});
+  bot.receive(first);
+  await bot.flush();
+  assert.ok(requests.some(r=>r.role==='main'));
+  assert.equal(first.text,text,'the caller owns the original event');
+  const input=JSON.stringify([requests,bot.messages.get(groupId,'a'),
+    bot.gateHistories.get(groupId).snapshot(),bot.mainHistories.get(groupId).snapshot()]);
+  assert.equal(input.includes(secret),false);
+  assert.ok(input.includes('https://example.org/guide?q=chat'));
+  assert.match(input,/凭据已移除/);
+  for(const userId of ['b','c'])bot.receive(incoming(userId,'Bearer '+secret,{groupId,userId}));
+  await bot.flush();
+  assert.ok(!sent.some(s=>s.repeat));
+});

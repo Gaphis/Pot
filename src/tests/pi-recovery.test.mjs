@@ -37,6 +37,7 @@ function fixture(t, native=false) {
     "  if(text==='fresh-during-drain')appendFileSync(marker,'ready');",
     "  if(text==='slow'){const wait=setInterval(()=>{if(existsSync(marker)){clearInterval(wait);send({text:'completed',stopReason:'stop'});}},10);wait.unref();continue;}",
     "  if(text==='anonymous'){console.log(JSON.stringify({id:null,error:{code:'TOO_LARGE',message:'limit'}}));continue;}",
+    "  if(text==='oversize-output'){process.stdout.write('{\\\"id\\\":'+JSON.stringify(id)+',\\\"result\\\":{\\\"text\\\":\\\"'+'界'.repeat(1500000)+'\\\"}}\\r\\n');continue;}",
 
     "  if(text==='crash')process.exit(3);",
     "  if(text==='stall')continue;",
@@ -124,6 +125,17 @@ test('oversize checks include JSON escaping and anonymous size failures return p
   await assert.rejects(pi.complete(request('anonymous'),target),{code:'TOO_LARGE'});
   assert.equal((await pi.complete(request('fresh'),target)).text,'ok');
   assert.deepEqual(events(),['boot','complete','complete']);
+});
+
+test('an oversized child frame fails only its matching request and preserves concurrent and following frames',
+  {timeout:5000},async t=>{
+  const {pi}=fixture(t);
+  const oversized=assert.rejects(pi.complete(request('oversize-output',4000),target),{code:'TOO_LARGE'});
+  const peer=pi.complete(request('fresh',4000),target);
+  await oversized;
+  assert.equal((await peer).text,'ok');
+  assert.equal((await pi.complete(request('after',4000),target)).text,'ok');
+  assert.equal(pi.ready,true);
 });
 
 test('aborting a hung call frees the group promptly without interrupting its concurrent peer',

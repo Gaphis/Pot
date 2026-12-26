@@ -1,3 +1,4 @@
+import { containsCredentials } from '../shared/sensitive-text.js';
 import { ruleFor,type RepeatSettings } from '../harness/repeat-settings.js';
 import { idFor,memberKey } from '../harness/member-id.js';
 import { existsSync, readFileSync } from 'node:fs';
@@ -82,8 +83,8 @@ export class MemberDirectory {
     current.count++;
     if (sender && timestamp >= current.lastSeen) {
       const earlier = [current.card,current.username];
-      if (sender.card) current.card = sender.card;
-      if (sender.username) current.username = sender.username;
+      if (sender.card) current.card = containsCredentials(sender.card) ? undefined : sender.card;
+      if (sender.username) current.username = containsCredentials(sender.username) ? undefined : sender.username;
       if (sender.role) current.role = sender.role;
       if (sender.avatar !== undefined) current.avatar = sender.avatar;
       current.aliases = [...new Set([...earlier,...current.aliases])].filter((value):value is string =>

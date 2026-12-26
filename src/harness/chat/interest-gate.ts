@@ -12,6 +12,7 @@ import type { HarnessPorts, Turn, SelectedTurn } from '../ports.js';
 import type { Outcome } from '../scheduler.js';
 import { shortId } from '../gate-history.js';
 import { TopicInterest, type InterestPolicy } from '../topic-interest.js';
+import { addressed, notifyUnavailable } from './model-failure.js';
 
 type GatePorts = Pick<
   HarnessPorts,
@@ -33,6 +34,7 @@ type GatePorts = Pick<
   | 'researchAvailable'
   | 'web'
   | 'onDecision'
+  | 'notifyModelUnavailable'
 >;
 type Respond = (turn: SelectedTurn, signal: AbortSignal) => Promise<Outcome>;
 type Resume = (groupId: string, id: string, run: (signal: AbortSignal) => Promise<Outcome>) => void;
@@ -90,8 +92,10 @@ export class InterestGate {
         : undefined;
     const gate = await models
       .ask('interest', { ...context, gateHistory, imageOptions, recentTopics }, signal, gateGroup)
-      .catch((error) => {
+      .catch(async(error) => {
         pendingMention?.cancel?.();
+        await notifyUnavailable(this.ports.notifyModelUnavailable,last,error,signal,
+          gateGroup===undefined && addressed(context.triggers));
         throw error;
       });
     const parsed = gate.decision ?? structured(gate.text, decisionSchema);

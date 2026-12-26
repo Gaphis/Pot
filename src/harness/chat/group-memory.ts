@@ -1,3 +1,4 @@
+import { setImmediate as yieldTurn } from 'node:timers/promises';
 import { createHash } from 'node:crypto';
 import { BridgeError } from '../../shared/errors.js';
 import { isGroup } from '../../shared/channel.js';
@@ -39,8 +40,10 @@ export class GroupMemory {
       return;
     }
     const ready = () => this.allowed(group) && models.ready && models.roleReady('memory');
-    if (!ready()) return;
-    if (!archive.prepareGroup(group)) return;
+    // No synthetic task for an empty or single-speaker tail. The CLI
+    // observes task completions, and a scheduled read must recheck evidence
+    // after any wait behind other jobs in this room.
+    if (!ready() || !archive.prepareGroup(group)) return;
     const {id,done}=this.queue.schedule('memory',group,[],async signal=>{
       const check=()=>{
         signal.throwIfAborted();
@@ -50,9 +53,15 @@ export class GroupMemory {
       const scope=createHash('sha256').update(group).digest('hex').slice(0,12);
       const current=archive.prepareGroup(group);
       if (!current) return 'skipped';
+      if (current==='continue') {
+        // Yield to I/O and queue the next bounded scan behind interactive work.
+        await yieldTurn(undefined,{signal});
+        job.pending=true;
+        return 'skipped';
+      }
       const items=await models.refreshGroup(scope,current.content,signal,check);
       check();
-      archive.commitGroup(group,current,items);
+      if (archive.commitGroup(group,current,items) && current.more) job.pending=true;
       return 'observed';
     });
     const job={id,pending:false};

@@ -205,3 +205,25 @@ test('native Main tools preserve the prompt across cooldown and narrow the grant
   // Losing permissions is a genuine change to the prefix, never count it as a cache hit.
   assert.ok(meter.snapshot().recent[0].historyPrefix.settingsChanged);
 });
+
+test('a Codex text block paired with a native sticker call survives JSONL as a single validated caption',
+  {timeout:20000},async t=>{
+  const {provider,selection}=await offlineCodex(t);
+  const router=new ModelRouter(cfg,'deepseek',{'openai-codex':provider},undefined,selection);
+  const m=row('s','mixed-sticker-fixture',{explicit:true});
+  const h=new GateHistory('main');
+  h.append(m);
+  const context={kind:'direct',triggers:[m],mainHistory:h,stickerEnabled:true};
+  const signal=AbortSignal.timeout(10000);
+  const {answer}=await router.ask('main',context,signal);
+  assert.equal(answer.text,'');
+  assert.equal(answer.tool.name,'reply_sticker');
+  const sent=[];
+  const result=await answer.tool.invoke({groupId:m.groupId,triggers:[m],signal,allowed:()=>true,host:{
+    phase:'initial',turn:{context},stickers:{pick:async()=>({
+      data:Buffer.from('fixture'),digest:'d'.repeat(64),description:'无语',valid:()=>true,delivered(){},
+    })}, send:async segments=>sent.push(segments),
+  }});
+  assert.equal(result.kind,'handled');
+  assert.deepEqual(sent.map(segments=>segments.map(s=>s.type==='text' ? s.text : s.type)),[['真的服了🤦‍♂️','image']]);
+});

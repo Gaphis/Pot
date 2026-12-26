@@ -175,7 +175,7 @@ export class QQConnection {
         chat.start(gateway, history);
         events.record('log', 'system', '腾讯网关已就绪。只有白名单消息会进入模型。');
       },
-      allowReply: (groupId) => this.gateway === gateway && access.allowedReply(groupId),
+      allowReply: (groupId) => this.gateway === gateway && access.replyGranted(groupId),
       interruptRepeat: (groupId) => {
         if (this.gateway === gateway) chat.live?.repeater.interrupt(groupId);
       },

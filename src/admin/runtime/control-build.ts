@@ -1,9 +1,17 @@
 import { createHash } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
-function controlVersion() {
+const controlFiles=['../server.js','../launch.js','../pi-session.js','./control-build.js','./supervisor.js','./ipc.js'];
+const replacementFiles=[...controlFiles,'./worker.js','./bot.js','./cleanup.js'];
+
+const run=promisify(execFile);
+
+function controlVersion(files=controlFiles) {
   const hash=createHash('sha256');
-  for (const path of ['../server.js','../launch.js','../pi-session.js','./control-build.js','./supervisor.js','./ipc.js']) {
+  for (const path of files) {
     hash.update(path).update(readFileSync(new URL(path,import.meta.url)));
   }
   return hash.digest('hex');
@@ -38,6 +46,20 @@ export class ControlBuild {
       if (this.version!==controlVersion()) return false;
       this.site=readSite();
       return true;
+    } catch { return false; }
+  }
+
+  async replacementReady() {
+    try {
+      const revision=controlVersion(replacementFiles);
+      const site=readSite().version;
+      const signal=AbortSignal.timeout(8000);
+      const paths=replacementFiles.map(path=>fileURLToPath(new URL(path,import.meta.url)));
+      await run(process.execPath,[
+        '--experimental-vm-modules',fileURLToPath(new URL('./check-modules.js',import.meta.url)),...paths,
+      ],{signal,windowsHide:true,env:{}});
+      // A second build during validation invalidates this handover.
+      return revision===controlVersion(replacementFiles) && site===readSite().version;
     } catch { return false; }
   }
 }

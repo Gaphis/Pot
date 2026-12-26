@@ -1,3 +1,4 @@
+import { redactCredentials } from '../shared/sensitive-text.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { BridgeError, type TokenUsage } from '../shared/errors.js';
@@ -123,15 +124,28 @@ export class GateHistory {
     if (!state) return;
     if (state.mode !== mode) throw new Error('Unexpected timeline role');
     this.summary = state.summary;
+    if (this.summary) {
+      this.summary.text=redactCredentials(this.summary.text);
+      if (this.summary.media) this.summary.media.fallback=redactCredentials(this.summary.media.fallback);
+    }
     this.nextExpiry = this.summary?.media?.until ?? Infinity;
     // Restore only the already serialized model prefix. No triggers, pending
     // tasks, attachments with download URLs, or per-request evidence are replayed.
     const deadlines = new Map(state.media);
-    for (const json of state.rows) {
+    for (const saved of state.rows) {
+      // Older snapshots can contain unfiltered text. Preserve the serialized
+      // prefix exactly unless a user-visible field needs redaction.
+      let sanitized=false;
+      const data=JSON.parse(saved,(key,value)=>{
+        if (typeof value!=='string' || !['text','description','sender','senderName'].includes(key)) return value;
+        const clean=redactCredentials(value);
+        if (clean!==value) sanitized=true;
+        return clean;
+      });
+      const json=sanitized ? JSON.stringify(data) : saved;
       const bytes = Buffer.byteLength(json) + 1;
       const wire = escapedBytes(json) + 1;
       if (this.wire + wire > frameBytes) throw new Error('Invalid timeline');
-      const data = JSON.parse(json);
       if (typeof data?.text !== 'string') throw new Error('Invalid timeline');
       const self = data.isSelf ? { id: data.id as string, timestamp: data.timestamp as number } : undefined;
       const expires = !self && data.attachments?.length
@@ -412,7 +426,7 @@ export class GateHistory {
           refine: text => {
             // Keep the local digest on cancellation, bad output or a newer rotation.
             if (this.summary === summary && text.trim()) {
-              summary.text = boundedText(text.trim(),summaryBytes);
+              summary.text = boundedText(redactCredentials(text.trim()),summaryBytes);
               this.refined++;
               this.changed?.(this);
             }

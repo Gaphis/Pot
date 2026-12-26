@@ -2,18 +2,22 @@ import { createServer } from 'node:http';
 import { ControlBuild } from './runtime/control-build.js';
 import { Socket } from 'node:net';
 import { z } from 'zod';
-import { port, values } from './launch.js';
+import { checkConsole, port, values } from './launch.js';
 import { PiSession } from './pi-session.js';
 import { BotSupervisor } from './runtime/supervisor.js';
 import { importTransferMs, mutationTimeoutMs, Unavailable, type Result } from './runtime/ipc.js';
 
 // Keep the launch environment out of snapshots and all browser requests.
 const launchEnv={...process.env};
+const hosted=process.env.POT_CONTROL_HOST_PROTOCOL==='1' && !!process.send;
+delete process.env.POT_CONTROL_HOST_PROTOCOL;
+delete launchEnv.POT_CONTROL_HOST_PROTOCOL;
 delete process.env.DEEPSEEK_API_KEY;
 delete process.env.OPENAI_API_KEY;
 const piSession=values.pi ? new PiSession(launchEnv) : undefined;
 let authority='';
 let stopping=false;
+let validating=false;
 let announced=false;
 const build=new ControlBuild();
 const runtime=new BotSupervisor(launchEnv,process.argv.slice(2),()=>{
@@ -42,10 +46,10 @@ const server = createServer({ requestTimeout: importTransferMs, headersTimeout: 
   if (!path.startsWith('/api/') || req.headers['x-pot'] !== 'admin') return json(403, {});
   if (stopping) return json(503,{error:'管理服务正在关闭。'});
   if (path==='/api/health' && req.method==='GET') {
-    return json(200,{...runtime.status(),piLogin:piSession?.pending,piLoginFailure:piSession?.lastFailure});
+    return json(200,{...runtime.status(),hosted,piLogin:piSession?.pending,piLoginFailure:piSession?.lastFailure});
   }
   const control=()=>({
-    siteVersion:build.site.version,canRestart:runtime.canRestart,instanceId:runtime.instanceId,runtime:runtime.snapshot(),
+    siteVersion:build.site.version,canRestart:!validating && runtime.canRestart,instanceId:runtime.instanceId,runtime:runtime.snapshot(),
     piWeb:!!piSession?.available,reverse:'ws://'+authority+'/onebot',
   });
   const status=()=>json(200,{...control(),runtimeOnly:true,modelReady:false,sending:false});
@@ -115,10 +119,31 @@ const server = createServer({ requestTimeout: importTransferMs, headersTimeout: 
     if (path==='/api/restart') {
       z.strictObject({}).parse(body);
       const instanceId=runtime.instanceId;
+      const busy=()=>json(409,{error:'机器人正在启动或重启，请稍后再试。'});
+      if (validating || !runtime.canRestart) return busy();
+      const allowFull=hosted && req.headers['x-pot-full-restart']==='cli';
+      if (allowFull) {
+        validating=true;
+        let ready;
+        try { ready=await build.replacementReady(); }
+        finally { validating=false; }
+        if (stopping || res.destroyed) return;
+        if (!ready) return json(409,{code:'CONTROL_BUILD_INVALID',
+          error:'构建缺失、检查超时或文件在检查期间发生变化。请检查构建后重试。'});
+        if (instanceId!==runtime.instanceId || !runtime.canRestart) return busy();
+      }
       if (!runtime.restart()) {
-        if (runtime.requiresFullRestart) return json(409,{code:'CONTROL_RESTART_REQUIRED',
-          error:'管理程序或通信协议已更新，或构建文件缺失。请确认构建成功后完整重启 Pot。'});
-        return json(409,{error:'机器人正在启动或重启，请稍后再试。'});
+        if (!runtime.requiresFullRestart) return busy();
+        if (allowFull && process.connected) {
+          stopping=true;
+          res.once('finish',()=>process.send?.({type:'replace-control'}));
+          res.once('close',()=>{if (!res.writableFinished && !shutdown) stopping=false;});
+          return json(202,{restarting:true,instanceId,full:true});
+        }
+        if (!hosted && req.headers['x-pot-full-restart']==='cli')
+          return json(409,{code:'CONTROL_HOST_REQUIRED',error:'当前管理程序未由 Pot Host 托管。请先停止旧版管理服务，再运行 ./start.sh 完整启动 Pot。'});
+        return json(409,{code:'CONTROL_RESTART_REQUIRED',
+          error:'管理程序或通信协议已变化，请在启动目录运行 ./start.sh restart 完整重启 Pot。'});
       }
       void piSession?.close();
       return json(202,{restarting:true,instanceId});
@@ -149,19 +174,50 @@ server.on('upgrade',(req,socket,head)=>{
   if (!runtime.upgrade(socket,req.headers,head) && !socket.destroyed)
     socket.end('HTTP/1.1 503 Service Unavailable\r\nRetry-After: 2\r\nConnection: close\r\n\r\n');
 });
+// A second launcher can win the port during the build. Direct Node and
+// portable launches also reach this path without the source preflight.
+async function bindError(error:NodeJS.ErrnoException) {
+  try {
+    if (error.code==='EADDRINUSE' && port!==0) return await checkConsole(true);
+    console.error('Pot 管理台无法监听 127.0.0.1:'+port+'（'+(error.code ?? '未知错误')+'）。');
+    process.exitCode=1;
+  } finally {
+    // An IPC message listener would otherwise keep an unbound Control alive.
+    if (hosted && process.connected) process.disconnect();
+  }
+}
+server.once('error',bindError);
 server.listen(port,'127.0.0.1',()=>{
+  server.off('error',bindError);
   const addr=server.address();
   if (!addr || typeof addr==='string') throw new Error('Failed to bind local console.');
   authority='127.0.0.1:'+addr.port;
+  if(hosted)process.send?.({type:'control-listening',port:addr.port});
   runtime.start();
 });
 
-function stop() {
-  if (stopping) return;
+let shutdown:Promise<void>|undefined;
+function stop(drain=false) {
+  if(shutdown){if(!drain)void runtime.stop(false);return shutdown;}
   stopping=true;
-  server.close();
+  const closed=new Promise<void>(resolve=>server.close(()=>resolve()));
   server.closeAllConnections();
-  void Promise.all([runtime.stop(),piSession?.close()]);
+  shutdown=Promise.allSettled([runtime.stop(drain),piSession?.close()]).then(async results=>{
+    await closed;
+    const ok=results.every(result=>result.status==='fulfilled');
+    if(!ok)process.exitCode=1;
+    if(hosted && process.connected)await new Promise<void>(resolve=>{
+      process.send?.({type:'control-stopped',ok},()=>{
+        if (process.connected) process.disconnect();
+        resolve();
+      });
+    });
+  });
+  return shutdown;
 }
-process.once('SIGINT',stop);
-process.once('SIGTERM',stop);
+process.on('message',(message:{type?:unknown;drain?:unknown})=>{
+  if(message?.type==='shutdown-control')void stop(message.drain===true);
+});
+process.once('disconnect',()=>void stop(false));
+process.once('SIGINT',()=>void stop(false));
+process.once('SIGTERM',()=>void stop(false));

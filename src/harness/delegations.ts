@@ -1,3 +1,4 @@
+import { isModelUnavailable } from './models/failures.js';
 import { maxBackgroundRequests } from '../shared/model-contract.js';
 import type { Message, Segment, VoiceProvider } from './contracts.js';
 import { Scheduler, type Outcome, type Task } from './scheduler.js';
@@ -122,7 +123,9 @@ export class Delegations {
         } catch(error) {
           if(!abort.aborted && task.allowed()){
             progress('sending');
-            await task.send(text('刚才的'+task.name+'没能完成，稍后再试吧。'),abort,2);
+            const message=isModelUnavailable(error) ? '模型暂时不可用，这次没能完成，稍后再试吧'
+              : '刚才的'+task.name+'没能完成，稍后再试吧。';
+            await task.send(text(message),abort,2);
           }
           throw error;
         }

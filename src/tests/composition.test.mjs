@@ -152,6 +152,30 @@ test('automatic captions and targeted reads share one loader, cancelled work can
   assert.equal(JSON.parse(data.gates.get(room).snapshot().rows[0]).attachments[0].description, 'caption');
 });
 
+test('a targeted read retries a failed shared caption flight once without duplicate loaders',async()=>{
+  const data=new Conversations('bot',{});
+  const media=new ImagePreparation(data);
+  const image=msg('retry-image',{attachments:[{id:'img',kind:'image'}]});
+  data.append(image);
+  const entered=Promise.withResolvers(),release=Promise.withResolvers();
+  let attempts=0;
+  media.register(image,async m=>{
+    attempts++;
+    if(attempts===1){entered.resolve();await release.promise;throw Error('temporary');}
+    m.attachments[0].description='retried caption';
+  });
+  media.describeLater(image);
+  await entered.promise;
+  const reads=Promise.all([
+    media.prepareOnce(image,new AbortController().signal),
+    media.prepareOnce(image,new AbortController().signal),
+  ]);
+  release.resolve();
+  await reads;
+  assert.equal(attempts,2);
+  assert.equal(image.attachments[0].description,'retried caption');
+});
+
 test('composed agents follow provider refresh while retaining the same routing scope', async () => {
   const target = (model) => ({
     provider: 'openai-codex',
@@ -204,4 +228,31 @@ test('named console composition preserves the external state and action contract
   await panel.action('clear', { channel: 'log' });
   assert.equal(panel.snapshot().entries.log.length, 0);
   assert.ok(panel.version > state.version);
+});
+
+test('an aborted image waiter releases immediately while the joined loader still serves its peer',
+  {timeout:3000},async()=>{
+  const media=new ImagePreparation(new Conversations('bot',{}));
+  const photo=msg('pending',{attachments:[{id:'one',kind:'image'}]});
+  const entered=Promise.withResolvers(),release=Promise.withResolvers();
+  let count=0;
+  media.register(photo,async (m,signal)=>{
+    count++;
+    entered.resolve();
+    await release.promise;
+    signal.throwIfAborted();
+    m.attachments[0].description='shared';
+  });
+  const stop=new AbortController();
+  const reader=media.prepareOnce(photo,stop.signal);
+  await entered.promise;
+  const peer=media.prepareOnce(photo,AbortSignal.timeout(2000));
+  stop.abort();
+  try {
+    await assert.rejects(reader,{name:'AbortError'});
+    assert.equal(media.scheduler.busy,true);
+  } finally {release.resolve();}
+  await peer;
+  assert.equal(count,1);
+  assert.equal(photo.attachments[0].description,'shared');
 });

@@ -1,32 +1,24 @@
+import { bindTool } from './bindings.js';
 import { BridgeError } from '../../shared/errors.js';
 import { today, type ResearchTools } from '../web.js';
 import type { ModelExecutor } from './executor.js';
 
 export function createResearchModel(
-  engine: Pick<
-    ModelExecutor,
-    | 'assigned'
-    | 'routes'
-    | 'provider'
-    | 'selected'
-    | 'roleReady'
-    | 'isPaused'
-    | 'session'
-    | 'noteFailure'
-    | 'run'
-  >,
+  engine: Pick<ModelExecutor,'bindings'|'routes'|'session'|'run'>,
 ) {
   return function researchTools(scope: string): ResearchTools | undefined {
-    const target = engine.assigned('web', engine.routes.main);
-    const provider = engine.provider(target.provider);
-    if (!provider?.webFetch || !engine.roleReady('web') || engine.isPaused(target.provider)) return;
-    const selected = engine.selected('web');
+    const binding = bindTool(engine,'web');
+    if (!binding?.provider.webFetch || !binding.available()) return;
+    const {target,provider,selected} = binding;
     const budget = { ...target, maxTokens: 1024 };
     // The web agent monitors stream activity. This is a hard ceiling per
     // provider call, independent of interactive chat latency.
     const timeoutMs = 180000;
     const tools: ResearchTools = {
-      fetch: (url, signal, options) => provider.webFetch!({ url, format: 'markdown', timeout: 10, ...options }, signal),
+      fetch: async (url, signal, options) => {
+        binding.acquire(signal);
+        return provider.webFetch!({ url, format: 'markdown', timeout: 10, ...options }, signal);
+      },
       summarize: (prompt, pages, signal, onProgress) =>
         engine.run(
           budget,
@@ -54,6 +46,7 @@ export function createResearchModel(
             }),
           },
           (r) => r.text.trim().slice(0, 1600),
+          {beforeAttempt:()=>binding.acquire(signal)},
         ),
     };
     if (target.provider === 'openai-codex' && selected?.search) {
@@ -76,13 +69,15 @@ export function createResearchModel(
             if (!r.sources) throw new BridgeError('WEB_SEARCH_RESPONSE', 'Missing hosted search result.');
             return r.sources;
           },
+          {beforeAttempt:()=>binding.acquire(signal)},
         );
     } else if (target.provider === 'deepseek' && (selected?.search ?? true) && provider.search) {
       tools.search = async (prompt, signal) => {
+        const bindings=binding.acquire(signal);
         try {
           return await provider.search!(prompt, signal);
         } catch (error) {
-          if (error instanceof BridgeError) engine.noteFailure(target.provider, error.code);
+          if (!signal.aborted && error instanceof BridgeError) bindings.noteFailure(target.provider, error.code);
           throw error;
         }
       };

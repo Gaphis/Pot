@@ -1,3 +1,4 @@
+import { redactCredentials } from '../shared/sensitive-text.js';
 import type { DrawingRequest } from '../shared/drawing.js';
 import type { Message, Segment } from './contracts.js';
 import type { ModelExecutor } from './models/executor.js';
@@ -25,9 +26,22 @@ export function redactPrivateText(s:string) {
     .replace(/\/update\s+personality\b[\s\S]*/i,'/update personality 〔已隐藏〕');
 }
 
-export function redactPrivateCommands(message:Message) {
-  message.text=redactPrivateText(message.text);
-  for (const row of message.embedded ?? []) row.text=redactPrivateText(row.text);
+// The command parser runs first so an actual registration can consume
+// its token. All regular chat paths, including quotes and bot history,
+// share the same redaction before a conversation is indexed or repeated.
+export function redactConversation(message:Message) {
+  const clean=(value:string)=>redactCredentials(redactPrivateText(value));
+  const text=clean(message.text);
+  if (text!==message.text) message.noRepeat=true;
+  message.text=text;
+  if (message.senderName) message.senderName=redactCredentials(message.senderName);
+  for (const row of message.embedded ?? []) {
+    row.text=clean(row.text);
+    if (row.sender) row.sender=redactCredentials(row.sender);
+  }
+  for (const asset of message.attachments) {
+    if (asset.description) asset.description=clean(asset.description);
+  }
 }
 
 // Only the outer event text is eligible. Never flatten quoted messages,

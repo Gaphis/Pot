@@ -29,6 +29,7 @@ export interface HarnessPorts {
   mentions?: MentionAgent;
   onlineSince?: () => number;
   output: OutputAdapter;
+  notifyModelUnavailable?:(message:Message,signal:AbortSignal)=>Promise<void>;
   voice?: VoiceProvider;
   stickers?: StickerProvider;
   onVoiceFallback?: (group: string, reason: string) => void;

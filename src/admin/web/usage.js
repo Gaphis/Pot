@@ -19,6 +19,26 @@ export function usagePanel({ scopeTitle }) {
     rag: '检索',
     memory: '记忆',
   };
+  const failureKinds={network:'网络',overload:'过载',rate_limit:'限流',timeout:'超时',interrupted:'中断',
+    account:'账号',rejected:'拒绝',unknown:'传输'};
+  const failureCodes={AUTH_FAILED:'认证失败',INSUFFICIENT_BALANCE:'余额不足',NO_KEY:'凭据未配置',UNKNOWN_MODEL:'模型不可用',
+    RATE_LIMITED:'限流',NETWORK_ERROR:'网络错误',TIMEOUT:'超时',
+    BRIDGE_EXIT:'Pi 中断',BUSY:'繁忙',PROVIDER_ERROR:'服务失败',PROTOCOL_ERROR:'协议异常',INCOMPLETE:'未完成',
+    EMPTY_RESPONSE:'空响应',DISABLED:'未就绪',CANCELLED:'已中断',WEB_SEARCH_RESPONSE:'搜索响应异常',
+    INVALID_MAIN_JSON:'JSON 错误',INVALID_MAIN_SCHEMA:'字段错误',INVALID_MODEL_OUTPUT:'输出无效',
+    PROFILE_INVALID:'画像无效',VOICE_CAPABILITY:'语音调用无效',TOO_LARGE:'内容过大',MODEL_ERROR:'调用异常'};
+  function failureText(row) {
+    const parts=[];
+    if(row.failed)parts.push(row.retryDelayMs==null?'最终失败':'失败，等待重试');
+    else if((row.attempt??1)>1 || row.retryCause)parts.push('重试成功');
+    const code=row.failureCode ?? row.retryCause;
+    if(code && failureCodes[code])parts.push(failureCodes[code]+'（'+code+'）');
+    if(row.transport?.kind && failureKinds[row.transport.kind])parts.push(failureKinds[row.transport.kind]);
+    if(Number.isInteger(row.transport?.status))parts.push('HTTP '+row.transport.status);
+    if((row.attempt??1)>1)parts.push('第 '+row.attempt+' 次');
+    if(Number.isInteger(row.retryDelayMs))parts.push(row.retryDelayMs<1000?'即将重试':(row.retryDelayMs/1000).toFixed(1)+' 秒后重试');
+    return parts.join(' · ');
+  }
   let range = 'today';
   function parts(row) {
     const split = row.hitRate != null;
@@ -74,7 +94,8 @@ export function usagePanel({ scopeTitle }) {
       }
       if (recent && typeof row.voiceDeclared === 'boolean')
         name.append(element('small', row.voiceDeclared ? '已携带语音工具' : '请求缺少语音工具', row.voiceDeclared ? '' : 'error'));
-      if (recent && row.failed) name.append(element('small', '失败', 'error'));
+      const failure=recent && failureText(row);
+      if(failure)name.append(element('small',failure,row.failed ? 'error' : 'positive'));
       if (row.retries) name.append(element('small', recent ? '重试' : '含重试 ' + row.retries + ' 次'));
       const values = [
         recent ? row.durationMs + ' ms' : number.format(row.calls),

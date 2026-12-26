@@ -208,3 +208,28 @@ test('OneBot dispatches only authorized group and private recalls, then detects 
   t.mock.timers.tick(30000);
   assert.equal(pings,3);
 });
+
+test('OneBot allows 25 seconds for inline image ACKs, keeps the text deadline and never retries',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const frames=[];
+  const socket=Object.assign(new EventEmitter(),{readyState:1,send(line){frames.push(JSON.parse(line));}});
+  const bot=OneBot.attach(config,socket,()=>assert.fail('not inbound'));
+  t.after(()=>socket.emit('close'));
+  const send=segment=>bot.send({groupId:'ob11:900:group:3',replyToId:'1',segments:[segment]},new AbortController().signal);
+  const picture={type:'image',data:Buffer.alloc(4*1024*1024)};
+  const textTimeout=assert.rejects(send({type:'text',text:'test'}),{code:'ONEBOT_TIMEOUT'});
+  const delayed=send(picture);
+  const imageTimeout=assert.rejects(send(picture),{code:'ONEBOT_TIMEOUT'});
+  t.mock.timers.tick(10000);
+  await textTimeout;
+  assert.ok(frames[1].params.message[1].data.file.length>5*1024*1024);
+  t.mock.timers.tick(14999);
+  socket.emit('message',JSON.stringify({echo:frames[1].echo,status:'ok',retcode:0,data:{message_id:23}}));
+  assert.deepEqual(await delayed,{id:'23'});
+  t.mock.timers.tick(1);
+  await imageTimeout;
+  assert.equal(frames.length,3);
+  socket.send=()=>{throw new Error('socket closed during send');};
+  await assert.rejects(send(picture),{code:'ONEBOT_SEND'});
+  assert.equal(bot.pending.size,0);
+});

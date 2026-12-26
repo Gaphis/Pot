@@ -104,7 +104,10 @@ export class ProfileManager {
   snapshot() {
     const {hours,recentDays,mentionDailyRequests}=this.config;
     const ready=this.models.ready && this.models.roleReady('memory');
-    return {hours,recentDays,mentionDailyRequests,warning:this.error || (ready ? '' : '画像模型未就绪。')};
+    const corrupt=[...this.stores.values()].reduce((sum,store)=>sum+store.corruptCount,0);
+    const warning=this.error || (corrupt ? '有 '+corrupt+' 条成员画像记录损坏，已隔离并保留原始记录。' :
+      ready ? '' : '画像模型未就绪。');
+    return {hours,recentDays,mentionDailyRequests,warning};
   }
   list(group:string) {
     try{return this.store(group)?.list().map(row=>({...row,running:this.running(group,row.key)}))??[];}
@@ -312,7 +315,12 @@ export class ProfileManager {
         }catch(err){
           // Preserve the pending request for the next tick during bridge recovery.
           if(err instanceof BridgeError && ['PROFILE_STALE','DISABLED','BRIDGE_EXIT'].includes(err.code))return 'skipped';
-          if(valid())store.fail(key,Date.now(),err instanceof BridgeError ? err.code:'PROFILE_ERROR',work);
+          // A temporary model outage is not a bad member proposal. Keep
+          // the frozen increment queued and honor the provider's cooldown.
+          const temporary=err instanceof BridgeError && (err.transport?.retryable ||
+            ['BUSY','RATE_LIMITED','AUTH_FAILED','NO_KEY','INSUFFICIENT_BALANCE'].includes(err.code));
+          const delay=temporary ? Math.max(60_000,err.transport?.retryAfterMs ?? 0) : undefined;
+          if(valid())store.fail(key,Date.now(),err instanceof BridgeError ? err.code:'PROFILE_ERROR',work,delay);
           throw err;
         }finally{
           if(this.scheduled?.id===id && this.scheduled.host===host)this.scheduled=undefined;

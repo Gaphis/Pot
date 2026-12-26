@@ -80,7 +80,19 @@ export class StickerIndex {
   private index(scope:string,digest:string,tags:string) {
     this.db.prepare('DELETE FROM terms WHERE scope=? AND digest=?').run(scope,digest);
     const insert=this.db.prepare('INSERT INTO terms VALUES(?,?,?)');
-    for (const term of keywords(tags)) insert.run(scope,term,digest);
+    for (const term of keywords(tags,true)) insert.run(scope,term,digest);
+  }
+
+  // Rebuild old search terms in small transactions, without touching
+  // usage counters, grants or the image files. A restart can resume safely.
+  reindex(after=0) {
+    if (!this.exists || Number(this.db.prepare('PRAGMA user_version').get()?.user_version)>=1) return;
+    const rows=this.db.prepare('SELECT rowid,scope,digest,tags FROM stickers WHERE rowid>? ORDER BY rowid LIMIT 32').all(after);
+    this.change(()=>{
+      for (const row of rows) this.index(String(row.scope),String(row.digest),String(row.tags));
+      if (rows.length<32) this.db.exec('PRAGMA user_version=1');
+    });
+    if (rows.length===32) return Number(rows.at(-1)!.rowid);
   }
 
   // Existing v1 files were already converted. Index their actual pixels
@@ -120,8 +132,9 @@ export class StickerIndex {
       const added=this.db.prepare('INSERT OR IGNORE INTO stickers(scope,digest,format,tags,created) VALUES(?,?,?,?,?)')
         .run(scope,digest,format,tags,now);
       // A positive decision may fill a legacy placeholder, never overwrite a curated label.
-      const enriched=!added.changes && source && tags!=='表情包' &&
-        this.db.prepare("UPDATE stickers SET tags=? WHERE scope=? AND digest=? AND tags='表情包'")
+      const enriched=!added.changes &&
+        this.db.prepare('UPDATE stickers SET tags=? WHERE scope=? AND digest=? AND NOT EXISTS '+
+          '(SELECT 1 FROM terms WHERE scope=stickers.scope AND digest=stickers.digest)')
           .run(tags,scope,digest).changes;
       if (added.changes || enriched) this.index(scope,digest,tags);
       if (source) {

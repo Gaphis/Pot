@@ -7,7 +7,7 @@ import { profileConfig, profileDir } from './profile-fixtures.mjs';
 import {setImmediate as tick} from 'node:timers/promises';
 import {GroupProfiles,sourceKey,hash} from '../../bin/admin/profile-store.js';
 import {BridgeError} from '../../bin/bridge/protocol.js';
-import {refreshTarget} from '../../bin/admin/profiles.js';
+import {ProfileManager,refreshTarget} from '../../bin/admin/profiles.js';
 import {memberKey} from '../../bin/admin/members.js';
 import {configSchema} from '../../bin/harness/contracts.js';
 import {applyProfile,emptyProfile} from '../../bin/harness/profile.js';
@@ -151,6 +151,79 @@ test('a multi-part refresh is resumable and atomic, excludes forwards, rejects f
   s.withdraw('0');
   assert.equal(s.read(uid,1,''),undefined);
   assert.equal(s.commit(old,result(),now+six),'stale');
+});
+
+test('profile evidence redacts recognizable credentials before SQLite and model input while keeping ordinary prose',t=>{
+  const store=new GroupProfiles(profileDir(),group,6,7);
+  t.after(()=>store.close());
+  const secrets=['Bearer abcdefghijklmnopqrstuvwxyz','github_pat_ABCDEFGHIJKLMNOPQRSTUVWXYZ123456',
+    'access_token=abcdefghijklmnop','app_secret=abcdefghijklmnop','token=x','"api_key":"tiny"',
+    '-----BEGIN OPENSSH PRIVATE KEY-----'];
+  store.append(input('secret','普通 token 预算和 "token" 字段 '+secrets.join(' ')),undefined,now);
+  const work=store.prepare(key,now+six);
+  assert.match(JSON.parse(work.input).utterances[0].text,/普通 token 预算/);
+  for(const secret of secrets)assert.ok(!work.input.includes(secret));
+  const raw=store.db.prepare('SELECT body FROM events WHERE source=?').get(sourceKey(group,'secret')).body;
+  for(const secret of secrets)assert.ok(!raw.includes(secret));
+});
+
+test('withdraw rolls back the event and draft together if publishing the invalidation fails',t=>{
+  const store=new GroupProfiles(profileDir(),group,6,7);
+  t.after(()=>store.close());
+  for(let i=0;i<26;i++)store.append(input(i),undefined,now);
+  const first=store.prepare(key,now+six);
+  assert.equal(store.commit(first,result(),now+six),'partial');
+  store.db.exec(`CREATE TRIGGER fail_withdraw BEFORE INSERT ON members WHEN new.key='${key}'
+    BEGIN SELECT RAISE(ABORT,'synthetic failure'); END;`);
+  assert.throws(()=>store.withdraw('0'),/synthetic failure/);
+  store.db.exec('DROP TRIGGER fail_withdraw');
+  assert.equal(store.db.prepare('SELECT body FROM events WHERE source=?').get(sourceKey(group,'0')).body,input(0).text);
+  assert.ok(store.detail(key).draft);
+  store.withdraw('0');
+  assert.equal(store.db.prepare('SELECT body FROM events WHERE source=?').get(sourceKey(group,'0')).body,'');
+  assert.equal(store.detail(key).draft,undefined);
+});
+
+test('malformed or impossible member progress is retained, removed from scheduling and cannot be overwritten',t=>{
+  const base=profileDir();
+  let store=new GroupProfiles(base,group,6,7);
+  store.append(input('good'),undefined,now);
+  const brokenUser='broken-user',broken=memberKey(group,brokenUser),raw='{not valid json';
+  const impossible=memberKey(group,'impossible-user');
+  const invalid=JSON.parse(store.db.prepare('SELECT state FROM members WHERE key=?').get(key).state);
+  Object.assign(invalid,{key:impossible,name:'#invalid',seq:0,done:1});
+  store.db.prepare('INSERT INTO members VALUES(?,?)').run(broken,raw);
+  store.db.prepare('INSERT INTO members VALUES(?,?)').run(impossible,JSON.stringify(invalid));
+  store.close();
+  store=new GroupProfiles(base,group,6,7);
+  assert.equal(store.corruptCount,2);
+  assert.equal(store.list().length,1);
+  assert.equal(store.detail(key).pending,1);
+  assert.equal(store.db.prepare('SELECT state FROM members WHERE key=?').get(broken).state,raw);
+  assert.equal(store.append(input('blocked','不能覆盖',brokenUser),undefined,now),false);
+  assert.equal(store.db.prepare('SELECT state FROM members WHERE key=?').get(broken).state,raw);
+  assert.equal(store.db.prepare('SELECT 1 FROM events WHERE source=?').get(sourceKey(group,'blocked')),undefined);
+  store.close();
+  const manager=new ProfileManager(base,config.profileRefresh,{ready:true,roleReady:()=>true},
+    {host:()=>undefined,groups:()=>[group],changed:()=>{},report:()=>{}});
+  t.after(()=>manager.stop());
+  manager.sync();
+  assert.equal(manager.list(group).length,1);
+  assert.match(manager.snapshot().warning,/2 条成员画像记录损坏.*隔离/);
+});
+
+test('a state corrupted after startup is evicted from the active profile schedule before new traffic',t=>{
+  const store=new GroupProfiles(profileDir(),group,6,7);
+  t.after(()=>store.close());
+  const victim='runtime-corrupt',victimKey=memberKey(group,victim);
+  store.append(input('victim','原始发言',victim),undefined,now);
+  assert.ok(store.db.prepare('SELECT 1 FROM profile_queue WHERE key=?').get(victimKey));
+  store.db.prepare('UPDATE members SET state=? WHERE key=?').run('{broken at runtime',victimKey);
+  assert.equal(store.detail(victimKey),undefined);
+  assert.equal(store.corruptCount,1);
+  assert.equal(store.db.prepare('SELECT 1 FROM profile_queue WHERE key=?').get(victimKey),undefined);
+  assert.equal(store.append(input('later','不能重建',victim),undefined,now),false);
+  assert.equal(store.db.prepare('SELECT state FROM members WHERE key=?').get(victimKey).state,'{broken at runtime');
 });
 
 test('ready profile requests outrank old periodic work and take turns between draft slices',t=>{
@@ -1286,4 +1359,31 @@ test('a regular member can re-read another member by real QQ mention or unique c
   assert.doesNotMatch(JSON.stringify(requests),/member-B/);
   assert.doesNotMatch(JSON.stringify(sent.map(s=>s.segments)),/偏好浅烘|咖啡|guidance|s1|member-B/);
   assert.deepEqual(sent.map(s=>s.sequence),[1,2,1,2]);
+});
+
+test('a transient profile transport failure defers pending work by the provider hint instead of six hours',async t=>{
+  const {panel,mode,push,models}=await instance(t);
+  await mode(true,false);
+  push(1,'我喜欢手冲咖啡');
+  await panel.live.flush();
+  const target={group:hash(group),key};
+  const outage=t.mock.method(models,'refreshProfile',async()=>{
+    throw new BridgeError('PROVIDER_ERROR','offline',undefined,
+      {kind:'overload',status:503,retryAfterMs:90000,retryable:true});
+  });
+  const start=Date.now();
+  await panel.action('profile-refresh',target);
+  await tick();
+  await panel.live.background.idle();
+  assert.equal(outage.mock.callCount(),1);
+  const pending=panel.profileDetail(target);
+  assert.equal(pending.pending,1);
+  assert.equal(pending.error,'PROVIDER_ERROR');
+  assert.ok(pending.due>=start+90000 && pending.due<=Date.now()+90000);
+  assert.deepEqual(pending.requested,['manual']);
+  outage.mock.restore();
+  t.mock.timers.enable({apis:['Date'],now:pending.due+1});
+  panel.profiles.tick();
+  await panel.live.background.idle();
+  assert.equal(panel.profileDetail(target).revision,1);
 });

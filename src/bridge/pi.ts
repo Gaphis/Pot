@@ -7,6 +7,7 @@ import { motionFrames } from './gif.js';
 import { SearchSources } from './search.js';
 import type { loadPiSettings } from './pi-settings.js';
 import { agentRole,toolCallSchema,BridgeError,piTargetFor,type Completion,type Provider,type TokenUsage } from './protocol.js';
+import { interruptedTransport, ProviderAttempt } from './provider-error.js';
 
 // Pi normalizes omitted counters to zero. Look only for field presence, never retain stream data.
 export function reportsCache(event: unknown) {
@@ -165,10 +166,10 @@ export function createPi(enabled: { deepseek: boolean; openai: boolean }, imageC
         content:provider==='openai-codex' && request.role==='detail' ? [...images,question] : [question,...images] };
     }
     const started = performance.now();
-    let status: number | undefined;
     let cacheReported = false;
     let declaredTools: string[] | undefined;
     let response;
+    const attempt=new ProviderAttempt();
     try {
       response = await models.completeSimple(model, context, {
         // The host allocates a separate ID for each scope and role. Use SSE
@@ -189,13 +190,24 @@ export function createPi(enabled: { deepseek: boolean; openai: boolean }, imageC
         maxTokens: request.maxTokens,
         maxRetries: 0,
         reasoning: level === 'off' ? undefined : level,
-        onResponse: res => { status = res.status; progress?.(); },
+        onResponse: res => { attempt.observeResponse(res);progress?.(); },
         onProviderStreamEvent: event => {
+          attempt.observeStream(event);
           cacheReported ||= reportsCache(event);
           search?.capture(event);
           progress?.();
         },
       });
+    } catch(error) {
+      if(signal.aborted){
+        const reason=signal.reason;
+        const code=reason instanceof BridgeError ? reason.code : 'CANCELLED';
+        const kind=code==='TIMEOUT' ? 'timeout' : 'interrupted';
+        throw new BridgeError(code,reason instanceof BridgeError ? reason.message : 'Request aborted.',undefined,
+          interruptedTransport(kind));
+      }
+      if(error instanceof BridgeError)throw error;
+      throw attempt.failure({provider,stopReason:'error',error});
     } finally {
       if (request.imageSha256) {
         const turn = context.messages[0];
@@ -210,8 +222,11 @@ export function createPi(enabled: { deepseek: boolean; openai: boolean }, imageC
       : undefined;
     if (signal.aborted) {
       const reason = signal.reason;
-      throw new BridgeError(reason instanceof BridgeError ? reason.code : 'CANCELLED', 'Request aborted.', usage);
+      const code=reason instanceof BridgeError ? reason.code : 'CANCELLED';
+      throw new BridgeError(code,reason instanceof BridgeError ? reason.message : 'Request aborted.',usage,
+        interruptedTransport(code==='TIMEOUT' ? 'timeout' : 'interrupted'));
     }
+    const textBlocks = response.content.filter(block => block.type === 'text');
     if (response.stopReason === 'toolUse' || response.stopReason === 'stop') {
       const calls = response.content.filter(block => block.type === 'toolCall');
       if (calls.length || response.stopReason === 'toolUse') {
@@ -220,21 +235,21 @@ export function createPi(enabled: { deepseek: boolean; openai: boolean }, imageC
         if (calls.length !== 1 || call?.argumentsError || !parsed.success ||
             !request.tools?.some(t => t.name === parsed.data.name))
           throw new BridgeError('INVALID_MAIN_SCHEMA','Unexpected tool call.',usage);
+        // Codex can emit progress messages before a call. Only visible
+        // answer text is eligible for a tool's optional caption.
+        const companion=textBlocks.filter(block=>!/"phase"\s*:\s*"commentary"/.test(block.textSignature ?? ''))
+          .map(block=>block.text).join('').trim();
+        if (companion && companion.length<=256) parsed.data.accompanyingText=companion;
         return {provider,model:model.id,reasoning:levelName(level),stopReason:'toolUse',
           toolCall:parsed.data,usage,declaredTools,durationMs:Math.round(performance.now()-started)};
       }
     }
     if (response.stopReason !== 'stop' && response.stopReason !== 'length') {
       // Provider errors may contain headers, request bodies or credentials.
-      if (status === 402 && provider === 'deepseek') {
-        throw new BridgeError('INSUFFICIENT_BALANCE', 'DeepSeek balance exhausted (HTTP 402).', usage);
-      }
-      if (status === 401) throw new BridgeError('AUTH_FAILED', 'Authentication failed (HTTP 401).', usage);
-      if (status === 429) throw new BridgeError('RATE_LIMITED', 'Rate limit reached (HTTP 429).', usage);
-      const hint = status ? ` (HTTP ${status})` : '';
-      throw new BridgeError('PROVIDER_ERROR', `Pi returned ${response.stopReason}${hint}.`, usage);
+      throw attempt.failure({provider,stopReason:response.stopReason,errorMessage:response.errorMessage,usage,
+        output:response.content.length>0});
     }
-    const text = response.content.filter(block => block.type === 'text').map(block => block.text).join('');
+    const text=textBlocks.map(block=>block.text).join('');
     if (!text) throw new BridgeError('EMPTY_RESPONSE', 'No text returned.', usage);
     return {
       provider, model: model.id, reasoning: levelName(level), text,

@@ -1,4 +1,4 @@
-import { parseCommand, redactPrivateCommands } from '../../harness/commands.js';
+import { parseCommand, redactConversation } from '../../harness/commands.js';
 import type { Message } from '../../harness/contracts.js';
 import type { DrawingQueues } from '../../harness/drawings.js';
 import type { Harness } from '../../harness/harness.js';
@@ -42,8 +42,8 @@ export class MessageIngress {
     };
     try {
       const observing = policy.gateOnly(message.groupId);
-      const active = !draining && (policy.managed
-        ? ready() && policy.canRead(message.groupId)
+      const active = !draining && ready() && (policy.managed
+        ? policy.canRead(message.groupId)
         : observing
           ? policy.monitoring && policy.canMonitor()
           : policy.allowedReply(message.groupId));
@@ -88,7 +88,7 @@ export class MessageIngress {
         events.record('live', 'note', title + (result.status === 'queued' ? ' · 已分派' : ' · 已跳过'));
         return;
       }
-      redactPrivateCommands(message);
+      redactConversation(message);
       const profileCommand = policy.managed && isProfileCommand(message.text);
       if (policy.managed && !profileCommand && sender?.targets?.length) {
         const targets=new Set(sender.targets);
@@ -128,6 +128,8 @@ export class MessageIngress {
       } else {
         host.repeater.interrupt(message.groupId);
         this.remember(key);
+        if (!draining && !ready() && policy.replyGranted(message.groupId))
+          host.modelUnavailable(message);
       }
       events.counts.received++;
       const label = message.explicit

@@ -1,14 +1,16 @@
+import { untilAborted } from '../../shared/abort.js';
 import { maxVisionRequests } from '../../shared/model-contract.js';
+import { BridgeError } from '../../shared/errors.js';
 import type { Message } from '../contracts.js';
 import type { Conversations } from './conversations.js';
 import { isImage } from '../image-query.js';
 import { maxWaiting, type HarnessPorts, type Prepare } from '../ports.js';
-import { Scheduler } from '../scheduler.js';
+import { Scheduler, type Task } from '../scheduler.js';
 
 // One owner of pending image loaders and the shared in-flight operation.
 export class ImagePreparation {
   readonly scheduler: Scheduler;
-  private readonly preparing = new WeakMap<Message, Promise<void>>();
+  private readonly preparing = new WeakMap<Message, Promise<Task>>();
   private readonly preparations = new WeakMap<Message, Prepare>();
 
   constructor(
@@ -67,20 +69,25 @@ export class ImagePreparation {
       await this.prepare(message, signal);
       return 'observed';
     });
-    this.preparing.set(
-      message,
-      done.then(() => {
-        this.preparing.delete(message);
-      }),
-    );
+    const pending=done.finally(()=>{
+      if(this.preparing.get(message)===pending)this.preparing.delete(message);
+    });
+    this.preparing.set(message,pending);
   }
 
   async prepareOnce(message: Message, signal: AbortSignal) {
-    this.describeLater(message);
-    const pending = this.preparing.get(message);
-    if (pending) await pending;
-    signal.throwIfAborted();
-    if (!pending && this.preparations.has(message)) await this.prepare(message, signal);
+    // A lookup can leave while a shared caption continues. If the background
+    // attempt failed, multiple readers still share a single retry.
+    for (let attempt=0; attempt<2; attempt++) {
+      signal.throwIfAborted();
+      this.describeLater(message);
+      const pending=this.preparing.get(message);
+      if (!pending) return this.prepare(message, signal);
+      const task=await untilAborted(signal,()=>pending);
+      signal.throwIfAborted();
+      if (!this.preparations.has(message)) return;
+      if (attempt===1) throw new BridgeError(task.error ?? 'IMAGE_PREPARE', 'Image preparation failed.');
+    }
   }
 
   async prepare(message: Message, signal: AbortSignal) {

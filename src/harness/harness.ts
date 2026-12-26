@@ -1,9 +1,10 @@
 import { BridgeError } from '../shared/errors.js';
 import { reviewedOutput } from './chat/outbound.js';
+import { addressed } from './chat/model-failure.js';
 import { ChatReplies } from './chat/replies.js';
 import { CommandHandler } from './chat/command-handler.js';
-import { parseCommand, redactPrivateCommands, type DrawAccess } from './commands.js';
-import { messageSchema, type Config } from './contracts.js';
+import { parseCommand, type DrawAccess } from './commands.js';
+import { messageSchema, type Config, type Message } from './contracts.js';
 import { Conversations } from './chat/conversations.js';
 import { Delegations } from './delegations.js';
 import { DrawingHandler } from './chat/drawing-handler.js';
@@ -116,10 +117,19 @@ export class Harness {
         taskId: this.commands.enqueue(this.scheduler, message, command, drawAccess),
       };
     }
-    redactPrivateCommands(message);
-
     if (!this.conversations.append(message)) return { status: 'duplicate' };
     return this.batches.accept(message, prepare, drawAccess);
+  }
+
+  // A disabled model never sees this message. Use the normal queue so a
+  // withdrawal, disconnect or permission change can still cancel the notice.
+  modelUnavailable(message:Message) {
+    const notify=this.ports.notifyModelUnavailable;
+    if (!notify || !addressed([message]) || this.scheduler.pendingCount>=maxWaiting) return;
+    this.scheduler.enqueue('direct',message.groupId,[message.id],async signal=>{
+      await notify(message,signal);
+      return 'observed';
+    });
   }
 
   runScheduled(job: TimedJob, signal: AbortSignal, save: (text: string) => void, beginEffect?:()=>void) {

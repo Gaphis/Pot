@@ -10,6 +10,8 @@ import {factText,preferenceText,applyProfile,currentProfile,emptyProfile,emptySt
   type Profile,type ProfileEvent,type Stats} from '../harness/profile.js';
 import {idFor,memberKey} from './members.js';
 import {isReplyPreference, preferenceLabel} from '../harness/reply-preferences.js';
+import { redactCredentials } from '../shared/sensitive-text.js';
+import {z} from 'zod';
 
 import { atomicText, hash, sourceKey } from '../shared/storage.js';
 export { atomicText, hash, sourceKey } from '../shared/storage.js';
@@ -25,6 +27,30 @@ interface State {
   profile:Profile; requests:Partial<Record<Reason,Request>>; draft?:Draft;
   from:number; to:number; stats:Stats; dirty?:boolean; gap?:boolean;
 }
+
+const count=z.int().nonnegative();
+const statsState=z.looseObject({messages:count,original:count,forwardOnly:count,images:count,mentionsBot:count});
+const evidenceState=z.looseObject({source:z.string().min(1),at:z.number().finite()});
+const factState=z.looseObject({ref:z.string().min(1),kind:z.string().min(1),topic:z.string(),text:z.string(),
+  evidence:z.array(evidenceState)});
+const profileState=z.looseObject({facts:z.array(factState),summary:z.array(z.string()),serial:count});
+const requestState=z.looseObject({seq:count,time:z.number().finite(),actor:z.string().optional(),source:z.string().optional()});
+const requestsState=z.looseObject({hint:requestState.optional(),manual:requestState.optional(),admin:requestState.optional()});
+const draftState=z.looseObject({hi:count,next:count,offset:count,profile:profileState,stats:statsState,
+  lastSlice:z.number().finite().optional()});
+const storedState=z.looseObject({
+  key:z.string().regex(/^[a-f0-9]{64}$/),name:z.string(),seq:count,done:count,revision:count,
+  generation:z.uuid(),role:z.string().optional(),nextDue:z.number().finite(),success:z.number().finite(),
+  retry:z.number().finite(),error:z.string().optional(),profile:profileState,requests:requestsState,
+  draft:draftState.optional(),from:count,to:count,stats:statsState,dirty:z.boolean().optional(),gap:z.boolean().optional(),
+}).superRefine((value,ctx)=>{
+  const invalid=value.done>value.seq || value.from>value.to || value.to>value.done ||
+    [value.requests.hint,value.requests.manual,value.requests.admin]
+      .some(request=>request && request.seq>value.seq) ||
+    !!value.draft && (value.draft.hi<=value.done || value.draft.hi>value.seq ||
+      value.draft.next<=value.done || value.draft.next>value.draft.hi);
+  if(invalid)ctx.addIssue({code:'custom',message:'Invalid profile progress'});
+});
 export interface Work {
   key:string; epoch:string; revision:number; lo:number; draft:Draft;
   events:ProfileEvent[]; input?:string; actor?:string;
@@ -61,6 +87,7 @@ export class GroupProfiles {
   private readonly schedule:ProfileSchedule;
   private summaries?:ReturnType<typeof display>[];
   private lastCleanup=0;
+  private readonly corrupted=new Set<string>();
   constructor(root:string, readonly group:string, hours:number, private readonly keepDays:number, private readonly recentDays=7) {
     const key=hash(group);
     this.scope=key.slice(0,12);
@@ -99,12 +126,28 @@ export class GroupProfiles {
     try {const value=fn();this.db.exec('COMMIT');return value;}
     catch(err){this.db.exec('ROLLBACK');throw err;}
   }
+  get corruptCount() { return this.corrupted.size; }
+  private isolate(key:string) {
+    this.corrupted.add(key);
+    this.schedule.remove(key);
+    this.summaries=undefined;
+  }
+  private decode(key:unknown,raw:unknown):State|undefined {
+    try {
+      const value=storedState.parse(JSON.parse(String(raw)));
+      if(value.key!==key)throw new Error('Mismatched profile key');
+      return value;
+    } catch {
+      if(typeof key==='string')this.isolate(key);
+    }
+  }
   private load(key:string):State|undefined {
-    const row=this.db.prepare('SELECT state FROM members WHERE key=?').get(key);
-    return row ? JSON.parse(String(row.state)) : undefined;
+    const row=this.db.prepare('SELECT key,state FROM members WHERE key=?').get(key);
+    return row ? this.decode(row.key,row.state) : undefined;
   }
   private all():State[] {
-    return this.db.prepare('SELECT state FROM members').all().map(r=>JSON.parse(String(r.state)));
+    return this.db.prepare('SELECT key,state FROM members').all()
+      .flatMap(row=>this.decode(row.key,row.state) ?? []);
   }
   private index(s:State) {
     this.summaries=undefined;
@@ -209,13 +252,17 @@ export class GroupProfiles {
     const key=memberKey(this.group,m.userId);
     const source=sourceKey(this.group,m.id);
     if(this.db.prepare('SELECT 1 FROM events WHERE source=?').get(source))return false;
-    const s:State=this.load(key) ?? {key,name:idFor(key),seq:0,done:0,revision:0,generation:randomUUID(),
+    const previous=this.load(key);
+    // A malformed authoritative row still owns this member key. Preserve it
+    // for local recovery instead of replacing it with a fresh empty profile.
+    if(!previous && this.corrupted.has(key))return false;
+    const s:State=previous ?? {key,name:idFor(key),seq:0,done:0,revision:0,generation:randomUUID(),
       success:0,nextDue:now+this.every,retry:0,profile:emptyProfile(),requests:{},from:0,to:0,stats:emptyStats()};
     const text=m.text.replace(/<@[^>]+>/g,' ').trim();
     const forwarded=!!m.embedded?.length && (/^〔(?:合并转发|引用消息|聊天记录)〕$/.test(text)||!text);
     // No nested elements or image captions, even when the surrounding message has text.
-    const body=forwarded || m.clipped || /^(?:@|〔.*〕)$/.test(text) ? '' : text
-      .replace(/(?:https?:)?\/\/\S+|\b(?:sk-[\w-]{12,}|(?:auth_token|rkey|api_key|token)=[^\s&]+)/gi,'〔已过滤〕');
+    const body=forwarded || m.clipped || /^(?:@|〔.*〕)$/.test(text) ? '' : redactCredentials(text
+      .replace(/(?:https?:)?\/\/\S+/gi,'〔已过滤〕'));
     s.name=m.senderName||s.name;
     s.role=role??s.role;
     this.transaction(()=>{
@@ -345,7 +392,7 @@ export class GroupProfiles {
     for (const e of rows) {
       if(events.length===25)break;
       const offset=e.seq===draft.next?draft.offset:0;
-      const body=e.body.slice(offset);
+      const body=redactCredentials(e.body).slice(offset);
       events.push({...e,body});
       if(Buffer.byteLength(build())>capacity){
         if(events.length>1){events.pop();break;}
@@ -393,11 +440,11 @@ export class GroupProfiles {
     this.writeMD(s,now);
     return 'published';
   }
-  fail(key:string,now:number,code:string,work?:Work) {
+  fail(key:string,now:number,code:string,work?:Work,retryMs?:number) {
     const s=this.load(key);
     if(!s || (work && !this.matches(s,work)))return;
-    s.error=code;s.retry=now+this.every;
-    if(s.nextDue>now)s.retry=Math.min(s.nextDue,s.retry);
+    s.error=code;s.retry=now+(retryMs ?? this.every);
+    if(retryMs===undefined && s.nextDue>now)s.retry=Math.min(s.nextDue,s.retry);
     this.save(s);
   }
   revise(key:string,revision:number,ref:string,text?:string) {
@@ -416,25 +463,31 @@ export class GroupProfiles {
     this.invalidate(s);
     return true;
   }
-  private invalidate(s:State) {
+  private invalidateState(s:State) {
     s.generation=randomUUID();s.draft=undefined;
-    this.transaction(()=>{
-      this.db.prepare('DELETE FROM revisions WHERE member=?').run(s.key);
-      this.publish(s);
-    });
+    this.db.prepare('DELETE FROM revisions WHERE member=?').run(s.key);
+    this.publish(s);
+  }
+  private invalidate(s:State) {
+    this.transaction(()=>this.invalidateState(s));
     this.writeMD(s);
   }
   withdraw(messageId:string) {
     const source=sourceKey(this.group,messageId);
-    const hit=this.db.prepare('SELECT member FROM events WHERE source=?').get(source);
-    if(!hit)return;
-    const s=this.load(String(hit.member));
-    if(!s)return;
-    this.db.prepare("UPDATE events SET body='' WHERE source=?").run(source);
-    for(const f of s.profile.facts)f.evidence=f.evidence.filter(e=>e.source!==source);
-    s.profile.facts=s.profile.facts.filter(f=>f.evidence.length && (f.kind!=='replyInferred'||f.evidence.length>=2));
-    s.profile.summary=s.profile.summary.filter(id=>s.profile.facts.some(f=>f.ref===id));
-    this.invalidate(s);
+    let changed:State|undefined;
+    this.transaction(()=>{
+      const hit=this.db.prepare('SELECT member FROM events WHERE source=?').get(source);
+      if(!hit)return;
+      const s=this.load(String(hit.member));
+      if(!s)return;
+      this.db.prepare("UPDATE events SET body='' WHERE source=?").run(source);
+      for(const f of s.profile.facts)f.evidence=f.evidence.filter(e=>e.source!==source);
+      s.profile.facts=s.profile.facts.filter(f=>f.evidence.length && (f.kind!=='replyInferred'||f.evidence.length>=2));
+      s.profile.summary=s.profile.summary.filter(id=>s.profile.facts.some(f=>f.ref===id));
+      this.invalidateState(s);
+      changed=s;
+    });
+    if(changed)this.writeMD(changed);
   }
   remove(key:string,revision:number) {
     const s=this.load(key);

@@ -1,3 +1,4 @@
+import { redactCredentials } from '../shared/sensitive-text.js';
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { setImmediate as yieldTurn } from 'node:timers/promises';
@@ -109,10 +110,12 @@ export async function searchHistory(open:()=>{db:DatabaseSync; cutoff:number}, r
       '#'+Buffer.from(row.sender,'hex').toString('base64url').slice(0,12);
     const media=open().db.prepare('SELECT kind FROM media WHERE message=? AND quoted=0 ORDER BY position LIMIT 8')
       .all(row.id).map(f=>String(f.kind));
-    // Show the matching part of long messages, not a disconnected prefix.
-    let start=offset>96 && Buffer.byteLength(row.body)>496 ? offset-48 : 0;
-    if (start && /[\uDC00-\uDFFF]/.test(row.body[start]!)) start--;
-    const text=boundedText((start?'…':'')+row.body.slice(start),496);
+    // Redact the complete stored value before slicing. A snippet may begin
+    // halfway through a credential written by an older version.
+    const body=redactCredentials(row.body);
+    let start=body===row.body && offset>96 && Buffer.byteLength(body)>496 ? offset-48 : 0;
+    if (start && /[\uDC00-\uDFFF]/.test(body[start]!)) start--;
+    const text=boundedText((start?'…':'')+body.slice(start),496);
     return {time:beijing(row.at),sender,text,...(media.length && {media}),
       ...(row.clipped || text!==row.body ? {clipped:true} : {})};
   };

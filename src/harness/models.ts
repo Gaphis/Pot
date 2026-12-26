@@ -1,3 +1,4 @@
+import type { AvailabilityChange } from './models/bindings.js';
 import type { AgentRole, PiSelection } from '../shared/model-contract.js';
 import type { ModelTarget } from './contracts.js';
 import { ModelExecutor, type Providers, type UsageEvent } from './models/executor.js';
@@ -50,6 +51,16 @@ export class ModelRouter {
     this.rankHistory = context.rankHistory;
   }
 
+  get agentModels() {
+    return this.engine.bindings.targets;
+  }
+  onProviderPaused(notify: () => void) {
+    return this.onAvailability(state=>{if (state.retryInMs) notify();});
+  }
+  onAvailability(observer:(state:AvailabilityChange)=>void) {
+    return this.engine.onAvailability(observer);
+  }
+  get pauses() { return this.engine.bindings.pauses; }
   get mainModelKey() {
     const {provider,model}=this.engine.assigned('main',this.engine.routes.main);
     return provider+'/'+model;
@@ -59,7 +70,7 @@ export class ModelRouter {
     return this.engine.ready;
   }
   get recovering() {
-    return this.engine.recovering;
+    return this.engine.bindings.recovering;
   }
   get visionCacheVersion() {
     return this.vision.visionCacheVersion();
@@ -80,6 +91,6 @@ export class ModelRouter {
     this.engine.onUsage(observer);
   }
   noteFailure(provider: ModelTarget['provider'], code: string) {
-    this.engine.noteFailure(provider, code);
+    this.engine.bindings.noteFailure(provider, code);
   }
 }

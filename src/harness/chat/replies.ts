@@ -12,8 +12,9 @@ import type { HarnessPorts, SelectedTurn } from '../ports.js';
 import type { Retrieval } from './retrieval.js';
 import type { ScheduledReplies } from './scheduled-replies.js';
 import type { Outcome } from '../scheduler.js';
+import { addressed, notifyUnavailable } from './model-failure.js';
 
-type ReplyPorts = Pick<HarnessPorts, 'models' | 'output' | 'readCard' | 'researchAvailable' | 'schedules' | 'tools' | 'stickers' | 'voice' | 'onVoiceFallback'>;
+type ReplyPorts = Pick<HarnessPorts, 'models' | 'output' | 'notifyModelUnavailable' | 'readCard' | 'researchAvailable' | 'schedules' | 'tools' | 'stickers' | 'voice' | 'onVoiceFallback'>;
 export class ChatReplies {
   constructor(
     private readonly ports: ReplyPorts,
@@ -100,7 +101,13 @@ export class ChatReplies {
     } else {
       await gather(signal);
     }
-    const answer = await askMain(history, signal);
+    let answer:MainAnswer;
+    try{answer=await askMain(history, signal);}
+    catch(error){
+      await notifyUnavailable(this.ports.notifyModelUnavailable,last,error,signal,
+        !context.triggers.every(m=>repeated(m)) && addressed(context.triggers,turn.decision.reason));
+      throw error;
+    }
     if (!allowed() || context.triggers.every((m) => repeated(m))) return 'skipped';
     if (answer.silent) return 'skipped';
     const invocation=answer.tool;

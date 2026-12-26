@@ -1,3 +1,4 @@
+import { containsCredentials } from '../../shared/sensitive-text.js';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { setImmediate as yieldTurn } from 'node:timers/promises';
@@ -9,7 +10,12 @@ import { isGroup } from '../../shared/channel.js';
 import { StickerFiles, inspectSticker, forDelivery, type InspectedImage } from './files.js';
 import { StickerIndex, unusedMs, type StickerRow } from './index-store.js';
 import type { Recognition } from '../recognition.js';
-import { learnedTags } from './matching.js';
+import { cleanStickerText, keywords, learnedTags } from './matching.js';
+
+function checkTags(tags:string) {
+  if (containsCredentials(tags) || cleanStickerText(tags)!==tags || !keywords(tags).length)
+    throw new InputError('请填写可检索的情绪、场景或 Emoji 标签。');
+}
 
 export class StickerLibrary implements StickerProvider {
   private readonly files:StickerFiles;
@@ -26,7 +32,7 @@ export class StickerLibrary implements StickerProvider {
   private cleaning?:Promise<void>;
   private closed=false;
   private closing?:Promise<void>;
-  private warned=false;
+  private nextWarning=0;
   revision=0;
 
   constructor(root:string,private readonly changed:()=>void,private readonly warning:()=>void,
@@ -40,7 +46,12 @@ export class StickerLibrary implements StickerProvider {
     this.revision++;
     this.changed();
   }
-  private warn() {if (!this.warned) this.warning();this.warned=true;}
+  private warn() {
+    const now=this.now();
+    if (now<this.nextWarning) return;
+    this.nextWarning=now+60_000;
+    this.warning();
+  }
 
   start() {
     if (this.closed || this.timer) return;
@@ -90,6 +101,9 @@ export class StickerLibrary implements StickerProvider {
   }
 
   private async indexExisting() {
+    let cursor:number|undefined=0;
+    while (!this.closed && (cursor=this.index.reindex(cursor))!==undefined) await yieldTurn();
+    if (this.closed) return;
     for (const {digest,format} of this.index.legacy()) {
       await yieldTurn();
       if (this.closed) return;
@@ -151,6 +165,7 @@ export class StickerLibrary implements StickerProvider {
 
   async upload(bytes:Buffer,tags:string,deadline=Infinity) {
     if (this.closed) throw new InputError('图库正在关闭。');
+    checkTags(tags);
     const valid=()=>{
       if (Date.now()>=deadline) throw new InputError('导入超时，图片未写入图库。');
       return true;
@@ -220,6 +235,8 @@ export class StickerLibrary implements StickerProvider {
 
   update(scope:string,digest:string,tags:string,favorite:boolean,enabled:boolean) {
     if (this.closed) throw new InputError('图库正在关闭。');
+    // A legacy placeholder may still be disabled or starred before retagging.
+    if (this.index.find(scope,digest)?.tags!==tags) checkTags(tags);
     this.index.update(scope,digest,tags,favorite,enabled);
     this.notify(scope);
   }
@@ -227,7 +244,7 @@ export class StickerLibrary implements StickerProvider {
   list(scope:string,query='',offset=0) {
     const rows=this.index.list(scope,query,offset,this.now());
     return {items:rows.slice(0,24).map(row=>({
-      ...row,expires:(row.lastUsed ?? row.created)+unusedMs,
+      ...row,needsTags:!keywords(row.tags).length || undefined,expires:(row.lastUsed ?? row.created)+unusedMs,
     })),more:rows.length>24};
   }
 

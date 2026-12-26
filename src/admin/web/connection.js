@@ -1,4 +1,4 @@
-import { $, element, control, notice, number } from './dom.js';
+import { $, element, control, notice, number, stamp } from './dom.js';
 
 export function connectionPanel({ act, poll }, { peerTitle, scopeTitle }) {
   let state,
@@ -180,6 +180,8 @@ export function connectionPanel({ act, poll }, { peerTitle, scopeTitle }) {
       box.append(head, choices);
       if (state.revocationOnly)
         box.append(element('p', '重连期间仅可撤销已有权限。恢复连接后可重新开启。', 'hint'));
+      else if (d.noticeOnly)
+        box.append(element('p', '模型暂不可用。仅向私聊或被 @ 的群发送简短提示，每个会话每分钟最多一次。', 'hint'));
       else if (!d.read || d.requestedReply !== d.reply)
         box.append(
           element('p', d.read ? '发送未授权或模型未就绪，当前只读。' : '已停止读取和回复。', 'hint'),
@@ -336,11 +338,18 @@ export function connectionPanel({ act, poll }, { peerTitle, scopeTitle }) {
         : data.modelReady
           ? '仅接收，不调用模型。'
           : '仅接收，请检查模型开关、密钥和余额。';
-    if (data.managed)
-      $('liveHint').textContent = data.modelReady
-        ? '读取与回复按会话独立控制。只读会话仍更新画像。'
-        : data.profile === 'pi'
-          ? '模型未就绪。请在 Pi 中登录并选择模型，再运行 ./start.sh restart。'
-          : '模型未就绪，自动回复已暂停。';
+    if (data.managed && data.modelReady)
+      $('liveHint').textContent='读取与回复按会话独立控制。只读会话仍更新画像。';
+    if (!data.modelReady) {
+      const pauses=data.modelPauses ?? [];
+      const reason={
+        AUTH_FAILED:'认证失败',NO_KEY:'缺少凭据',INSUFFICIENT_BALANCE:'余额不足',
+        RATE_LIMITED:'请求限流',NETWORK_ERROR:'网络连接失败',PROVIDER_ERROR:'服务暂不可用',
+      };
+      const hints=pauses.map(p=>p.provider+' · '+(reason[p.code] ?? '暂停')+' · '+stamp(p.retryAt)+' 后按需再试');
+      $('liveHint').textContent=data.modelRecovering ? 'Pi 连接中断，正在自动恢复。' :
+        hints.length ? hints.join('。') :
+        data.profile==='pi' ? '模型未就绪，请检查 Pi 登录与模型设置。' : '模型未就绪，请检查模型开关、密钥和余额。';
+    }
   };
 }

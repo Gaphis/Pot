@@ -91,6 +91,8 @@ export function projectState(view:StateSources,includeMembers:boolean,cursor?:Po
     qr: view.qq.qr,
     saved: view.qq.login,
     modelReady: view.models.ready,
+    modelPauses: view.models.pauses,
+    modelRecovering: view.models.recovering,
     sending: access.sending && access.canSend(),
     suspendedSending: access.suspendedSending,
     allowSend: access.canSend(),

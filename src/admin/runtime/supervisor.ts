@@ -203,16 +203,22 @@ export class BotSupervisor {
     } catch { child.kill('SIGKILL'); }
   }
 
-  stop() {
-    if (this.closed) return this.closed;
+  stop(drain=false) {
+    if (this.closed) {
+      if (!drain && this.child) this.requestStop(this.child,false);
+      return this.closed;
+    }
     this.phase='stopping';
     clearTimeout(this.wake);
     this.failRequests();
     const child=this.child;
-    this.closed=new Promise<void>(resolve=>{
+    this.closed=new Promise<void>((resolve,reject)=>{
       if (!child) return resolve();
-      child.once('close',()=>resolve());
-      this.requestStop(child,false);
+      child.once('close',(code,signal)=>{
+        if(code===0 && !signal)resolve();
+        else reject(new Error('Worker did not close cleanly.'));
+      });
+      this.requestStop(child,drain);
     });
     return this.closed;
   }

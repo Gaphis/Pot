@@ -1,5 +1,3 @@
-import { once } from 'node:events';
-import { createInterface } from 'node:readline';
 import { parseArgs } from 'node:util';
 import { cleanupSessionResources } from '@earendil-works/pi-ai/session-resources';
 import { createPi } from './pi.js';
@@ -7,7 +5,9 @@ import { drawImage } from './pi-drawing.js';
 import { searchWeb } from './search.js';
 import { webFetch } from './web-fetch.js';
 import { configurePiNetwork } from './pi-network.js';
-import { BridgeError, maxFrameBytes, maxBridgeRequests, piTargetFor, requestSchema, type Completion, type DrawParams, type TokenUsage, type WebFetchTask } from './protocol.js';
+import { interruptedTransport } from './provider-error.js';
+import { boundedJsonLines, BoundedJsonlWriter, leadingJsonId } from '../shared/bounded-jsonl.js';
+import { BridgeError, maxFrameBytes, maxBridgeRequests, piTargetFor, requestSchema, type Completion, type DrawParams, type TokenUsage, type TransportFailure, type WebFetchTask } from './protocol.js';
 
 const { values } = parseArgs({
   options: {
@@ -31,23 +31,26 @@ const nativeSearch=native && piTargetFor(native.selection,'web').provider==='dee
 // correlates responses by ID and can opt into bounded out-of-order completion.
 const capacity = !values['draw-worker'] && process.env.POT_PI_PARALLEL === '1' ? maxBridgeRequests : 1;
 const active = new Map<string, {controller: AbortController; done: Promise<void>}>();
+const output = new BoundedJsonlWriter(process.stdout,maxFrameBytes);
 
-function send(id: string | null, response: object) {
-  process.stdout.write(JSON.stringify({ id, ...response }) + '\n');
+async function send(id: string | null, response: object) {
+  if(await output.write({id,...response}))return;
+  await output.write({id,error:{code:'TOO_LARGE',message:'Response exceeds 4 MiB.'}});
 }
 
-function fail(id: string | null, code: string, message: string, usage?: TokenUsage) {
-  send(id, { error: { code, message, usage } });
+function fail(id: string | null, code: string, message: string, usage?: TokenUsage, transport?:TransportFailure) {
+  return send(id, { error: { code, message, usage,transport } });
 }
 
 async function complete(id: string, params: Completion | DrawParams | WebFetchTask | {query:string;timeoutMs:number}, controller: AbortController) {
   const timeoutMs = 'url' in params ? (params.timeout ?? 15) * 1000 : params.timeoutMs;
-  const timer = setTimeout(() => controller.abort(new BridgeError('TIMEOUT', 'Deadline exceeded.')), timeoutMs);
+  const timer = setTimeout(() => controller.abort(new BridgeError('TIMEOUT','Deadline exceeded.',undefined,
+    interruptedTransport('timeout'))), timeoutMs);
   let next = 0;
   const progress = () => {
     if (capacity === 1 || controller.signal.aborted || Date.now() < next) return;
     next = Date.now() + 1000;
-    send(id, {progress:true});
+    void send(id, {progress:true}).catch(()=>process.exit(1));
   };
   try {
     const result = 'url' in params ? await webFetch(params,controller.signal)
@@ -57,22 +60,19 @@ async function complete(id: string, params: Completion | DrawParams | WebFetchTa
       : 'prompt' in params ? await drawImage(native!,values['image-cache']!,params,controller.signal)
       : await pi.complete(params, controller.signal, params.role==='web' ? progress : undefined);
     controller.signal.throwIfAborted();
-    send(id, { result });
+    await send(id, { result });
   } catch (err) {
     const failure = controller.signal.aborted ? controller.signal.reason : err;
-    if (failure instanceof BridgeError) fail(id, failure.code, failure.message, err instanceof BridgeError ? err.usage : undefined);
-    else fail(id, 'PROVIDER_ERROR', 'Pi request failed.');
+    if (failure instanceof BridgeError)
+      await fail(id,failure.code,failure.message,err instanceof BridgeError ? err.usage : undefined,
+        err instanceof BridgeError ? err.transport ?? failure.transport : failure.transport);
+    else await fail(id, 'PROVIDER_ERROR', 'Pi request failed.');
   } finally {
     clearTimeout(timer);
   }
 }
 
-function handle(line: string) {
-  if (Buffer.byteLength(line) > maxFrameBytes) {
-    // Managed frames put the ID first. Do not parse an oversized payload.
-    const id = /^\s*\{\s*"id"\s*:\s*"([\w.-]{1,128})"\s*[,}]/.exec(line.slice(0,256))?.[1];
-    return fail(id ?? null, 'TOO_LARGE', 'Request exceeds 4 MiB.');
-  }
+async function handle(line: string) {
   let raw: unknown;
   try {
     raw = JSON.parse(line);
@@ -105,7 +105,8 @@ function handle(line: string) {
     case 'cancel': {
       const pending = active.get(request.params.id);
       const found = !!pending && !pending.controller.signal.aborted;
-      if (found) pending.controller.abort(new BridgeError('CANCELLED', 'Cancelled by host.'));
+      if (found) pending.controller.abort(new BridgeError('CANCELLED','Cancelled by host.',undefined,
+        interruptedTransport()));
       return send(id, { result: { accepted: found } });
     }
     case 'webfetch':
@@ -121,13 +122,13 @@ function handle(line: string) {
 }
 
 process.stdout.on('error', () => process.exit(1));
-const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
-for await (const line of lines) {
-  handle(line);
-  if (process.stdout.writableNeedDrain) await once(process.stdout, 'drain');
+for await (const frame of boundedJsonLines(process.stdin,maxFrameBytes)) {
+  if(frame.oversized)await fail(leadingJsonId(frame.prefix)??null,'TOO_LARGE','Request exceeds 4 MiB.');
+  else await handle(frame.line);
 }
 try {
   await Promise.all(Array.from(active.values(),request=>request.done));
+  await output.idle();
 } finally {
   // A persistent Codex socket would otherwise keep a closed bridge alive.
   cleanupSessionResources();

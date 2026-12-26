@@ -58,7 +58,7 @@ async function instance(t, extra = [], fixture = false, terminal = false, option
   }
   options.prepare?.(cwd);
   const command=terminal && process.platform==='win32'
-    ? [process.execPath,'bin/admin/server.js','--pi','--onebot-send','--qq-images','--qq-search']
+    ? [process.execPath,'bin/admin/host.js','--pi','--onebot-send','--qq-images','--qq-search']
     : terminal==='sh'?['sh',cwd+'/start.sh']:terminal?[cwd+'/start.sh']:[process.execPath,'bin/admin/server.js'];
   const proc = spawn(command[0], [...command.slice(1), '--port', '0', ...extra], {
     cwd, env: fixture==='supervisor' ? {...fakeEnv,POT_PI_BRIDGE:cwd+'/local-bridge.mjs'}
@@ -182,6 +182,56 @@ test('a full admin restart restores separate Codex IDs and prefixes before the n
     await api('disconnect',{});
   });
 
+test('duplicate startup reuses a live console without building, restarting or spawning another bot',async t=>{
+  const {cwd,url,api}=await instance(t);
+  const port=new URL(url).port;
+  const before=await api('health');
+  const commands=[[process.execPath,'bin/admin/server.js','--port',port],
+    [process.execPath,'bin/admin/host.js','--port',port]];
+  cpSync(root+'src/admin/launch.ts',cwd+'/src/admin/launch.ts');
+  writeFileSync(cwd+'/src/build.mjs',"throw new Error('Duplicate launch reached the build');");
+  if (process.platform!=='win32') commands.push(['sh',cwd+'/start.sh','--port='+port]);
+  else commands.push([process.execPath,'src/admin/launch.ts','--port='+port]);
+  for (const [cmd,...args] of commands) {
+    const output=execFileSync(cmd,args,{cwd,env:fakeEnv,encoding:'utf8',timeout:5000});
+    assert.match(output,/管理台已在运行/);
+    assert.ok(output.includes(url));
+    const cli=process.platform==='win32' ? 'node bin/admin/restart.js' : './start.sh restart';
+    assert.ok(output.includes(cli+' --port '+port));
+    const after=await api('health');
+    assert.equal(after.runtime.controlId,before.runtime.controlId);
+    assert.equal(after.instanceId,before.instanceId);
+  }
+  assert.equal(execFileSync(process.execPath,['src/admin/launch.ts','--port','0'],
+    {cwd,env:fakeEnv,encoding:'utf8',timeout:5000}),'');
+});
+
+test('a foreign listener gets only a bounded local health check and a clean port conflict message',async t=>{
+  const seen=[];
+  const foreign=createServer((req,res)=>{
+    seen.push([req.method,req.url,req.headers.authorization]);
+    res.writeHead(200,{'Content-Type':'application/json'});
+    res.end('{"instanceId":"fake","modelReady":true,"runtime":{"phase":"ready"}}');
+  });
+  foreign.listen(0,'127.0.0.1');
+  await once(foreign,'listening');
+  t.after(()=>foreign.close());
+  const port=String(foreign.address().port);
+  for(const entry of ['src/admin/launch.ts','bin/admin/server.js']) {
+    const child=spawn(process.execPath,[entry,'--port',port],{cwd:root,env:fakeEnv,timeout:5000});
+    let out='',err='';
+    child.stdout.on('data',chunk=>{out+=chunk;});
+    child.stderr.on('data',chunk=>{err+=chunk;});
+    const [code]=await once(child,'close');
+    assert.equal(code,1,err);
+    assert.equal(out,'');
+    assert.ok(err.includes('127.0.0.1:'+port));
+    assert.match(err,/已被占用.*--port/);
+    assert.doesNotMatch(err,/Unhandled|node:events|EADDRINUSE|管理台已在运行/);
+  }
+  assert.deepEqual(seen,Array(2).fill(['GET','/api/health',undefined]));
+});
+
 test('restart requires same-origin admin POST, reloads Worker code and preserves terminal and port',
   async t=>{
   const {cwd,raw,api,proc}=await instance(t,[],false,'sh');
@@ -227,6 +277,138 @@ test('restart client runs outside the launch terminal and retains the running Pi
   assert.equal(after.modelReady,true);
   assert.equal((await api()).allowSend,true);
   assert.equal(proc.exitCode,null);
+});
+
+test('the hosted CLI upgrades a changed control in place while browser and direct clients stay worker-only',
+  async t=>{
+  const terminal=process.platform==='win32' ? true : 'sh';
+  const {cwd,api,url,raw,proc}=await instance(t,[],false,terminal);
+  const before=await api('health');
+  const file=cwd+'/bin/admin/server.js';
+  writeFileSync(file,readFileSync(file,'utf8')+'\n// hosted full-restart fixture\n');
+  const browser=await raw('restart',{});
+  assert.equal(browser.status,409);
+  assert.equal((await browser.json()).code,'CONTROL_RESTART_REQUIRED');
+  assert.throws(()=>execFileSync(process.execPath,[cwd+'/bin/admin/restart.js','--port',new URL(url).port],
+    {cwd,env:fakeEnv,encoding:'utf8',stdio:'pipe',timeout:4000}),
+    error=>error.status===1 && /完整重启/.test(error.stderr));
+  const asset=cwd+'/bin/admin/web/app.js';
+  const source=readFileSync(asset,'utf8');
+  rmSync(asset);
+  const incomplete=await raw('restart',{}, {'X-Pot-Full-Restart':'cli'});
+  assert.equal(incomplete.status,409);
+  assert.equal((await incomplete.json()).code,'CONTROL_BUILD_INVALID');
+  assert.equal((await api('health')).runtime.controlId,before.runtime.controlId);
+  writeFileSync(asset,source);
+  const worker=cwd+'/bin/admin/runtime/worker.js';
+  const workerSource=readFileSync(worker,'utf8');
+  rmSync(worker);
+  const missingWorker=await raw('restart',{}, {'X-Pot-Full-Restart':'cli'});
+  assert.equal(missingWorker.status,409);
+  assert.equal((await missingWorker.json()).code,'CONTROL_BUILD_INVALID');
+  writeFileSync(worker,workerSource);
+  const validControl=readFileSync(file,'utf8');
+  writeFileSync(file,validControl+'\nthis is not valid JavaScript !!!\n');
+  const invalidControl=await raw('restart',{}, {'X-Pot-Full-Restart':'cli'});
+  assert.equal(invalidControl.status,409);
+  assert.equal((await invalidControl.json()).code,'CONTROL_BUILD_INVALID');
+  assert.equal((await api('health')).runtime.controlId,before.runtime.controlId);
+  writeFileSync(file,validControl);
+  const [command,...args]=process.platform==='win32'
+    ? [process.execPath,cwd+'/bin/admin/restart.js','--allow-full'] : [cwd+'/start.sh','restart'];
+  const output=execFileSync(command,[...args,'--port',new URL(url).port],
+    {cwd,env:fakeEnv,encoding:'utf8',timeout:12000});
+  assert.match(output,/已完整重启/);
+  let after;
+  for(let i=0;i<20 && !after;i++) {
+    try {after=await api('health');} catch {await delay(25);}
+  }
+  assert.ok(after);
+  assert.notEqual(after.runtime.controlId,before.runtime.controlId);
+  assert.notEqual(after.instanceId,before.instanceId);
+  assert.equal(after.runtime.requiresFullRestart,false);
+  assert.equal(proc.exitCode,null);
+  let state;
+  for(let i=0;i<20 && !state;i++) {
+    try {state=await api();} catch {await delay(25);}
+  }
+  assert.equal(new URL(state.reverse).port,new URL(url).port);
+});
+
+test('Host never replaces a control that was killed before confirming a complete shutdown',async t=>{
+  const cwd=mkdtempSync(root+'bin/host-test-');
+  t.after(()=>rmSync(cwd,{recursive:true,force:true}));
+  cpSync(root+'bin/admin/host.js',cwd+'/host.js');
+  writeFileSync(cwd+'/server.js',[
+    "import {appendFileSync,writeFileSync} from 'node:fs';",
+    "appendFileSync('starts','1'); writeFileSync('control.pid',String(process.pid));",
+    "process.send({type:'control-listening',port:45678});",
+    "setTimeout(()=>process.send({type:'replace-control'}),10);",
+    "process.on('message',()=>{}); setInterval(()=>{},1000);",
+  ].join('\n'));
+  const host=spawn(process.execPath,[cwd+'/host.js','--port','0'],{cwd,env:fakeEnv});
+  const closed=once(host,'close');
+  t.after(()=>host.kill('SIGKILL'));
+  for(let i=0;i<100 && !existsSync(cwd+'/control.pid');i++)await delay(10);
+  const control=Number(readFileSync(cwd+'/control.pid','utf8'));
+  await delay(30);
+  process.kill(control,'SIGKILL');
+  const [code]=await closed;
+  assert.notEqual(code,0);
+  assert.equal(readFileSync(cwd+'/starts','utf8'),'1');
+  assert.throws(()=>process.kill(control,0),{code:'ESRCH'});
+});
+
+test('Host never replaces a control that reports an unclean worker shutdown',async t=>{
+  const cwd=mkdtempSync(root+'bin/host-failed-stop-test-');
+  t.after(()=>rmSync(cwd,{recursive:true,force:true}));
+  cpSync(root+'bin/admin/host.js',cwd+'/host.js');
+  writeFileSync(cwd+'/server.js',[
+    "import {appendFileSync} from 'node:fs'; appendFileSync('starts','1');",
+    "process.send({type:'control-listening',port:45678});",
+    "setTimeout(()=>process.send({type:'replace-control'}),10);",
+    "process.on('message',message=>{if(message.type==='shutdown-control'){",
+    " process.send({type:'control-stopped',ok:false},()=>process.exit(1));",
+    "}}); setInterval(()=>{},1000);",
+  ].join('\n'));
+  const host=spawn(process.execPath,[cwd+'/host.js','--port','0'],{cwd,env:fakeEnv});
+  const [code]=await once(host,'close');
+  assert.notEqual(code,0);
+  assert.equal(readFileSync(cwd+'/starts','utf8'),'1');
+});
+
+test('Host preserves a clean initial control exit code',async t=>{
+  const cwd=mkdtempSync(root+'bin/host-clean-test-');
+  t.after(()=>rmSync(cwd,{recursive:true,force:true}));
+  cpSync(root+'bin/admin/host.js',cwd+'/host.js');
+  writeFileSync(cwd+'/server.js','process.exit(0);\n');
+  const host=spawn(process.execPath,[cwd+'/host.js'],{cwd,env:fakeEnv});
+  assert.equal((await once(host,'close'))[0],0);
+});
+
+test('stopping the Host closes both the control and worker without relaunching them',async t=>{
+  const terminal=process.platform==='win32' ? true : 'sh';
+  const {cwd,proc}=await instance(t,['--pi','--onebot-send'],'supervisor',terminal,{
+    prepare(dir){
+      const file=dir+'/bin/admin/server.js';
+      writeFileSync(file,"import {writeFileSync as markControl} from 'node:fs'; markControl('control.pid',String(process.pid));\n"+
+        readFileSync(file,'utf8'));
+    },
+  });
+  const control=Number(readFileSync(cwd+'/control.pid','utf8'));
+  const worker=Number(readFileSync(cwd+'/runtime.pid','utf8'));
+  assert.ok(control>1 && worker>1 && control!==worker && control!==proc.pid);
+  const closed=once(proc,'close');
+  proc.kill('SIGTERM');
+  const [code]=await closed;
+  // Windows process.kill terminates the Host directly. Its Control must still
+  // notice the broken parent IPC and close the Worker without becoming orphaned.
+  assert.equal(code,process.platform==='win32' ? null : 0);
+  for(let i=0;i<100;i++) {
+    if([control,worker].every(pid=>{try{process.kill(pid,0);return false;}catch(error){return error.code==='ESRCH';}}))break;
+    await delay(20);
+  }
+  for(const pid of [control,worker]) assert.throws(()=>process.kill(pid,0),{code:'ESRCH'});
 });
 
 test('Pi owns model selection and OAuth, and a restart picks up login, model selection and logout',
@@ -835,6 +1017,9 @@ test('server and IPC changes refuse a worker-only restart in the HTTP and CLI cl
     assert.equal((await res.json()).code,'CONTROL_RESTART_REQUIRED');
     assert.throws(()=>execFileSync(process.execPath,[cwd+'/bin/admin/restart.js','--port',new URL(url).port],
       {env:fakeEnv,encoding:'utf8',stdio:'pipe',timeout:4000}),err=>err.status===1 && /完整重启/.test(err.stderr));
+    assert.throws(()=>execFileSync(process.execPath,[cwd+'/bin/admin/restart.js','--allow-full','--port',new URL(url).port],
+      {env:fakeEnv,encoding:'utf8',stdio:'pipe',timeout:4000}),
+      err=>err.status===1 && /未由 Pot Host 托管/.test(err.stderr));
     assert.equal((await api('health')).instanceId,initial.instanceId);
     writeFileSync(path,old);
   }
@@ -1039,4 +1224,57 @@ test('Web Control can confirm removal of a retained group without browsing any o
   assert.deepEqual((await api('sticker-retained',{})).entries,[]);
   assert.equal((await raw('sticker-clear-retained',body)).status,400);
   assert.ok(!existsSync(join(cwd,'memory/stickers',row.digest+'.png')));
+});
+
+test('supervisor reports a nonzero worker shutdown instead of acknowledging a clean control stop',async t=>{
+  const {pathToFileURL}=await import('node:url');
+  const dir=mkdtempSync(root+'bin/failed-worker-stop-');
+  t.after(()=>rmSync(dir,{force:true,recursive:true}));
+  for(const file of ['supervisor.js','ipc.js'])cpSync(root+'bin/admin/runtime/'+file,dir+'/'+file);
+  writeFileSync(dir+'/worker.js',[
+    "process.on('message',message=>{if(message.type==='stop')process.exit(3);});",
+    "process.send({type:'ready',health:{modelReady:false,profile:'test',model:'test',provider:'test'}});",
+  ].join('\n'));
+  const {BotSupervisor}=await import(pathToFileURL(dir+'/supervisor.js').href);
+  const ready=Promise.withResolvers();
+  const supervisor=new BotSupervisor(fakeEnv,[],ready.resolve);
+  supervisor.start();
+  await ready.promise;
+  await assert.rejects(supervisor.stop(true),/did not close cleanly/);
+  assert.equal(supervisor.snapshot().phase,'stopping');
+});
+
+test('hosted preflight detects a missing transitive worker dependency before interrupting a healthy instance',async t=>{
+  const {cwd,api,raw}=await instance(t,[],false,process.platform==='win32'?true:'sh');
+  const old=await api('health');
+  const path=cwd+'/bin/shared/abort.js';
+  assert.ok(existsSync(path));
+  rmSync(path);
+  const pending=raw('restart',{}, {'X-Pot-Full-Restart':'cli'});
+  const state=await api('health');
+  assert.equal(state.runtime.phase,'ready');
+  const result=await pending;
+  assert.equal(result.status,409);
+  assert.equal((await result.json()).code,'CONTROL_BUILD_INVALID');
+  const after=await api('health');
+  assert.equal(after.instanceId,old.instanceId);
+  assert.equal(after.runtime.controlId,old.runtime.controlId);
+});
+
+test('a lost first Pi handshake is retried once without restarting the controller',async t=>{
+  const {cwd,api}=await instance(t,['--pi'],'supervisor',false,{
+    prepare(dir) {
+      const path=dir+'/local-bridge.mjs';
+      writeFileSync(path,readFileSync(path,'utf8').replace("writeFileSync('bridge.pid',String(process.pid));",
+        "appendFileSync('attempts',String(process.pid)+'\\n');"+
+        "if(!existsSync('once')){writeFileSync('once','done');process.exit(3);}"));
+    },
+  });
+  const h=await api('health');
+  assert.equal(h.modelReady,true);
+  assert.equal(h.runtime.phase,'ready');
+  const pids=readFileSync(cwd+'/attempts','utf8').trim().split('\n');
+  assert.equal(pids.length,2);
+  assert.notEqual(pids[0],pids[1]);
+  assert.equal(h.runtime.events.some(e=>e.text.includes('自动重试')),false);
 });

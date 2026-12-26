@@ -11,8 +11,22 @@ case "${1:-}" in
     ;;
 esac
 
-# Source checkouts build before starting or requesting a restart. A failed
-# build leaves the running server alone. The portable package is prebuilt.
+# Check the existing console before a source build can replace live files.
+# Restart and Pi CLI commands must still run when the console is online.
+case "${1:-}" in
+  auth|pi|restart) ;;
+  *)
+    set -- --pi --onebot-send --qq-images --qq-search "$@"
+    if [ -f src/build.mjs ]; then
+      status=$(unset DEEPSEEK_API_KEY OPENAI_API_KEY; node src/admin/launch.ts "$@")
+      if [ -n "$status" ]; then
+        printf '%s\n' "$status"
+        exit 0
+      fi
+    fi
+    ;;
+esac
+
 if [ -f src/build.mjs ]; then
   (unset DEEPSEEK_API_KEY OPENAI_API_KEY; node src/build.mjs)
 fi
@@ -29,8 +43,8 @@ case "${1:-}" in
   restart)
     shift
     unset DEEPSEEK_API_KEY OPENAI_API_KEY
-    exec node bin/admin/restart.js "$@"
+    exec node bin/admin/restart.js --allow-full "$@"
     ;;
 esac
 
-exec node bin/admin/server.js --pi --onebot-send --qq-images --qq-search "$@"
+exec node bin/admin/host.js "$@"
