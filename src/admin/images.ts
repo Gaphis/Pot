@@ -10,7 +10,7 @@ import type { Detail, ImagePlan, Finding } from '../harness/image-query.js';
 import type { Config, Message } from '../harness/contracts.js';
 import type { Prepare } from '../harness/ports.js';
 import { mediaDeadline } from '../harness/media-retention.js';
-import { RecognitionContext, recognitionScope, stickerDecision, type StickerDecision, type Recognition } from '../harness/recognition.js';
+import { RecognitionContext, recognitionScope, recognitionVersion, stickerDecision, type StickerDecision, type Recognition } from '../harness/recognition.js';
 import type { ModelRouter } from '../harness/models.js';
 import { SingleFlight } from '../network/single-flight.js';
 import { downloadImage, type QQImage } from '../plugin/qq/images.js';
@@ -56,7 +56,7 @@ export class ImageCache {
   constructor(private readonly root: string, private readonly limits: Config['imageCache'],
       private readonly models: VisionModels, private readonly download = downloadImage) {
     this.lifetime = Math.min(limits.hours, mediaMaxHours) * 3600000;
-    this.version=models.visionCacheVersion??'deepseek-flash/original/v1';
+    this.version=models.visionCacheVersion ?? recognitionVersion();
     mkdirSync(root, {recursive:true,mode:0o700});
     if (!lstatSync(root).isDirectory()) throw new Error('Invalid image cache.');
     for (const file of readdirSync(root)) {
@@ -125,7 +125,7 @@ export class ImageCache {
 
   // Model changes invalidate derived data, never originals or their message bindings.
   private refreshVersion() {
-    const version = this.models.visionCacheVersion ?? 'deepseek-flash/original/v1';
+    const version = this.models.visionCacheVersion ?? recognitionVersion();
     if (version !== this.version) {
       this.version = version;
       ++this.revision;

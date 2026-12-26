@@ -2,13 +2,13 @@ import type { ModelTarget } from '../contracts.js';
 import { z } from 'zod';
 import { BridgeError } from '../../shared/errors.js';
 import { structured } from '../agents.js';
-import { parseRecognition, RecognitionContext } from '../recognition.js';
+import { parseRecognition, RecognitionContext, recognitionVersion } from '../recognition.js';
 import type { DetailQuery, Finding } from '../image-query.js';
 import type { ModelExecutor } from './executor.js';
 
 export function createVisionModel(engine: Pick<ModelExecutor, 'config' | 'assigned' | 'run' | 'session'>) {
   const defaultRecognition = new RecognitionContext();
-  function visionTarget(maxTokens: number): ModelTarget {
+  function visionTarget(maxTokens=512): ModelTarget {
     return engine.assigned('vision', {
       provider: 'deepseek',
       model: 'deepseek-flash',
@@ -18,10 +18,8 @@ export function createVisionModel(engine: Pick<ModelExecutor, 'config' | 'assign
   }
 
   function visionCacheVersion() {
-    const { provider, model } = visionTarget(256);
-    return provider === 'deepseek' && model === 'deepseek-flash'
-      ? 'deepseek-flash/original/v1'
-      : JSON.stringify(['original/v1', provider, model]);
+    const { provider, model } = visionTarget();
+    return recognitionVersion(provider,model);
   }
 
   async function describeImage(
@@ -31,7 +29,7 @@ export function createVisionModel(engine: Pick<ModelExecutor, 'config' | 'assign
     recognition = defaultRecognition,
   ) {
     return engine.run(
-      visionTarget(256),
+      visionTarget(),
       {
         role: 'vision',
         signal,

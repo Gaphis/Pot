@@ -12,7 +12,6 @@ interface DeliveryOptions {
   events: AdminEvents;
   official: boolean;
   managed: boolean;
-  repeated: (group:string,id:string,bytes:Buffer)=>void;
 }
 
 // Resolve the live adapter at send time. After reconnect, a stale receipt
@@ -41,10 +40,6 @@ export function sessionDelivery(options:DeliveryOptions):OutputAdapter {
         voiceFallback = true;
         reply = {...reply,segments:[{type:'text',text:audio.transcript}]};
         delivered = await transport.send(reply,signal);
-      }
-      if (reply.repeat && !reply.proactive) {
-        const image=reply.segments.find(s=>s.type==='image');
-        if (image) options.repeated(reply.groupId,reply.replyToId,image.data);
       }
       const receipt = adapter() === transport
         ? archive.sent(reply, delivered) : delivered;

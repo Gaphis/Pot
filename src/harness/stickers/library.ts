@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { setImmediate as yieldTurn } from 'node:timers/promises';
 import type { Message, StickerProvider, StickerChoice } from '../contracts.js';
+import type { RepeatedImage } from '../stickers.js';
 import { InputError } from '../../shared/errors.js';
 import { hash, sourceKey } from '../../shared/storage.js';
 import { fingerprint, imageType } from '../../shared/media.js';
@@ -10,10 +11,11 @@ import { isGroup } from '../../shared/channel.js';
 import { StickerFiles, inspectSticker, forDelivery, type InspectedImage } from './files.js';
 import { StickerIndex, unusedMs, type StickerRow } from './index-store.js';
 import type { Recognition } from '../recognition.js';
-import { cleanStickerText, keywords, learnedTags } from './matching.js';
+import { keywords, learnedTags } from './matching.js';
+import { validInlineText } from '../../shared/inline-text.js';
 
 function checkTags(tags:string) {
-  if (containsCredentials(tags) || cleanStickerText(tags)!==tags || !keywords(tags).length)
+  if (containsCredentials(tags) || !validInlineText(tags) || !keywords(tags).length)
     throw new InputError('请填写可检索的情绪、场景或 Emoji 标签。');
 }
 
@@ -269,24 +271,31 @@ export class StickerLibrary implements StickerProvider {
     this.notify(row.scope);
   }
 
-  repeated(group:string,id:string,bytes?:Buffer) {
+  repeated(group:string,id:string,bytes?:Buffer,previous:readonly RepeatedImage[]=[]) {
     if (this.closed) return;
-    const source=sourceKey(group,id);
+    const sources=[{id,digest:bytes && fingerprint(bytes)},...previous]
+      .map(item=>({key:sourceKey(group,item.id),digest:item.digest}));
     const record=()=>{
       try {
-        const scope=hash(group);
-        let row=this.index.bySource(source);
-        if (!row && bytes) {
-          const raw=fingerprint(bytes);
-          row=this.index.find(scope,this.index.known(raw)?.digest ?? raw);
+        const scope=hash(group),cutoff=this.now()-unusedMs;
+        const digests=new Set<string>();
+        for (const source of sources) {
+          const local=this.index.bySource(source.key);
+          if (local?.scope===scope) digests.add(local.digest);
+          if (source.digest) digests.add(this.index.known(source.digest)?.digest ?? source.digest);
         }
-        if (row && row.scope===scope && (row.lastUsed ?? row.created)>this.now()-unusedMs) this.used(scope,row);
+        // One successful delivery credits one live grant. Prefer this room,
+        // then the shared library. Never inspect another room's grants.
+        for (const owner of [scope,'global']) for (const digest of digests) {
+          const row=this.index.find(owner,digest);
+          if (row?.enabled && (row.lastUsed ?? row.created)>cutoff) return this.used(scope,row);
+        }
       } catch {this.warn();}
     };
     // A successful repeat can precede background image validation. Do not hold
     // up the chat queue or count unrelated photos as sticker activity.
-    const pending=this.jobs.get(source);
-    if (pending) this.track(pending.then(record));
+    const pending=sources.map(s=>this.jobs.get(s.key)).filter(job=>job!==undefined);
+    if (pending.length) this.track(Promise.allSettled(pending).then(record));
     else record();
   }
 

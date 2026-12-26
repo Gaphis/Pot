@@ -17,6 +17,8 @@ export interface PreparedReply {
   segments: Segment[];
   beforeDelivery?: () => void;
   delivered?: () => void;
+  // A private sentinel raised by beforeDelivery, never a transport error code.
+  fallback?: {reason:Error; check:()=>void; prepare:(signal:AbortSignal)=>Promise<Segment[]>};
 }
 export type ToolOutcome =
   | ({kind:'deliver'} & PreparedReply)

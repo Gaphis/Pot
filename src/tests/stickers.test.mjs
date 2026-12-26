@@ -13,6 +13,7 @@ import { StickerLibrary } from '../../bin/harness/stickers/library.js';
 import { forDelivery, inspectSticker } from '../../bin/harness/stickers/files.js';
 import { unusedMs } from '../../bin/harness/stickers/index-store.js';
 import { hash } from '../../bin/shared/storage.js';
+import { BridgeError } from '../../bin/shared/errors.js';
 import { fingerprint, animatedPng, qqImageLimit } from '../../bin/shared/media.js';
 import { Harness } from '../../bin/harness/harness.js';
 import { ModelRouter } from '../../bin/harness/models.js';
@@ -358,6 +359,37 @@ test('expired stickers disappear from search and preview before hourly file clea
   assert.deepEqual(files(),[]);
 });
 
+test('expired grants can be imported and learned again before pruning without touching live grants',async t=>{
+  const {library,advance,files}=setup(t);
+  const bytes=await png(),digest=fingerprint(bytes);
+  const webp=await sharp(bytes).webp({lossless:true}).toBuffer();
+  await library.upload(bytes,'无语');
+  library.learn(message('old'),bytes,approved('惊讶'),yes);
+  await library.idle();
+  const old=await library.pick(group,'惊讶',signal());
+  advance(unusedMs-1);
+  library.learn(message('live',other),bytes,approved('吃瓜'),yes);
+  await library.idle();
+  await library.upload(webp,'还没过期');
+  assert.equal(library.list('global').items[0].tags,'无语');
+  advance(1);
+  assert.equal(library.available(group),false);
+  await library.upload(webp,'期待');
+  library.learn(message('new'),webp,approved('开心'),yes);
+  await library.idle();
+  library.withdraw(group,'old');
+  old.delivered();
+  await library.prune();
+  assert.deepEqual(files(),[digest+'.png']);
+  const [local]=library.list(hash(group)).items;
+  assert.equal(local.seen,1);
+  assert.equal(local.uses,0);
+  assert.deepEqual(library.moods(group),['开心','期待']);
+  assert.deepEqual(library.moods(other),['吃瓜','期待']);
+  assert.equal((await library.pick(group,'期待',signal())).digest,digest);
+  assert.equal((await library.pick(group,'开心',signal())).digest,digest);
+});
+
 test('mood summaries list searchable canonical terms only for live, enabled grants',async t=>{
   const {library,advance}=setup(t);
   await library.upload(await png(),'扶额 嫌弃 白猫');
@@ -419,10 +451,54 @@ test('memory follow-ups reuse the receipt, recheck the grant and count only conf
     assert.deepEqual(JSON.parse(req.content).stickerMoods,['开心']);
     assert.equal(JSON.parse(req.content).followUp,true);
   }
-  assert.deepEqual(sent.map(r=>r.sequence),[1,2,1,2,1]);
+  assert.deepEqual(sent.map(r=>r.sequence),[1,2,1,2,1,2]);
+  assert.deepEqual(sent.at(-1).segments,[{type:'text',text:'记得的呀'}]);
   assert.deepEqual(sent[1].segments.map(s=>s.type),['text','image']);
   assert.equal(library.list('global').items[0].uses,1);
   assert.deepEqual(library.stats,{offered:3,selected:3,matched:3,delivered:1});
+});
+
+test('a stale captionless follow-up gets a reviewed text answer, revoking the tool never resends',async t=>{
+  const {library}=setup(t);
+  const {personaFile,...defaults}=JSON.parse(readFileSync(new URL('../../config/harness.defaults.json',import.meta.url)));
+  const config=configSchema.parse({...defaults,persona:'测试',directWindowMs:0,tools:{outboundReview:true}});
+  const sent=[],fallback=[],reviews=[];
+  await library.upload(await png(),'开心');
+  const [row]=library.list('global').items;
+  let mode;
+  const models=new ModelRouter(config,'deepseek',{deepseek:{async complete(req){
+    if (req.role==='interest') return {text:'{"reply":true,"reason":"直接请求","needRag":true}'};
+    if (req.role==='outbound') {
+      reviews.push(req.content);
+      if (req.content.includes('表情包描述')) {
+        if (mode==='revoke') config.tools.disabled=['reply_sticker'];
+        else if (mode==='delete') library.delete('global',row.digest);
+        else library.update('global',row.digest,'开心 '+mode,false,true);
+      }
+      if (mode==='revoke-text' && req.content.includes('记得呀')) config.tools.disabled=['reply_sticker'];
+      return {text:'{"verdict":"allow"}'};
+    }
+    if (req.tools?.some(tool=>tool.name==='reply_sticker')) return tool('reply_sticker',{mood:'开心'});
+    fallback.push(JSON.parse(req.content).toolFeedback);
+    if (mode==='offline') throw new BridgeError('DISABLED','offline');
+    return {text:'{"text":"记得呀，明天见"}'};
+  }}});
+  const bot=new Harness(config,{models,stickers:library,profiles:{async get(){return '记得';}},
+    output:{async send(reply){sent.push(reply);}}});
+  t.after(()=>bot.stop());
+  for (mode of ['revoke','revoke-text','offline','delete']) {
+    config.tools.disabled=[];
+    bot.receive({...message(mode),text:'还记得吗',sticker:undefined,attachments:[],mentionedBot:true});
+    await bot.flush();
+  }
+  assert.deepEqual(sent.map(r=>[r.replyToId,r.sequence]),[
+    ['revoke',1],['revoke-text',1],['offline',1],['offline',2],['delete',1],['delete',2],
+  ]);
+  assert.match(sent[3].segments[0].text,/模型暂时不可用/);
+  assert.deepEqual(sent.at(-1).segments,[{type:'text',text:'记得呀，明天见'}]);
+  assert.deepEqual(fallback,Array(3).fill({name:'reply_sticker',data:{status:'no_sticker_available'}}));
+  assert.match(reviews.at(-1),/记得呀，明天见/);
+  assert.equal(library.stats.delivered,0);
 });
 
 test('image follow-ups see fresh moods, a miss finishes in text and a disabled group gets no inventory',async t=>{
@@ -576,8 +652,9 @@ test('automatic intake requires a positive model decision and a usable scene, ev
     '{"summary":"小猫","sticker":{"reusable":true,"mood":"开心","scene":"日常聊天"}}',
     '{"summary":"小猫","sticker":{"reusable":true,"mood":"开心","scene":"  "}}',
     '{"summary":"二维码截图","sticker":{"reusable":true,"mood":"开心","scene":"祝贺朋友拿奖"}}',
-    '{"summary":"猫","sticker":{"reusable":true,"mood":"开心","scene":"祝贺朋友拿奖"}',
   ];
+  assert.throws(()=>parseRecognition('{"summary":"猫","sticker":{"reusable":true,"mood":"开心","scene":"祝贺朋友拿奖"}'),
+    {code:'INVALID_MODEL_OUTPUT'});
   for(const text of raw) {
     library.learn(message('same'),bytes,parseRecognition(text),yes);
     await library.idle();

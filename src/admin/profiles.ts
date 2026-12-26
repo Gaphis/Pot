@@ -201,8 +201,8 @@ export class ProfileManager {
           if (!valid()) throw new BridgeError('PROFILE_STALE','Profile access revoked.');
           const current=store.progress(key);
           if (!current) return {status:'empty'};
-          if (current.done>through) return {status:'unavailable'};
-          if (current.done===through) break;
+          // A queued refresh may already have published a newer revision.
+          if (current.done>=through) break;
           const work=store.prepare(key,Date.now(),through);
           if (!work) return {status:'unavailable'};
           if (work.input && mentioned && !charged) {

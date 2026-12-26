@@ -32,3 +32,25 @@ export function animatedPng(bytes:Buffer) {
   }
   return false;
 }
+
+// Inspect RIFF headers, not EXIF or compressed pixel data. A malformed
+// container is not a candidate for the lossy still-image comparison.
+export function stillWebp(bytes:Buffer) {
+  if (imageType(bytes)!=='image/webp' || bytes.readUInt32LE(4)!==bytes.length-8) return false;
+  let frame=false;
+  for (let at=12;at<bytes.length;) {
+    if (at+8>bytes.length) return false;
+    const size=bytes.readUInt32LE(at+4);
+    const next=at+8+size+(size&1);
+    if (next>bytes.length) return false;
+    const chunk=bytes.toString('latin1',at,at+4);
+    if (chunk==='VP8X' && (size!==10 || (bytes[at+8]!&0x02)!==0)) return false;
+    if (chunk==='ANIM' || chunk==='ANMF') return false;
+    if (chunk==='VP8 ' || chunk==='VP8L') {
+      if (frame) return false;
+      frame=true;
+    }
+    at=next;
+  }
+  return frame;
+}

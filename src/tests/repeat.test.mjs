@@ -5,6 +5,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { hash } from '../../bin/shared/storage.js';
+import { createRequire } from 'node:module';
+import { stillWebp } from '../../bin/shared/media.js';
+import { StickerLibrary } from '../../bin/harness/stickers/library.js';
 import { Controller } from '../../bin/admin/controller.js';
 import { ImageCache } from '../../bin/admin/images.js';
 import { idFor,memberKey } from '../../bin/harness/member-id.js';
@@ -18,6 +21,7 @@ import { QQGateway, translate } from '../../bin/plugin/qq/gateway.js';
 import { gate } from './role-fixtures.mjs';
 
 const config = loadConfig(new URL('../../config/harness.json', import.meta.url));
+const sharp=createRequire(new URL('../../bin/package.json',import.meta.url))('sharp');
 const groupId = 'qq:123:group:G1';
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64');
 const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64');
@@ -165,6 +169,71 @@ test('PNG sticker, recompressed photo from the same sender, then another member 
   for(let y=60;y<65;y++)pixels.fill(255,3*(y*96+5),3*(y*96+10));
   assert.equal(await sameRepeatImage(sticker,encode('png'),new AbortController().signal),false);
   assert.equal(await sameRepeatImage(gif,Buffer.concat([gif,gif]),new AbortController().signal),false);
+});
+
+test('a recompressed repeat credits one eligible grant, even if only the first image is indexed',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'pot-repeat-usage-'));
+  let now=Date.now();
+  const library=new StickerLibrary(dir,()=>{},()=>assert.fail('sticker storage'),()=>now);
+  t.after(async()=>{await library.close();rmSync(dir,{recursive:true,force:true});});
+  const raw={width:64,height:64,channels:3};
+  const pixels=Buffer.alloc(raw.width*raw.height*3,100);
+  for(let i=0;i<raw.width*raw.height;i++)pixels[i*3]=40+i%raw.width;
+  const first=await sharp(pixels,{raw}).png().toBuffer();
+  const photo=await sharp(pixels,{raw}).jpeg({quality:75}).toBuffer();
+  assert.equal((await sharp(photo).raw().toBuffer()).equals(pixels),false);
+  await library.upload(first,'无语');
+  library.learn(post('stored','a','',image('original')),first,
+    {summary:'小猫捂脸',sticker:{reusable:true,mood:'无语',scene:'听到离谱发言'}},()=>true);
+  await library.idle();
+  const foreign='qq:123:group:G2';
+  const sent=[];
+  const {host}=setup(t,{stickers:library,repeatImage:async m=>m.userId==='a'?first:photo,
+    output:{async send(reply){
+      if (reply.replyToId==='failed2') throw new Error('uncertain');
+      sent.push(reply);
+    }}});
+  const repeat=async(room,id)=>{
+    for(const [suffix,user] of [['1','a'],['2','b']])
+      host.receive({...post(id+suffix,user,'',image(id+suffix)),groupId:room});
+    await host.flush();
+    await library.idle();
+  };
+  const usage=()=>[hash(groupId),'global'].map(scope=>library.list(scope).items[0].uses);
+  now+=29*86400000;
+  await repeat(groupId,'local');
+  assert.deepEqual(usage(),[1,0]);
+  await repeat(foreign,'shared');
+  assert.deepEqual(usage(),[1,1]);
+  await repeat('qq:123:group:G3','failed');
+  assert.deepEqual(usage(),[1,1]);
+  assert.equal(sent.length,2);
+  assert.deepEqual(sent[0].segments,[{type:'image',data:photo}]);
+  assert.equal(library.list(hash(foreign)).items.length,0);
+  now+=2*86400000;
+  await library.prune();
+  assert.deepEqual(usage(),[1,1]);
+});
+
+test('WebP with ANIM inside EXIF remains comparable but an animation cannot match its first frame',async()=>{
+  const raw={width:32,height:32,channels:3};
+  const pixels=Buffer.alloc(raw.width*raw.height*3,100);
+  const still=await sharp(pixels,{raw}).withExif({IFD0:{ImageDescription:'ANIM'}}).webp({lossless:true}).toBuffer();
+  const frame=await sharp(pixels,{raw}).png().toBuffer();
+  assert.ok(still.includes('ANIM'));
+  assert.equal(stillWebp(still),true);
+  const signal=AbortSignal.timeout(5000);
+  assert.equal(await sameRepeatImage(still,frame,signal),true);
+  const animated=await sharp(Buffer.concat([pixels,Buffer.alloc(pixels.length,200)]),
+    {raw:{...raw,height:64,pageHeight:32}}).webp({lossless:true,delay:[100,100]}).toBuffer();
+  assert.equal(stillWebp(animated),false);
+  assert.equal(await sameRepeatImage(animated,frame,signal),false);
+  assert.equal(await sameRepeatImage(animated,animated,signal),true);
+  const flagged=Buffer.from(still);
+  assert.equal(flagged.toString('ascii',12,16),'VP8X');
+  flagged[20]|=2;
+  assert.equal(stillWebp(flagged),false);
+  assert.equal(stillWebp(still.subarray(0,-1)),false);
 });
 
 test('a second GIF repeats while vision is blocked in a previous window and suppresses the stale reply',

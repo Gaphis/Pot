@@ -193,7 +193,6 @@ export class ChatSession {
     const output = sessionDelivery({
       adapter:()=>this.host===host ? this.adapter : undefined,
       canReply,archive:this.archive,media:this.media,events,official,managed,
-      repeated:(group,id,bytes)=>this.stickers.repeated(group,id,bytes),
     });
     const onReview:NonNullable<HarnessPorts['onReview']> = code =>
       events.record('log',code==='unavailable' ? 'note' : 'error',{

@@ -1,4 +1,5 @@
 import { stickerDecision, type Recognition } from '../recognition.js';
+import { cleanInlineText } from '../../shared/inline-text.js';
 
 // These are local search synonyms, never triggers for sending a reply.
 const moods = [
@@ -27,13 +28,6 @@ export const moodTerms=[
   '卖萌','呆萌','可爱','微笑','期待','撒娇','吐槽','害怕','紧张','崩溃','惊恐',
   '躺平','发呆','沉默','震撼','感动','感谢','抱歉','拒绝','加油','失望','心动',
 ];
-
-// Preserve the zero-width joiner used by compound emoji. Other formatting
-// and control characters (including bidi overrides) have no role in a label.
-const controls = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
-export function cleanStickerText(text:string) {
-  return text.replace(controls,c=>c==='\u200d' ? c : ' ');
-}
 
 const vocabulary=moods.flat().filter(word=>word!=='ok').sort((a,b)=>b.length-a.length);
 const distinct=new RegExp('哭笑不得|(?:不太|不是|没有|不|没)(?:'+vocabulary.join('|')+')','gu');
@@ -65,6 +59,6 @@ export function learnedTags(result:Recognition) {
   const full=[mood,scene,result.summary].join(' · ');
   if (/不是表情包|并非表情包|聊天记录|二维码|证件|验证码|联系方式|手机号|自拍|个人信息|账号|密码|口令|截图|https?:|\d{7,}/iu.test(full)) return;
   if (!keywords(mood).length || !keywords(scene).length) return;
-  return cleanStickerText(full)
+  return cleanInlineText(full)
     .slice(0,240).replace(/[\uD800-\uDBFF]$/,'').trim();
 }

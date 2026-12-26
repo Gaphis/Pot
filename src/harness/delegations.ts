@@ -1,4 +1,5 @@
 import { isModelUnavailable } from './models/failures.js';
+import { BridgeError } from '../shared/errors.js';
 import { maxBackgroundRequests } from '../shared/model-contract.js';
 import type { Message, Segment, VoiceProvider } from './contracts.js';
 import { Scheduler, type Outcome, type Task } from './scheduler.js';
@@ -118,24 +119,47 @@ export class Delegations {
       progress('queued');
       const work=this.scheduler.schedule('direct',groupId,task.sourceIds,async abort=>{
         if(!task.allowed())return 'skipped';
+        // Only preparation failures are safe to acknowledge. An adapter
+        // failure below may mean the message already reached the chat.
+        const preparationFailed=async(error:unknown,check?:()=>void):Promise<never>=>{
+          const denied=error instanceof BridgeError && ['QQ_DENIED','TOOL_POLICY_CHANGED','OUTBOUND_BLOCKED'].includes(error.code);
+          if(!denied && !abort.aborted && task.allowed()){
+            check?.();
+            progress('sending');
+            const message=isModelUnavailable(error) ? '模型暂时不可用，这次没能完成，稍后再试吧'
+              : '刚才的'+task.name+'没能完成，稍后再试吧。';
+            await task.send(text(message),abort,2,undefined,check);
+          }
+          throw error;
+        };
         let result:Segment[] | PreparedReply;
         try {
           result=await task.run(abort,progress);
         } catch(error) {
-          if(!abort.aborted && task.allowed()){
-            progress('sending');
-            const message=isModelUnavailable(error) ? '模型暂时不可用，这次没能完成，稍后再试吧'
-              : '刚才的'+task.name+'没能完成，稍后再试吧。';
-            await task.send(text(message),abort,2);
-          }
-          throw error;
+          return preparationFailed(error);
         }
         abort.throwIfAborted();
         if(!task.allowed())return 'skipped';
         // Never attempt a second delivery if the first send was ambiguous.
         progress('sending');
-        const reply=Array.isArray(result) ? {segments:result} : result;
-        await task.send(reply.segments,abort,2,undefined,reply.beforeDelivery);
+        const reply:PreparedReply=Array.isArray(result) ? {segments:result} : result;
+        try {
+          await task.send(reply.segments,abort,2,undefined,reply.beforeDelivery);
+        } catch (error) {
+          const fallback=reply.fallback;
+          if (!fallback || error!==fallback.reason) throw error;
+          // The adapter never received the original. Recheck permissions
+          // before preparing text and again after its own outbound review.
+          fallback.check();
+          let replacement:Segment[];
+          try {
+            replacement=await fallback.prepare(abort);
+          } catch (failure) {
+            return preparationFailed(failure,fallback.check);
+          }
+          await task.send(replacement,abort,2,undefined,fallback.check);
+          return 'replied';
+        }
         reply.delivered?.();
         return 'replied';
       });

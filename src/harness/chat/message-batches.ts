@@ -8,7 +8,7 @@ import { maxWaiting, type HarnessPorts, type Prepare, type Turn } from '../ports
 import { GroupRepeater, type Pending } from '../repeat.js';
 import { Scheduler, type Outcome } from '../scheduler.js';
 
-type BatchPorts = Pick<HarnessPorts, 'onSkip' | 'onTask' | 'gateOnly' | 'output' | 'inspect' | 'repeatImage' | 'models'>;
+type BatchPorts = Pick<HarnessPorts, 'onSkip' | 'onTask' | 'gateOnly' | 'output' | 'inspect' | 'repeatImage' | 'stickers' | 'models'>;
 type Route = (turn: Turn, signal: AbortSignal) => Promise<Outcome>;
 
 interface Window {
@@ -197,15 +197,18 @@ export class MessageBatches {
         const groupId = item.message.groupId;
         if (this.stale(item.message) || this.ports.gateOnly?.(groupId) !== undefined) continue;
         const previous=item.previous;
-        const reply = await this.repeater.match(item, signal);
-        if (!reply || item.previous!==previous || !work.items.includes(item)) continue;
+        const match = await this.repeater.match(item, signal);
+        if (!match || item.previous!==previous || !work.items.includes(item)) continue;
         signal.throwIfAborted();
         this.repeated.add(item.previous);
         this.repeated.add(item.message);
-        if (reply !== 'continued' && this.ports.gateOnly?.(groupId) === undefined) {
+        if (match !== 'continued' && this.ports.gateOnly?.(groupId) === undefined) {
+          const {reply,previousImages}=match;
           await this.ports.output.send(reply, signal);
           this.repeater.delivered(groupId);
           work.repeated = true;
+          const image=reply.segments.find(s=>s.type==='image');
+          if (image) this.ports.stickers?.repeated?.(groupId,item.message.id,image.data,previousImages);
         }
       }
       for (const {message} of work.items) {

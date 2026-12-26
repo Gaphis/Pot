@@ -1,14 +1,15 @@
 import { z } from 'zod';
 import { BridgeError } from '../../shared/errors.js';
-import { cleanStickerText, keywords } from '../stickers/matching.js';
+import { cleanInlineText, validInlineText } from '../../shared/inline-text.js';
+import { keywords } from '../stickers/matching.js';
 import { mayStaySilent } from '../models/output.js';
 import { invalidTool, type ToolOutcome } from '../tools.js';
 import type { MainToolRegistry } from './host.js';
 import type { Segment } from '../contracts.js';
 
-const mood=z.string().trim().min(1).max(16).refine(s=>cleanStickerText(s)===s && keywords(s).length>0);
+const mood=z.string().trim().min(1).max(16).refine(s=>validInlineText(s) && keywords(s).length>0);
 const caption=z.string().max(60).transform(s=>s.replace(/[\r\n\u2028\u2029]+/gu,' ').trim())
-  .refine(s=>s===cleanStickerText(s)).transform(s=>s.replaceAll('\u200d','').trim() ? s : undefined);
+  .refine(s=>s===cleanInlineText(s)).transform(s=>s.replaceAll('\u200d','').trim() ? s : undefined);
 
 function companion(text:string) {
   if (!/^[\x60{\[]/u.test(text)) return text;
@@ -41,8 +42,12 @@ export function registerSticker(tools:MainToolRegistry) {
       // During outbound review the sticker can be removed or disabled.
       // Only fall back if our guard stopped delivery before the adapter ran.
       const expired=new BridgeError('QQ_DENIED','Sticker no longer available.');
-      const beforeDelivery=()=>{
+      const check=()=>{
+        ctx.signal.throwIfAborted();
         if (!host.active()) throw new BridgeError('QQ_DENIED','Sticker tool access revoked.');
+      };
+      const beforeDelivery=()=>{
+        check();
         if (!choice.valid()) throw expired;
       };
       const delivered=()=>{
@@ -51,7 +56,14 @@ export function registerSticker(tools:MainToolRegistry) {
       };
       // An acknowledged lookup already owns the second send. Never send from
       // inside its run() or a transport error could trigger an extra reply.
-      if (host.phase==='followUp') return {kind:'deliver',segments,beforeDelivery,delivered};
+      if (host.phase==='followUp') return {
+        kind:'deliver',segments,beforeDelivery,delivered,
+        fallback:{
+          reason:expired,check,
+          prepare:async signal=>text ? [{type:'text',text}] :
+            host.answer(host.view(),'reply_sticker',{status:'no_sticker_available'},signal),
+        },
+      };
       try {
         await host.send(segments,ctx.signal,undefined,undefined,beforeDelivery);
       } catch (error) {

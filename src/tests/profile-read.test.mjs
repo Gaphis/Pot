@@ -102,6 +102,22 @@ test('one group mention refreshes all pending slices before reading, with a froz
   assert.equal(manager.detail(group,memberKey(group,user)),undefined);
 });
 
+test('a newer published profile satisfies an older queued read without charging another mention',async t=>{
+  const {manager,ask,calls}=instance(t);
+  manager.accept(message('one','喜欢咖啡',peer));
+  const queued=ask('queued');
+  manager.accept(message('two','今天喝了咖啡',peer));
+  assert.equal((await run(ask('first-to-run',false))).status,'updated');
+  const latest=await run(queued);
+  assert.equal(latest.status,'updated');
+  assert.deepEqual(latest.guidance,{traits:['喜欢手冲']});
+  assert.ok(latest.isCurrent());
+  assert.equal(calls.length,1);
+  manager.accept(message('three','今天也喝咖啡',peer));
+  assert.equal((await run(ask('next'))).status,'updated');
+  assert.equal(latest.isCurrent(),false);
+});
+
 test('revoke, cancel and withdrawn source invalidate in-flight profile reads before publication',async t=>{
   const {manager,models,ask}=instance(t);
   manager.accept(message('p','我喜欢咖啡',peer));
@@ -129,6 +145,24 @@ test('revoke, cancel and withdrawn source invalidate in-flight profile reads bef
   };
   assert.deepEqual(await run(ask('withdraw',false)),{status:'unavailable'});
   assert.equal(manager.available(group,peer),false);
+});
+
+test('profile tools preserve compound emoji in member names and search terms without accepting controls',async()=>{
+  const policy=toolPolicy.parse({});
+  const triggers=[message('emoji','查看小林🐈‍⬛的画像')];
+  const tools=mainTools.resolve({kind:'direct',triggers,profileEnabled:true,profileRead:true,
+    followUp:true,profileLookup:true},policy,'model');
+  const seen=[];
+  for(const [name,key,value] of [['profile_read','target','小林🐈‍⬛'],['profile_lookup','topic','捂脸🤦‍♂️']]) {
+    const bind=text=>tools.bind({name,arguments:{[key]:text}});
+    for(const bad of ['\u200d','\u202e','\u200b','\u2066','\u0000','\n','\u2028'])
+      assert.throws(()=>bind(bad==='\u200d'?bad:value+bad),{code:'INVALID_MAIN_SCHEMA'});
+    await bind(value).invoke({groupId:group,triggers,signal:AbortSignal.timeout(1000),allowed:()=>true,host:{
+      phase:'followUp',turn:{last:triggers[0]},check(){},view(){},
+      ports:{prepareProfileRead:s=>seen.push(s),lookupProfile:s=>seen.push(s)},
+    }});
+  }
+  assert.deepEqual(seen,['小林🐈‍⬛','捂脸🤦‍♂️']);
 });
 
 test('profile_read is a single, policy-gated tool and cannot supply SQL or a foreign identity',async()=>{

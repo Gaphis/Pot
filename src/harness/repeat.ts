@@ -1,12 +1,14 @@
 import { channelFor } from '../shared/channel.js';
 import { ruleFor,repeatSettings,type RepeatSettings } from './repeat-settings.js';
-import { imageType, qqImageLimit } from '../shared/media.js';
+import { fingerprint, imageType, qqImageLimit } from '../shared/media.js';
 import type { Message, Reply, Segment } from './contracts.js';
+import type { RepeatedImage } from './stickers.js';
 import { isImage } from './image-query.js';
 import { sameRepeatImage } from './repeat-image.js';
 
 export type Original = (message: Message, signal: AbortSignal) => Promise<Buffer | undefined>;
 export interface Pending { message: Message; previous?: Message }
+interface Match {reply:Reply; previousImages:RepeatedImage[]}
 
 function caption(m: Message) {
   return m.attachments.length && (m.sticker || m.text === '〔表情包〕') ? '' : m.text;
@@ -18,6 +20,7 @@ export class GroupRepeater {
   private readonly last = new Map<string, {message:Message; speakers:Set<string>}>();
   private readonly repeated = new WeakSet<Message>();
   private readonly matches = new WeakMap<Message, Map<string, Message>>();
+  private readonly originals = new WeakMap<Message,string>();
   private readonly cooldown = new Map<string,number>();
   private readonly rules = new Map<string,ReturnType<typeof ruleFor>>();
 
@@ -80,7 +83,7 @@ export class GroupRepeater {
 
   // Only batch tasks compare images. A signed URL, display label or model
   // description is never evidence that two attachments have identical bytes.
-  async match({ previous, message }: Pending, signal: AbortSignal): Promise<Reply | 'continued' | undefined> {
+  async match({ previous, message }: Pending, signal: AbortSignal): Promise<Match | 'continued' | undefined> {
     if (!previous) return;
     const continued = this.repeated.has(previous);
     const prior=this.matches.get(previous);
@@ -97,6 +100,9 @@ export class GroupRepeater {
         const second = await this.original(message, signal);
         if (!second || second.length >= qqImageLimit || !imageType(second) ||
             !await sameRepeatImage(first, second, signal)) return;
+        // Retain only the verified source hash, never the first image or a
+        // permanent alias between differently compressed pictures.
+        if (!continued) this.originals.set(previous,fingerprint(first));
         segments.push({ type: 'image', data: second });
       } catch {
         signal.throwIfAborted();
@@ -121,7 +127,11 @@ export class GroupRepeater {
     if (sources.some(m=>m.noRepeat)) return;
     for (const source of sources) this.repeated.add(source);
     if ((this.cooldown.get(message.groupId) ?? 0)>Date.now()) return 'continued';
-    return { groupId: message.groupId, replyToId: message.id, sourceIds:sources.map(m=>m.id),
-      repeat: true, segments };
+    const previousImages=sources.slice(0,-1).reverse().flatMap(m=>{
+      const digest=this.originals.get(m);
+      return digest ? [{id:m.id,digest}] : [];
+    });
+    return {reply:{ groupId: message.groupId, replyToId: message.id, sourceIds:sources.map(m=>m.id),
+      repeat: true, segments },previousImages};
   }
 }

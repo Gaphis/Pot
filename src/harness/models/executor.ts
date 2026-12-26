@@ -56,9 +56,11 @@ function corrected(request: ModelRequest, code: string): ModelRequest {
           ? '只能调用本轮提供的一项工具并严格遵守参数格式，或输出合法回复 JSON，text 必须是非空字符串。'
           : request.role === 'interest'
             ? '只给有效 JSON，检查布尔字段和本批下标。'
-            : request.role === 'detail'
-              ? '只给有效 JSON，按图序核对字段和编号。'
-              : '请按要求输出非空的简短结果。';
+            : request.role === 'vision'
+              ? '只输出一个完整 JSON 对象，summary 必须是非空简短描述，不加解释或代码块。'
+              : request.role === 'detail'
+                ? '只给有效 JSON，按图序核对字段和编号。'
+                : '请按要求输出非空的简短结果。';
   const content =
     request.role === 'vision'
       ? request.content + ' ' + hint

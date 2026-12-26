@@ -129,6 +129,10 @@ export class StickerIndex {
       if (!stored || digest===image.digest) install();
       if (!stored) this.db.prepare('INSERT INTO sticker_files VALUES(?,?,?)').run(image.pixels,digest,format);
       this.db.prepare('INSERT OR IGNORE INTO sticker_aliases VALUES(?,?)').run(image.digest,digest);
+      // Expiry is effective before the hourly sweep. Replace only this grant
+      // and its dependent rows, keeping the shared file and its aliases.
+      this.db.prepare('DELETE FROM stickers WHERE scope=? AND digest=? AND coalesce(lastUsed,created)<=?')
+        .run(scope,digest,now-unusedMs);
       const added=this.db.prepare('INSERT OR IGNORE INTO stickers(scope,digest,format,tags,created) VALUES(?,?,?,?,?)')
         .run(scope,digest,format,tags,now);
       // A positive decision may fill a legacy placeholder, never overwrite a curated label.

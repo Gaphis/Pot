@@ -434,12 +434,71 @@ test('FFmpeg samples are lossless PNGs at the original frame dimensions', async 
   }
 });
 
+test('v1 captions are re-evaluated for stickers on demand and v2 survives restart without extending original retention',async t=>{
+  const dir=workspace(t),digest=fingerprint(png);
+  const file=join(dir,digest+'.bin'),meta=join(dir,digest+'.json');
+  writeFileSync(file,png);
+  const originalTime=statSync(file).mtimeMs;
+  writeFileSync(meta,JSON.stringify({version:'deepseek-flash/original/v1',digest,summary:'旧摘要',samples:1}));
+  const calls=[],collected=[];
+  const sticker={reusable:true,mood:'无语',scene:'听到离谱的事情'};
+  const models=new ModelRouter({...config,outputRetries:1},'deepseek',{deepseek:{async complete(req,target){
+    calls.push({role:req.role,image:req.imageSha256,tokens:target.maxTokens,content:req.content});
+    if (calls.length===1) return {text:'{"summary":"残缺内容","sticker":{'};
+    return {text:'识别结果如下。\n'+JSON.stringify({summary:'小猫扶额',sticker})+'\n以上。'};
+  }}});
+  assert.match(models.visionCacheVersion,/original\/v2/);
+  for (const reused of [false,true]) {
+    const cache=new ImageCache(dir,config.imageCache,models,async()=>png);
+    try {
+      assert.equal(calls.length,reused?2:0);
+      const message={groupId:'group1',attachments:[{id:'x'}]};
+      const views=[];
+      await cache.enrich(message,[source],AbortSignal.timeout(2000),undefined,v=>views.push(v),
+        (_,result)=>collected.push(result));
+      assert.equal(views[0].reused,reused);
+      assert.equal(message.attachments[0].description,'小猫扶额');
+      assert.deepEqual(cache.cachedSticker('group1',png),{summary:'小猫扶额',sticker});
+      assert.equal(statSync(file).mtimeMs,originalTime);
+    } finally {cache.close();}
+  }
+  assert.equal(calls.length,2);
+  assert.ok(calls.every(c=>c.tokens>=384 && c.image===digest && c.role==='vision'));
+  assert.match(calls[1].content,/完整 JSON/);
+  assert.doesNotMatch(calls[1].content,/残缺内容/);
+  assert.deepEqual(collected,[{summary:'小猫扶额',sticker},{summary:'小猫扶额',sticker}]);
+  const saved=JSON.parse(readFileSync(meta,'utf8'));
+  assert.equal(saved.version,models.visionCacheVersion);
+  assert.equal(saved.summary,'小猫扶额');
+  assert.deepEqual(saved.sticker,sticker);
+});
+
+test('malformed vision JSON exhausts output retries without caching or publishing a caption',async t=>{
+  const dir=workspace(t),digest=fingerprint(png);
+  const calls=[],views=[],learned=[];
+  const models=new ModelRouter({...config,outputRetries:1},'deepseek',{deepseek:{async complete(req){
+    calls.push(req);
+    return {text:calls.length===1 ? '{"summary":"半截' : '{"summary":null}'};
+  }}});
+  const cache=new ImageCache(dir,config.imageCache,models,async()=>png);
+  t.after(()=>cache.close());
+  const message={groupId:'group1',attachments:[{id:'x'}]};
+  await cache.enrich(message,[source],AbortSignal.timeout(2000),undefined,v=>views.push(v),
+    (_,result)=>learned.push(result));
+  assert.equal(calls.length,2);
+  assert.match(views[0].summary,/INVALID_MODEL_OUTPUT/);
+  assert.equal(message.attachments[0].description,undefined);
+  assert.equal(cache.cachedDrawing('group1',png),undefined);
+  assert.deepEqual(learned,[]);
+  assert.deepEqual(readdirSync(dir),[digest+'.bin']);
+});
+
 test('old GIF descriptions upgrade once and reuse the result after restarting', async t=>{
   const dir=workspace(t);
   const bytes=gif(56), digest=fingerprint(bytes);
   const {recognitionScope}=await import('../../bin/harness/recognition.js');
   writeFileSync(join(dir,digest+'.bin'),bytes);
-  writeFileSync(join(dir,digest+'.json'),JSON.stringify({digest,version:'deepseek-flash/original/v1',
+  writeFileSync(join(dir,digest+'.json'),JSON.stringify({digest,version:'deepseek-flash/original/v2',
     scope:recognitionScope('group1'),summary:'old still'}));
   let calls=0;
   const router={ready:true, async describeImage(){ calls++;return {summary:'new movement',samples:5}; }};
