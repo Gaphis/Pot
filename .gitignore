@@ -1,6 +1,11 @@
 # Only source, the launcher and build/runtime defaults belong in Git.
 /*
 !/.gitignore
+!/.github/
+/.github/*
+!/.github/workflows/
+/.github/workflows/*
+!/.github/workflows/ci.yml
 !/start.sh
 !/src/
 !/plugin/

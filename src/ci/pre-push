@@ -1,0 +1,26 @@
+#!/bin/sh
+set -eu
+
+# Check the exact tree being pushed, never the running bot's bin/ or config/.
+# Git supplies one line per updated ref. Deletions have an all-zero local ID.
+while read -r local_ref revision remote_ref previous; do
+  [ "$remote_ref" = refs/heads/main ] || continue
+  case "$revision" in *[!0]*) ;; *) continue ;; esac
+  if git cat-file -e "$previous^{tree}" 2>/dev/null &&
+     git diff --quiet "$previous" "$revision" -- . ':(exclude)*.md'; then
+    continue
+  fi
+
+  dir=$(mktemp -d "${TMPDIR:-/tmp}/pot-push.XXXXXXXX")
+  trap 'rm -rf -- "$dir"' EXIT
+  trap 'exit 1' HUP INT TERM
+  git archive --format=tar --output="$dir/source.tar" "$revision"
+  tar -xf "$dir/source.tar" -C "$dir"
+  (
+    cd "$dir"
+    unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT
+    unset DEEPSEEK_API_KEY OPENAI_API_KEY
+    POT_TEST_CPP=1 npm --prefix config test
+  ) </dev/null
+  exit 0
+done
