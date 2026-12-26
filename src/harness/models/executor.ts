@@ -26,6 +26,7 @@ export interface UsageEvent {
 }
 
 interface RunOptions {
+  retryHint?:string;
   task?: UsageEvent['task'];
   gateGroup?: string;
   record?: (usage?: ModelResult['usage']) => void;
@@ -44,7 +45,7 @@ const outputErrors = new Set([
 
 // Keep the original prefix, source selection and output limit. Never feed
 // rejected text back into a prompt or forward it to a tool.
-function corrected(request: ModelRequest, code: string): ModelRequest {
+function corrected(request: ModelRequest, code: string, retryHint?:string): ModelRequest {
   const hint =
     code === 'VOICE_CAPABILITY'
       ? '上一条未发送。当前会话的语音由本机 QQ 宿主合成，无需安装额外插件。若愿意用语音回答，调用 reply_voice 并提供台词。也可以按人设选择文字或婉拒，不要虚构技术原因。'
@@ -64,7 +65,7 @@ function corrected(request: ModelRequest, code: string): ModelRequest {
   const content =
     request.role === 'vision'
       ? request.content + ' ' + hint
-      : request.content.slice(0, -1) + ',"outputRetry":' + JSON.stringify(hint) + '}';
+      : request.content.slice(0, -1) + ',"outputRetry":' + JSON.stringify(retryHint ?? hint) + '}';
   return { ...request, content };
 }
 
@@ -160,7 +161,7 @@ export class ModelExecutor {
     for (let attempt = 1; ; attempt++) {
       signal.throwIfAborted();
       const provider = bindings.require(role, target.provider);
-      const request = correction ? corrected(original, correction) : original;
+      const request = correction ? corrected(original, correction,options.retryHint) : original;
       options.beforeAttempt?.(attempt);
       const routing = this.routing(target, request.cacheSessionId);
       const started = performance.now();

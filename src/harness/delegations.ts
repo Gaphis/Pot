@@ -20,7 +20,7 @@ export type Progress = (stage:Stage, web?:WebProgress)=>void;
 type Job = {
   groupId:string;userId:string;name:string;stage:Stage;web?:WebProgress;
   started:number;updated:number;
-  lookup?:{updates:LookupUpdates;source:string;id:string;allowed:()=>boolean};
+  lookup?:{updates:LookupUpdates;source:string;id?:string;cancelled:boolean;allowed:()=>boolean};
 };
 interface Assignment {
   updates?:LookupUpdates;
@@ -68,16 +68,21 @@ export class Delegations {
     const candidates=[...this.jobs].filter(j=>j.groupId===groupId && j.userId===userId && j.lookup);
     if (candidates.length!==1) return false;
     const job=candidates[0]!, lookup=job.lookup!;
-    if (job.stage==='sending' || !lookup.allowed() ||
+    if (job.stage==='sending' || lookup.cancelled || !lookup.allowed() ||
         previous!==(lookup.updates.ids.at(-1) ?? lookup.source)) return false;
     const action=lookup.updates.accept(message,Date.now()-job.started);
-    if (action==='cancel') return this.scheduler.cancel(lookup.id);
+    if (action==='cancel') return this.cancelLookup(lookup);
     return action==='merged';
+  }
+
+  private cancelLookup(lookup:NonNullable<Job['lookup']>) {
+    lookup.cancelled=true;
+    return lookup.id===undefined || this.scheduler.cancel(lookup.id);
   }
 
   withdraw(group:string,id:string) {
     for (const job of this.jobs) if (job.groupId===group && job.lookup?.updates.ids.includes(id))
-      this.scheduler.cancel(job.lookup.id);
+      this.cancelLookup(job.lookup);
   }
 
   // Speech is the reply itself. It uses the supervised background queue
@@ -128,6 +133,9 @@ export class Delegations {
       return 'replied';
     }
     const job:Job={groupId,userId,name:task.name,stage:'acknowledging',started:Date.now(),updated:Date.now()};
+    // Register the source before the receipt leaves. A cancellation while
+    // sending prevents admission without replaying or aborting the receipt.
+    if (task.updates) job.lookup={updates:task.updates,source:task.message.id,cancelled:false,allowed:task.allowed};
     this.jobs.add(job);
     this.changed();
     const progress:Progress=(stage,web)=>{
@@ -142,10 +150,10 @@ export class Delegations {
     try {
       await task.send(text(task.acknowledgement),signal,1);
       signal.throwIfAborted();
-      if(!task.allowed())return 'replied';
+      if(job.lookup?.cancelled || !task.allowed())return 'replied';
       progress('queued');
       const work=this.scheduler.schedule('direct',groupId,task.sourceIds,async abort=>{
-        if(!task.allowed())return 'skipped';
+        if(job.lookup?.cancelled || !task.allowed())return 'skipped';
         // Only preparation failures are safe to acknowledge. An adapter
         // failure below may mean the message already reached the chat.
         const preparationFailed=async(error:unknown,check?:()=>void):Promise<never>=>{
@@ -192,7 +200,7 @@ export class Delegations {
         return 'replied';
       });
       scheduled=true;
-      if (task.updates) job.lookup={id:work.id,updates:task.updates,source:task.message.id,allowed:task.allowed};
+      if (job.lookup) job.lookup.id=work.id;
       void work.done.then(()=>{remove();task.settled?.();});
       return 'replied';
     } finally {

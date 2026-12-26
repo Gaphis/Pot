@@ -6,7 +6,7 @@ import { validInlineText } from '../../shared/inline-text.js';
 // Only an unambiguous, adjacent instruction can take ownership of an
 // accepted lookup. Ordinary conversation continues through the gate.
 const cancel=/^(?:算了[，, ]*)?(?:不用查(?:了)?|别查了|不查了|取消(?:这次)?(?:查询|搜索|检索|查图)|停止(?:查询|搜索|检索)|不用搜了|别搜了|不用找了|不用看了|不用翻了)[。！!啦吧\s]*$/u;
-const addition=/^(?:补充(?:一下|一句)?|补一句|更正(?:一下)?|范围限定(?:在|为)?|只(?:看|搜|查|考虑)|限定(?:在|为)|改成)[：:，, ]*\S/u;
+const addition=/^(?:补充(?:一下|一句)?|补一句|更正(?:一下)?|范围限定(?:在|为)?|只(?:看|搜|查|考虑|要)|限定(?:在|为)|改成)[：:，, ]*\S/u;
 
 export class LookupUpdates {
   readonly ids:string[]=[];
@@ -25,7 +25,7 @@ export class LookupUpdates {
     const text=message.mentionedBot ? message.text.trim().replace(/^<@!?[a-zA-Z0-9_-]+>\s*/u,'') : message.text.trim();
     if (cancel.test(text)) return 'cancel';
     if (this.closed || elapsed>30000 || this.notes.length>=3 || text.length>96 ||
-        !validInlineText(text) || containsCredentials(text) || /[<@＠/]|https?:|〔/iu.test(text) ||
+        !validInlineText(text) || containsCredentials(text) || /^[／/]|[<@＠〔]|https?:|[/／]{2}/iu.test(text) ||
         !addition.test(text)) return;
     this.ids.push(message.id);
     this.notes.push(text);

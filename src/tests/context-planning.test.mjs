@@ -251,3 +251,63 @@ test('a history amendment stays in the final answer and does not change the data
   assert.deepEqual(requests.at(-1).data.lookupSupplements,['补充一下，用一句话概括']);
   assert.equal(requests.at(-1).tools,undefined);
 });
+
+test('pending receipts take cancellations and amendments before admitting any work',{timeout:4000},async t=>{
+  for (const mode of ['cancel','withdraw','amend','failed']) {
+    const ack=Promise.withResolvers(),release=Promise.withResolvers();
+    const sends=[],queries=[];
+    const {host,requests}=setup(t,({role,data})=>{
+      if (data.goal) return '```json\n{"query":"2026年5月 显卡"}\n```';
+      if (role==='main' && !data.web) return {text:'查一下',webFetch:{prompt:'显卡价格'}};
+    },{output:{async send(reply){
+      sends.push(reply);
+      if(reply.sequence===1) {
+        ack.resolve();await release.promise;
+        if(mode==='failed')throw Error('receipt uncertain');
+      }
+    }},research:async (_,task)=>{queries.push(task.prompt);return {status:'found',sources:[]};}});
+    host.receive(message('ask','帮我查一下',{mentionedBot:true}));
+    await ack.promise;
+    assert.equal(host.receive(message('change',mode==='cancel'?'算了不用查了':'补一句只看 2026/05 以后')).status,'observed');
+    if(mode==='withdraw')host.withdraw(room,'change');
+    assert.deepEqual(queries,[]);
+    release.resolve();
+    await host.flush();
+    assert.deepEqual(queries,mode==='amend'?['2026年5月 显卡']:[]);
+    assert.deepEqual(sends.map(r=>r.sequence),mode==='amend'?[1,2]:[1]);
+    assert.equal(requests.filter(r=>r.role==='interest').length,1);
+  }
+});
+
+test('invalid query rewrites retry and only format errors can reuse the public goal',{timeout:4000},async t=>{
+  for(const mode of ['malformed','recover','refuse','unsafe','url']){
+    const started=Promise.withResolvers(),release=Promise.withResolvers();
+    const queries=[];
+    const url=mode==='url'?'https://example.org/guide':undefined;
+    let rewrites=0;
+    const {host,requests}=setup(t,({role,data})=>{
+      if (data.goal) {
+        rewrites++;
+        if(mode==='refuse')return {query:null};
+        if(mode==='unsafe')return {query:'https://example.org/private'};
+        if(mode==='recover'&&rewrites===2)return {query:'公开价格 中英文'};
+        return '{broken';
+      }
+      if(role==='main'&&!data.web)return {text:'查一下',webFetch:{prompt:'公开价格',url}};
+    },{research:async (_,task)=>{
+      queries.push(task.prompt);
+      if(queries.length===1){started.resolve();return release.promise;}
+      return {status:'empty',sources:[]};
+    }},{outputRetries:1});
+    host.receive(message('ask','查一下 '+(url??'价格'),{mentionedBot:true}));
+    await started.promise;
+    assert.equal(host.receive(message('note','只要中/英文')).status,'observed');
+    release.resolve({status:'found',sources:[]});
+    await host.flush();
+    const expected={malformed:['公开价格','公开价格'],recover:['公开价格','公开价格 中英文']};
+    assert.deepEqual(queries,expected[mode]??['公开价格']);
+    assert.equal(rewrites,mode==='url'?0:expected[mode]?2:1);
+    assert.equal(requests.at(-1).data.web.status,mode==='url'?'found':expected[mode]?'empty':'blocked');
+    assert.deepEqual(requests.at(-1).data.lookupSupplements,['只要中/英文']);
+  }
+});

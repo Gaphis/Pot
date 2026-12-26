@@ -167,10 +167,21 @@ export class Retrieval {
             // Never forward a previously acknowledged query to a newly selected service.
             if (web && !web.url && provider!==(this.policy.providers.web_research ?? 'pi'))
               return [{type:'text',text:'搜索服务已切换，这次查询已取消。需要的话请重新发起。'}];
-            if (web) context.web = await updates.search(abort,active=>research(web,active),async()=>{
+            // The URL is already fixed. Keep its fetch and apply any new
+            // constraints in the final answer rather than restarting it.
+            if (web?.url) context.web=await research(web);
+            else if (web) context.web = await updates.search(abort,active=>research(web,active),async()=>{
               if (!allowed() || !eligible(web)) return {status:'blocked' as const,sources:[]};
               progress('search');
-              const prompt=await models.reviseSearch(web.prompt,updates.notes,abort);
+              let prompt;
+              try {prompt=await models.reviseSearch(web.prompt,updates.notes,abort);}
+              catch (error) {
+                abort.throwIfAborted();
+                // Format retries are exhausted. Only the original public goal
+                // may be reused. A deliberate null or unsafe query stays blocked.
+                if (!(error instanceof BridgeError) || !['INVALID_MODEL_OUTPUT','EMPTY_RESPONSE','INCOMPLETE'].includes(error.code)) throw error;
+                return research(web);
+              }
               return prompt ? research({...web,prompt}) : {status:'blocked' as const,sources:[]};
             });
             progress('writing');
