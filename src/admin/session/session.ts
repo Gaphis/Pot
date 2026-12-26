@@ -66,7 +66,7 @@ export class ChatSession {
       events.record('log', 'error', '群消息记录写入失败，请检查本机存储。聊天仍可继续。'), config.groupArchive.retentionDays);
     if (images) images.onOriginal = (m, id, digest) => this.archive.image(m, id, digest);
     this.stickers=new StickerLibrary(memoryRoot,events.changed,
-      ()=>events.record('log','error','表情包读写失败，请检查素材、磁盘和图像组件。'),config.stickerCooldownSeconds*1000);
+      ()=>events.record('log','error','表情包读写失败，请检查素材、磁盘和图像组件。'));
     this.media = new SessionMedia(
       images,
       drawTokens,

@@ -3,7 +3,7 @@ import { dirname } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { openDatabase } from '../sqlite.js';
 import { InputError } from '../../shared/errors.js';
-import { keywords } from './matching.js';
+import { keywords, moodTerms } from './matching.js';
 import type { Format, InspectedImage } from './files.js';
 
 export const unusedMs=30*86400000;
@@ -173,11 +173,25 @@ export class StickerIndex {
       'AND terms.digest=stickers.digest) LIMIT 1').get(scope,'global',now-unusedMs);
   }
 
+  moods(scope:string,now:number) {
+    if (!this.exists) return [];
+    // CROSS JOIN keeps SQLite on the (scope,term,digest) index first.
+    // A missing mood must not scan every sticker in a large library.
+    const values=moodTerms.map(()=>'(?)').join(',');
+    const rows=this.db.prepare(`WITH moods(term) AS (VALUES ${values})
+      SELECT term FROM moods WHERE EXISTS (
+        SELECT 1 FROM terms t CROSS JOIN stickers s USING(scope,digest)
+        WHERE t.scope IN (?,?) AND t.term=moods.term AND s.enabled=1
+          AND coalesce(s.lastUsed,s.created)>?
+      ) ORDER BY term LIMIT 16`).all(...moodTerms,scope,'global',now-unusedMs);
+    return rows.map(row=>String(row.term).replace(/^@/,''));
+  }
+
   matches(scope:string,mood:string,now:number) {
     const words=keywords(mood);
     if (!words.length || !this.exists) return [];
     const placeholders=words.map(()=>'?').join(',');
-    return this.db.prepare(`SELECT s.*,count(*) AS score FROM terms t JOIN stickers s USING(scope,digest)
+    return this.db.prepare(`SELECT s.*,count(*) AS score FROM terms t CROSS JOIN stickers s USING(scope,digest)
       WHERE t.scope IN (?,?) AND t.term IN (${placeholders}) AND s.enabled=1 AND coalesce(s.lastUsed,s.created)>?
       GROUP BY s.scope,s.digest ORDER BY score DESC,s.favorite DESC,min(s.seen,10) DESC,s.lastUsed LIMIT 32`)
       .all(scope,'global',...words,now-unusedMs) as unknown as (StickerRow & {score:number})[];

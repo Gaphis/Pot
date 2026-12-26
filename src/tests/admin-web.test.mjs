@@ -75,13 +75,15 @@ test('the sticker page loads only when visible, edits scoped tags and clears pre
           uses:3,week:1,seen:2,format:'png',expires:Date.now()+10000}]}) : new Response('preview');
   });
   const render=stickerPanel({act:async(...args)=>{actions.push(args);return true;}},createLabels());
-  const state={archiveGroups:[],instanceId:'one',stickerRevision:1};
+  const state={archiveGroups:[],instanceId:'one',stickerRevision:1,
+    stickerStats:{offered:12,selected:4,matched:3,delivered:2}};
   render(state,'overview');
   assert.deepEqual(requests,[]);
   render(state,'stickers');
   await tick();
   assert.equal(requests[0][0],'/api/sticker-list');
   assert.equal(requests[1][0],'/api/stickers/global/'+digest);
+  assert.match($('stickerStats').textContent,/可用 12 次，选择 4 次，匹配 3 次，送达 2 次（不含复读）/);
   const grid=$('stickerGrid');
   assert.equal(grid.querySelector('b'),null);
   assert.match(grid.textContent,/发送 3 次/);

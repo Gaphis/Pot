@@ -77,7 +77,7 @@ export function buildContext(config: Config, role: Role, input: ContextInput, ou
           today: day,
           interest: input.interest,
           profileTarget:input.profileMention ? 'mentioned' : undefined,
-          stickerCooling: input.stickerCooling || undefined,
+          stickerMoods: input.stickerMoods,
           voiceReply: voiceTurn(input) ? {tool:'reply_voice', available:true} : undefined,
           lookupOffer: input.lookupOffer,
           now:
@@ -144,7 +144,7 @@ export function buildContext(config: Config, role: Role, input: ContextInput, ou
     canDefer: role === 'interest' ? input.canDefer : undefined,
     interest: main ? input.interest : undefined,
     lookupOffer: main ? input.lookupOffer : undefined,
-    stickerCooling: main && input.stickerCooling || undefined,
+    stickerMoods: main ? input.stickerMoods : undefined,
     // A private gate keeps short history. Append the new question after it.
     recent: [] as ContextMessage[],
     imageOptions: role === 'interest' ? input.imageOptions : undefined,

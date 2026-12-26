@@ -55,7 +55,7 @@ export type ChatHost = LookupHost & {
 // A timed invocation has no access to current chat history.
 type Research = {research:(task:ResearchTask)=>Promise<Outcome>};
 export type ToolHost = ChatHost
-  | (LookupHost & Research & {phase:'followUp'})
+  | (LookupHost & Research & {phase:'followUp'; stickers?:StickerProvider; active:()=>boolean})
   | (Research & {phase:'scheduled'})
   | {phase:'schedule'; commit:(tool:ScheduleTool)=>Promise<Outcome>}
   | {phase:'internal'; run:()=>Promise<Outcome>};

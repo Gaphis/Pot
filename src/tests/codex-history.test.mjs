@@ -161,7 +161,7 @@ test('the real Pi JSONL and Codex transport preserve history blocks and isolate 
   assert.equal(meter.snapshot().recent[0].historyPrefix.matched,first.length-1);
 });
 
-test('native Main tools preserve the prompt across cooldown and narrow the grant for follow-up and feedback',
+test('native Main tools preserve the prefix across mood changes and narrow the grant for follow-up and feedback',
   {timeout:20000},async t=>{
   const {provider,selection,requests}=await offlineCodex(t);
   const h=history('main'), meter=new UsageMeter();
@@ -175,7 +175,7 @@ test('native Main tools preserve the prompt across cooldown and narrow the grant
     },AbortSignal.timeout(5000));
   };
   await main('start');
-  await main('cooling',{stickerCooling:true});
+  await main('expanded',{stickerMoods:['开心','疑惑']});
   await main('ready');
   const [a,b,c]=requests().map(r=>({...r,parts:r.messages.map(m=>JSON.parse(m))}));
   assert.ok(a.system);
@@ -187,18 +187,20 @@ test('native Main tools preserve the prompt across cooldown and narrow the grant
     assert.ok(names(a).includes(name),name);
   assert.deepEqual(a.tools,b.tools);
   assert.deepEqual(b.tools,c.tools);
-  assert.equal(a.parts.at(-1).stickerCooling,undefined);
-  assert.equal(b.parts.at(-1).stickerCooling,true);
-  assert.equal(c.parts.at(-1).stickerCooling,undefined);
+  assert.equal(a.parts.at(-1).stickerMoods,undefined);
+  assert.deepEqual(b.parts.at(-1).stickerMoods,['开心','疑惑']);
+  assert.equal(c.parts.at(-1).stickerMoods,undefined);
   assert.equal(meter.snapshot().recent[0].historyPrefix.matched,b.parts.length-1);
   assert.equal(meter.snapshot().recent[1].historyPrefix.matched,a.parts.length-1);
-  const followUp={followUp:true,scheduleEnabled:false,drawEnabled:false,drawOptions:undefined};
+  const followUp={followUp:true,scheduleEnabled:false,drawEnabled:false,drawOptions:undefined,stickerMoods:['开心']};
   await main('follow',followUp);
   await main('feedback',{...followUp,toolFeedback:{name:'history_exact',data:{items:[]}}});
   const calls=requests().map(r=>({...r,parts:r.messages.map(m=>JSON.parse(m))}));
   assert.equal(calls.length,5);
   for(const call of calls) assert.equal(call.system,a.system);
-  assert.deepEqual(names(calls[3]),['web_research']);
+  assert.deepEqual(names(calls[3]),['reply_sticker','web_research']);
+  assert.deepEqual(calls[3].parts.at(-1).stickerMoods,['开心']);
+  assert.equal(calls[4].parts.at(-1).stickerMoods,undefined);
   assert.deepEqual(names(calls[4]),[]);
   assert.equal(calls[3].parts.at(-1).voiceReply,undefined);
   assert.equal(calls[4].parts.at(-1).toolFeedback.name,'history_exact');

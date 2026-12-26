@@ -64,7 +64,8 @@ export const configSchema = personaSchema.extend({
   groupArchive: z.strictObject({
     retentionDays: z.int().min(0).max(3650).default(0),
   }).prefault({}),
-  stickerCooldownSeconds:z.int().min(0).max(3600).default(60),
+  // Older local configs may still contain this setting. It no longer delays replies.
+  stickerCooldownSeconds:z.int().min(0).max(3600).optional(),
   drawing:z.strictObject({
     maxWaiting:z.int().min(0).max(100),cooldownSeconds:z.int().min(0).max(3600),
   }).default({maxWaiting:5,cooldownSeconds:60}),

@@ -4,6 +4,7 @@ import type { Message, Segment, VoiceProvider } from './contracts.js';
 import { Scheduler, type Outcome, type Task } from './scheduler.js';
 import { passiveUntil } from './qq-reply.js';
 import type { WebProgress } from './web.js';
+import type { PreparedReply } from './tools.js';
 
 const speech = Symbol('speech');
 const maxSpeechJobs = 3;
@@ -24,8 +25,8 @@ interface Assignment {
   name:string;
   acknowledgement:string;
   allowed:()=>boolean;
-  send:(segments:Segment[],signal:AbortSignal,sequence?:1|2)=>Promise<void>;
-  run:(signal:AbortSignal,progress:Progress)=>Promise<Segment[]>;
+  send:(segments:Segment[],signal:AbortSignal,sequence?:1|2,replyToId?:string,beforeDelivery?:()=>void)=>Promise<void>;
+  run:(signal:AbortSignal,progress:Progress)=>Promise<Segment[] | PreparedReply>;
   settled?:()=>void;
 }
 
@@ -117,7 +118,7 @@ export class Delegations {
       progress('queued');
       const work=this.scheduler.schedule('direct',groupId,task.sourceIds,async abort=>{
         if(!task.allowed())return 'skipped';
-        let result:Segment[];
+        let result:Segment[] | PreparedReply;
         try {
           result=await task.run(abort,progress);
         } catch(error) {
@@ -133,7 +134,9 @@ export class Delegations {
         if(!task.allowed())return 'skipped';
         // Never attempt a second delivery if the first send was ambiguous.
         progress('sending');
-        await task.send(result,abort,2);
+        const reply=Array.isArray(result) ? {segments:result} : result;
+        await task.send(reply.segments,abort,2,undefined,reply.beforeDelivery);
+        reply.delivered?.();
         return 'replied';
       });
       scheduled=true;

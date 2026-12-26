@@ -15,10 +15,10 @@ import { includesPage } from './page-targets.js';
 import type { HarnessPorts, SelectedTurn } from '../ports.js';
 import { type ResearchTask } from '../web.js';
 
-type RetrievalPorts = Pick<HarnessPorts, 'models' | 'archive' | 'readCard' | 'search' | 'profiles' | 'web' | 'inspect' | 'research' | 'researchAvailable'>;
+type RetrievalPorts = Pick<HarnessPorts, 'models' | 'archive' | 'readCard' | 'search' | 'profiles' | 'web' | 'inspect' | 'research' | 'researchAvailable' | 'stickers'>;
 interface Continuation {
   history: GateHistory;
-  send: (segments: Segment[], abort: AbortSignal, sequence?: 1 | 2) => Promise<void>;
+  send: (segments: Segment[], abort: AbortSignal, sequence?: 1 | 2, replyToId?:string, beforeDelivery?:()=>void) => Promise<void>;
   ask: (
     history: GateHistory,
     abort: AbortSignal,
@@ -166,15 +166,17 @@ export class Retrieval {
             // Main can refine an image or memory question with one public lookup.
             // Neither page data nor a previous lookup can start another action.
             if (!web && !context.web && final.tool) {
-              const segments=await backgroundTool(final.tool,context,abort,allowed,{
+              const tool=final.tool;
+              const reply=await backgroundTool(tool,context,abort,allowed,{
                 // Nested lookups must stay on the original, refreshed view.
                 phase:'followUp',...lookupHost(()=>view),
+                stickers:this.ports.stickers,active:()=>allowed() && tool.active(),
                 research:async task=>{
                   context.web=await research(task);
                   return 'observed';
                 },
               },progress);
-              if (segments) return segments;
+              if (reply) return reply;
               progress('writing');
               final = await askMain(view, abort, true);
             }

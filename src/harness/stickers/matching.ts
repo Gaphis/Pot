@@ -20,6 +20,14 @@ const moods = [
   ['吃瓜','围观','看戏','好奇'],
 ];
 
+// Existing indexes also contain literal two-character terms. These reactions
+// can be searched as written, without inventing aliases or exposing raw tags.
+export const moodTerms=[
+  ...moods.map(group=>'@'+group[0]),
+  '卖萌','呆萌','可爱','微笑','期待','撒娇','吐槽','害怕','紧张','崩溃','惊恐',
+  '躺平','发呆','沉默','震撼','感动','感谢','抱歉','拒绝','加油','失望','心动',
+];
+
 // Preserve the zero-width joiner used by compound emoji. Other formatting
 // and control characters (including bidi overrides) have no role in a label.
 const controls = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;

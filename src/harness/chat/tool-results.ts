@@ -3,7 +3,7 @@ import type { ContextInput } from '../agents.js';
 import type { Segment } from '../contracts.js';
 import type { Progress } from '../delegations.js';
 import type { ToolHost } from '../tools/host.js';
-import type { Invocation } from '../tools.js';
+import type { Invocation, PreparedReply } from '../tools.js';
 
 export function setFeedback(context: ContextInput, name: string, value: unknown) {
   const data=JSON.stringify(value);
@@ -17,13 +17,13 @@ export function setFeedback(context: ContextInput, name: string, value: unknown)
 export async function backgroundTool(
   tool: Invocation<ToolHost>, context: ContextInput, signal: AbortSignal,
   allowed: () => boolean, host: ToolHost, progress: Progress = () => {},
-): Promise<Segment[] | undefined> {
+): Promise<PreparedReply | undefined> {
   const result=await tool.invoke({
     groupId:context.triggers[0]!.groupId,triggers:context.triggers,signal,allowed,host,
   });
   switch (result.kind) {
-    case 'deliver': return result.segments;
-    case 'defer': return result.run(signal,progress);
+    case 'deliver': return result;
+    case 'defer': return {segments:await result.run(signal,progress)};
     case 'feedback': setFeedback(context,tool.name,result.data); return;
     case 'handled':
       if (result.outcome==='observed' && context.web) return;

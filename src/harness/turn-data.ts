@@ -47,7 +47,7 @@ export interface TurnData {
   web?: WebEvidence;
   voiceEnabled?: boolean;
   stickerEnabled?: boolean;
-  stickerCooling?: boolean;
+  stickerMoods?: string[];
   voiceConfigured?: boolean;
   drawEnabled?: boolean;
   unsupportedEdits?: number[];

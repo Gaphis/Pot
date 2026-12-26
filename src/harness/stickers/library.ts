@@ -27,7 +27,8 @@ export class StickerLibrary implements StickerProvider {
   private readonly writes=new Set<Promise<void>>();
   private readonly confirmations=new Map<string,string|symbol>();
   private readonly cancelled=new Set<string>();
-  private readonly recent=new Map<string,{at:number;ids:string[]}>();
+  private readonly recent=new Map<string,string[]>();
+  readonly stats={offered:0,selected:0,matched:0,delivered:0};
   private timer?:NodeJS.Timeout;
   private cleaning?:Promise<void>;
   private closed=false;
@@ -36,7 +37,7 @@ export class StickerLibrary implements StickerProvider {
   revision=0;
 
   constructor(root:string,private readonly changed:()=>void,private readonly warning:()=>void,
-      private readonly cooldownMs=60000,private readonly now=Date.now) {
+      private readonly now=Date.now) {
     this.files=new StickerFiles(join(root,'stickers'));
     this.index=new StickerIndex(join(root,'stickers.sqlite'));
   }
@@ -262,8 +263,8 @@ export class StickerLibrary implements StickerProvider {
 
   private used(scope:string,row:StickerRow) {
     const at=this.now();
-    const history=this.recent.get(scope)?.ids ?? [];
-    this.recent.set(scope,{at,ids:[row.digest,...history].slice(0,3)});
+    const history=this.recent.get(scope) ?? [];
+    this.recent.set(scope,[row.digest,...history].slice(0,3));
     this.index.used(row,at);
     this.notify(row.scope);
   }
@@ -289,22 +290,28 @@ export class StickerLibrary implements StickerProvider {
     else record();
   }
 
-  status(group:string):'off'|'cooldown'|'ready' {
-    if (this.closed) return 'off';
-    const scope=hash(group),now=this.now(),last=this.recent.get(scope);
-    try {
-      if (!this.index.available(scope,now)) return 'off';
-      return last && now-last.at<this.cooldownMs ? 'cooldown' : 'ready';
-    } catch {this.warn();return 'off';}
+  record(event:keyof typeof this.stats) {
+    this.stats[event]++;
+    this.changed();
   }
 
-  available(group:string) { return this.status(group)==='ready'; }
+  available(group:string) {
+    if (this.closed) return false;
+    try { return this.index.available(hash(group),this.now()); }
+    catch {this.warn();return false;}
+  }
+
+  moods(group:string) {
+    if (this.closed) return [];
+    try {return this.index.moods(hash(group),this.now());}
+    catch {this.warn();return [];}
+  }
 
   async pick(group:string,mood:string,signal:AbortSignal):Promise<StickerChoice|undefined> {
     signal.throwIfAborted();
     if (!this.available(group)) return;
     const scope=hash(group);
-    const history=this.recent.get(scope)?.ids ?? [];
+    const history=this.recent.get(scope) ?? [];
     const candidates=this.index.matches(scope,mood,this.now()).map(row=>{
       const hot=1+Math.min(10,row.seen)*0.08;
       const weight=row.score*hot*(row.favorite ? 2 : 1)*(row.scope===scope ? 1.3 : 1);

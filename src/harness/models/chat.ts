@@ -13,6 +13,7 @@ export function createChatModel(
 ) {
   return async function ask(role: Role, original: ContextInput, signal: AbortSignal, gateGroup?: string, rebuilt=false): Promise<{
     text:string; sourceIds:string[]; answer?:MainAnswer; decision?:ReturnType<typeof decisionSchema.parse>;
+    offeredTools?:string[];
   }> {
     let input=original;
     signal.throwIfAborted();
@@ -42,7 +43,7 @@ export function createChatModel(
     if (tools) input = {
       ...input,toolHints:tools.hints,
       profileMention:tools.has('profile_read') && input.profileMention,
-      stickerCooling:tools.has('reply_sticker') && input.stickerCooling,
+      stickerMoods:tools.has('reply_sticker') && input.stickerMoods?.length ? input.stickerMoods : undefined,
       voiceConfigured:!!input.voiceEnabled && can('reply_voice') && (input.tools ?? mainTools).names().includes('reply_voice'),
       voiceEnabled:tools.has('reply_voice'),
       drawEnabled:tools.has('draw'),drawOptions:tools.has('draw') ? input.drawOptions : undefined,
@@ -112,7 +113,7 @@ export function createChatModel(
         timeoutMs: engine.config.timeoutMs,
         cacheSessionId: timeline?.cacheSessionId ?? engine.session(role, input.triggers[0]?.groupId),
       },
-      ({ text, toolCall }, attempt) => {
+      ({ text, toolCall, declaredTools }, attempt) => {
         check();
         const decision = role === 'interest' ? structured(text, decisionSchema) : undefined;
         if (
@@ -128,13 +129,14 @@ export function createChatModel(
           if (input.scheduleFeedback && answer.profileHints)
             throw new BridgeError('INVALID_MAIN_SCHEMA','Unexpected action during follow-up.');
         }
+        const offeredTools=declaredTools ?? tools?.specs?.map(tool=>tool.name);
         if (input.voiceEnabled && answer && !answer.tool && falseVoiceDependency(answer.text)) {
           if (attempt === 1 && engine.config.outputRetries > 0)
             throw new BridgeError('VOICE_CAPABILITY', 'Incorrect dependency for local voice.');
           const plain = answerSchema.parse({text:'这里配置了本地语音，这条先用文字回你。'});
-          return {text:JSON.stringify(plain),sourceIds,answer:plain,decision};
+          return {text:JSON.stringify(plain),sourceIds,answer:plain,decision,offeredTools};
         }
-        return { text, sourceIds, answer, decision };
+        return { text, sourceIds, answer, decision, offeredTools };
       },
       { gateGroup, record, beforeAttempt:check, task: role === 'main' ? 'chat' : undefined },
     );

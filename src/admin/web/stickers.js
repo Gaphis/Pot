@@ -175,6 +175,10 @@ export function stickerPanel(client, {scopeTitle}) {
       active=false;
       return;
     }
+    const stats=data.stickerStats;
+    $('stickerStats').textContent=stats ?
+      '本次运行 · 全部会话 · 主 Agent 可用 '+stats.offered+' 次，选择 '+stats.selected+
+      ' 次，匹配 '+stats.matched+' 次，送达 '+stats.delivered+' 次（不含复读）' : '';
     const groups=(data.archiveGroups ?? []).map(g=>[g.key,g.label || scopeTitle(g.scope)]);
     const key=JSON.stringify([data.instanceId,groups]);
     const old=scope.value;

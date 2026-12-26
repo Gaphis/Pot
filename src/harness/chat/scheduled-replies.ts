@@ -1,9 +1,10 @@
 import { backgroundTool, deliveredText } from './tool-results.js';
 import type { MainAnswer } from '../models/output.js';
+import type { PreparedReply } from '../tools.js';
 import { BridgeError } from '../../shared/errors.js';
 import { webQuery } from '../../shared/web-contract.js';
 import { answerSchema, structured, type ContextInput } from '../agents.js';
-import { messageSchema, type Message, type Segment } from '../contracts.js';
+import { messageSchema, type Message } from '../contracts.js';
 import type { Conversations } from './conversations.js';
 import { GateHistory } from '../gate-history.js';
 import { pagesIn, includesPage, researchMode } from './page-targets.js';
@@ -118,7 +119,7 @@ export class ScheduledReplies {
 
   // Scheduled turns have no authority to impersonate a new QQ message.
   // Only explicitly scheduled tools can run, followed by a text-only result if needed.
-  private async timedAnswer(job: TimedJob, signal: AbortSignal, beginEffect:()=>void):Promise<Segment[]> {
+  private async timedAnswer(job: TimedJob, signal: AbortSignal, beginEffect:()=>void):Promise<PreparedReply> {
     const message = messageSchema.parse({
       id: job.id,
       groupId: job.groupId,
@@ -144,7 +145,7 @@ export class ScheduledReplies {
     if (answer.tool) {
       beginEffect();
       const allowed=()=>this.ports.gateOnly?.(job.groupId)===undefined && (this.ports.canReply?.(job.groupId) ?? true);
-      const segments=await backgroundTool(answer.tool,context,signal,allowed,{
+      const reply=await backgroundTool(answer.tool,context,signal,allowed,{
         phase:'scheduled',
         research:async task=>{
           context.web=this.ports.research && webQuery.safeParse(task.prompt).success &&
@@ -153,13 +154,13 @@ export class ScheduledReplies {
           return 'observed';
         },
       });
-      if (segments) return segments;
+      if (reply) return reply;
       if (!allowed()) throw new BridgeError('QQ_DENIED','Scheduled delivery no longer permitted.');
       answer = await ask();
     }
     if (!answer.text || answer.tool)
       throw new BridgeError('INVALID_MAIN_SCHEMA', 'Invalid scheduled response.');
-    return [{type:'text',text:answer.text}];
+    return {segments:[{type:'text',text:answer.text}]};
   }
 
   async run(job: TimedJob, signal: AbortSignal, save: (text: string) => void, beginEffect:()=>void=()=>{}) {
@@ -170,11 +171,11 @@ export class ScheduledReplies {
         throw new BridgeError('QQ_DENIED', 'Scheduled delivery no longer permitted.');
     };
     check();
-    let segments: Segment[] = [{type:'text',text:job.text}];
+    let reply:PreparedReply = {segments:[{type:'text',text:job.text}]};
     if (job.kind === 'agent') {
       const work = this.background.schedule('direct', groupId, [], async (abort) => {
         check();
-        segments = await this.timedAnswer(job, AbortSignal.any([signal, abort]),beginEffect);
+        reply = await this.timedAnswer(job, AbortSignal.any([signal, abort]),beginEffect);
         return 'observed';
       });
       const stop = () => this.background.cancel(work.id);
@@ -188,6 +189,7 @@ export class ScheduledReplies {
       }
     }
     check();
+    const {segments}=reply;
     const content = deliveredText(segments);
     if (!content.trim()) throw new BridgeError('TOOL_RESULT','Empty scheduled delivery.');
     const target =
@@ -195,7 +197,11 @@ export class ScheduledReplies {
         ? { replyToId: job.replyTo, sequence: 2 as const }
         : { proactive: true as const };
     const history = this.history.mainFor(groupId);
-    const receipt = await this.ports.output.send({ groupId, ...target, sourceIds: [], segments }, signal, () => save(content));
+    const receipt = await this.ports.output.send({ groupId, ...target, sourceIds: [], segments }, signal, () => {
+      reply.beforeDelivery?.();
+      save(content);
+    });
+    reply.delivered?.();
     this.history.delivered(groupId, history, receipt, content, target.replyToId,
       segments.flatMap(s=>s.type==='asset' ? [s.asset] : []));
   }

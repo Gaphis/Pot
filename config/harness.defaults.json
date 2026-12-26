@@ -10,7 +10,6 @@
   "scheduling": { "parallelGroups": 4, "maxBatchAgeMs": 60000 },
   "profileRefresh": { "hours": 6, "mentionDailyRequests": 8, "retentionDays": 7, "recentDays": 7 },
   "groupArchive": { "retentionDays": 0 },
-  "stickerCooldownSeconds": 60,
   "drawing": { "maxWaiting": 5, "cooldownSeconds": 60 },
   "imageCache": { "maxMiB": 256, "hours": 168, "maxFiles": 2048 },
   "gateContextTokens": 256000,

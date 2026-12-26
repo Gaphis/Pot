@@ -63,10 +63,15 @@ export class ChatReplies {
     const askMain = async (timeline: GateHistory, abort: AbortSignal, followUp = false):Promise<MainAnswer> => {
       abort.throwIfAborted();
       if (!allowed()) throw new BridgeError('QQ_DENIED', 'Reply no longer permitted.');
+      // Re-read the scoped inventory after waiting for image or memory work.
+      const stickers=this.ports.stickers;
+      const stickerEnabled=!context.toolFeedback && !context.web && !!stickers?.available(groupId);
       const result = await models.ask(
         'main',
         {
           ...context,
+          stickerEnabled,
+          stickerMoods:stickerEnabled ? stickers?.moods?.(groupId) : undefined,
           // A targeted read returns its own fresh, scoped communication guide.
           ...(context.toolFeedback?.name==='profile_read' && {profile:undefined}),
           recent: [],
@@ -83,6 +88,8 @@ export class ChatReplies {
         abort,
       );
       const answer = result.answer ?? readMainAnswer(result.text,{...context,followUp});
+      if (result.offeredTools?.includes('reply_sticker')) stickers?.record?.('offered');
+      if (answer.tool?.name==='reply_sticker') stickers?.record?.('selected');
       abort.throwIfAborted();
       if (allowed() && context.toolFeedback?.name!=='profile_read') suggest(answer.profileHints, result.sourceIds);
       return answer;
@@ -135,7 +142,10 @@ export class ChatReplies {
       const final=await askMain(history,signal,true);
       if (final.tool || !final.text) throw new BridgeError('INVALID_MAIN_SCHEMA','Expected a final reply.');
       await send([{type:'text',text:final.text}],signal);
-    } else await send(result.segments,signal);
+    } else {
+      await send(result.segments,signal,undefined,undefined,result.beforeDelivery);
+      result.delivered?.();
+    }
     return 'replied';
   }
 }

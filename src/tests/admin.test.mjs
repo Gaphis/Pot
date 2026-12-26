@@ -1047,6 +1047,7 @@ test('a failed initial selection closes the real Pi provider and cannot keep res
 
 test('sticker management persists hash-addressed files through worker IPC and restricts group access',async t=>{
   const {cwd,api,raw}=await instance(t);
+  assert.deepEqual((await api('state')).stickerStats,{offered:0,selected:0,matched:0,delivered:0});
   const sharp=createRequire(root+'bin/package.json')('sharp');
   const original=await sharp({create:{width:96,height:80,channels:4,background:'#0055ff'}}).png().toBuffer();
   const scope='global';

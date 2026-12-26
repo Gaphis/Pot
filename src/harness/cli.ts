@@ -55,7 +55,7 @@ async function run() {
   const destinations = new Set(onebot?.destinations());
   const memoryRoot=base && resolve(base, basename(base)==='config' ? '..' : '.', 'memory');
   const stickers=memoryRoot && !receiveOnly ? new StickerLibrary(memoryRoot,()=>{},
-    ()=>emit({type:'error',code:'STICKER_LIBRARY'}),config.stickerCooldownSeconds*1000) : undefined;
+    ()=>emit({type:'error',code:'STICKER_LIBRARY'})) : undefined;
   stickers?.start();
   const archive = memoryRoot ? new GroupArchive(memoryRoot,
     group => destinations.has(group), () => emit({type:'error',code:'MESSAGE_ARCHIVE'}),config.groupArchive.retentionDays) : undefined;

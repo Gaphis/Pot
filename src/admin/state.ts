@@ -76,6 +76,7 @@ export function projectState(view:StateSources,includeMembers:boolean,cursor?:Po
     managed: access.managed,
     archiveGroups: view.chat.archiveKeys(),
     stickerRevision:view.chat.stickers.revision,
+    stickerStats:{...view.chat.stickers.stats},
     archiveRetentionDays: view.config.groupArchive.retentionDays,
     archiveEditable: view.configEditable,
     voiceEnabled: view.chat.voiceEnabled,

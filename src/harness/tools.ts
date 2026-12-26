@@ -11,8 +11,15 @@ import type { Outcome } from './scheduler.js';
 import { Providers } from './providers.js';
 
 export const maxRegisteredTools = 64;
+// A queued reply can go stale while the outbound reviewer is running.
+// Keep these callbacks on the host, separate from transport segments.
+export interface PreparedReply {
+  segments: Segment[];
+  beforeDelivery?: () => void;
+  delivered?: () => void;
+}
 export type ToolOutcome =
-  | {kind:'deliver'; segments:Segment[]}
+  | ({kind:'deliver'} & PreparedReply)
   | {kind:'feedback'; data:unknown}
   | {kind:'defer'; name:string; acknowledgement:string; run:(signal:AbortSignal,progress:Progress)=>Promise<Segment[]>}
   | {kind:'handled'; outcome:Outcome};
