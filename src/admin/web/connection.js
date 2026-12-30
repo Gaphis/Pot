@@ -348,7 +348,7 @@ export function connectionPanel({ act, poll }, { peerTitle, scopeTitle }) {
     const hints=pauses.map(p=>p.provider+(p.model?'/'+p.model:'')+' · '+
       (reason[p.code] ?? '暂停')+' · '+stamp(p.retryAt)+' 后按需再试');
     if (!data.modelReady) {
-      $('liveHint').textContent=data.modelRecovering ? 'Pi 连接中断，正在自动恢复。' :
+      $('liveHint').textContent=data.modelRecovering ? '模型桥连接中断，正在自动恢复。' :
         hints.length ? hints.join('。') :
         data.profile==='pi' ? '模型未就绪，请检查 Pi 登录与模型设置。' : '模型未就绪，请检查模型开关、密钥和余额。';
     } else if(hints.length) $('liveHint').textContent+=' 局部模型暂不可用：'+hints.join('。');

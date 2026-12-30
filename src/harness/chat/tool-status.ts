@@ -1,4 +1,4 @@
-import { permitted } from '../tool-policy.js';
+import { toolModel, permitted } from '../tool-policy.js';
 import { channelFor } from '../../shared/channel.js';
 import { mainTools } from '../main-tools.js';
 import { turnCapabilities } from './capabilities.js';
@@ -16,7 +16,8 @@ export function toolStatus(message:Message,config:Config,ports:HarnessPorts,
   const channel=channelFor(groupId);
   const group=channel.scopeKind==='group';
   const registry=ports.tools??mainTools;
-  const tools=registry.publicTools(config.tools,groupId,ports.models.mainModelKey);
+  const supported=ports.models.mainToolsSupported!==false;
+  const tools=supported ? registry.publicTools(config.tools,groupId,toolModel(ports.models)) : [];
   const enabled=(name:string)=>tools.some(tool=>tool.name===name);
   const caps=turnCapabilities([message],true,config.tools,ports,drawings);
   const rows=new Map<string,string[]>();
@@ -40,16 +41,17 @@ export function toolStatus(message:Message,config:Config,ports:HarnessPorts,
     const available=ports.inputReady?.(name);
     if (available!==undefined) add(ready(available),label);
   }
+  if (!supported) add('暂不可用','主模型工具（当前模型不支持工具调用）');
   for (const {name,title} of tools) {
     let ok:boolean|undefined;
     switch(name) {
       case 'task_control': if (!ports.ledger) continue;ok=true;break;
       case 'delegate_task': {
-        const types=ports.taskTypes?.filter(t=>permitted(config.tools,groupId,'task.'+t.id,ports.models.mainModelKey) &&
-          permitted(config.tools,groupId,'task.'+t.id,ports.models.taskModelKey));
+        const types=ports.taskTypes?.filter(t=>permitted(config.tools,groupId,'task.'+t.id,toolModel(ports.models)) &&
+          permitted(config.tools,groupId,'task.'+t.id,toolModel(ports.models,'task')));
         if (!types?.length) continue;
         add(ready(chatReady && ports.models.roleReady('task') &&
-          permitted(config.tools,groupId,name,ports.models.taskModelKey)),title+'（'+types.map(t=>t.id).join('、')+'）');
+          permitted(config.tools,groupId,name,toolModel(ports.models,'task'))),title+'（'+types.map(t=>t.id).join('、')+'）');
         continue;
       }
       case 'inspect_image':

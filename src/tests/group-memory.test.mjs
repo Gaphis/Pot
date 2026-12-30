@@ -481,3 +481,38 @@ test('a confirmed reply that arrives after recall stays administrative and canno
   assert.deepEqual(archive.page(groupId).items.map(m=>[m.text,m.withdrawn]),
     [['测试回复',false],['取消这条',true]]);
 });
+
+test('a small Main budget preserves an opaque QQ reference when only the root lives in SQLite',async t=>{
+  const {host,calls,push,archive,sent}=setup(t,{settings:{...config,mainContextTokens:7120,directWindowMs:0},
+    respond:(role,data)=>role==='interest' && !data.triggerIds.includes('ask') ? {reply:false} : undefined});
+  const ref=hash('opaque-parent-index');
+  assert.ok(archive.receive(msg('root','ROOT'.repeat(80))));
+  push(msg('parent','PARENT',{replyToId:'root'}),{current:ref});
+  await host.flush();
+  calls.length=0;
+  push(msg('ask','?',{mentionedBot:true,unresolvedQuote:true}),{parent:ref});
+  await host.flush();
+  assert.equal(sent.length,1);
+  const main=calls.find(c=>c.role==='main');
+  assert.equal(main.content.split('PARENT').length,2);
+  assert.equal(main.data.archivedQuotes[0].triggerId,'ask');
+  assert.equal(main.data.archivedQuotes[0].ref,'parent');
+  assert.equal(main.data.archivedQuotes[0].parents,undefined);
+});
+
+test('an opaque quote keeps its visible direct ref when no ancestor fits',async()=>{
+  const {missingQuotes,fitQuotes,quoteSource}=await import('../../bin/harness/quote-context.js');
+  const parent={text:'parent body',self:false,sameSender:false,clipped:false,media:[],[quoteSource]:hash('parent')};
+  const quote={...parent,triggerId:'ask',parents:[{...parent,[quoteSource]:hash('root'),text:'x'.repeat(192)}]};
+  const visible=new Map([[hash('parent'),'parent']]);
+  const opaque=missingQuotes([quote],visible,new Set(['ask']));
+  for (const limit of [65,100,200,500]){
+    const quotes=fitQuotes(opaque,limit);
+    assert.ok(Buffer.byteLength(',"archivedQuotes":'+JSON.stringify(quotes))<=limit);
+    assert.equal(quotes[0].ref,'parent');
+    assert.equal(quotes[0].triggerId,'ask');
+    assert.equal(quotes[0].parents?.length??0,limit===500?1:0);
+    assert.equal(quotes[0].text,undefined);
+  }
+  assert.equal(fitQuotes(missingQuotes([quote],visible),100),undefined);
+});

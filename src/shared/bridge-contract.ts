@@ -79,6 +79,7 @@ export interface BridgeRoute {
   id:string;
   selection:BridgeSelection;
   connection?:ModelBridge;
+  recovering?:boolean;
 }
 export type BridgeRoutes=Readonly<Record<AgentRole,BridgeRoute>>;
 

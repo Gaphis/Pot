@@ -66,9 +66,8 @@ export class ModelRouter {
   }
   get memoryRetryAt() { return this.engine.binding('memory').memoryRetryAt; }
   get pauses() { return this.engine.pauses; }
-  get taskModelKey() {
-    return modelKey(this.engine.assigned('task',this.engine.routes.main));
-  }
+  get taskTarget() { return this.engine.assigned('task',this.engine.routes.main); }
+  get taskModelKey() { return modelKey(this.taskTarget); }
 
   taskStep(input:Pick<import('./contracts.js').ModelRequest,'signal'|'cacheSessionId'|'system'|'content'|'taskSteps'|'tools'>,
       check:()=>void) {
@@ -77,9 +76,9 @@ export class ModelRouter {
       {beforeAttempt:check,outputRetries:0});
   }
 
-  get mainModelKey() {
-    return modelKey(this.engine.assigned('main',this.engine.routes.main));
-  }
+  get mainTarget() { return this.engine.assigned('main',this.engine.routes.main); }
+  get mainModelKey() { return modelKey(this.mainTarget); }
+  get mainToolsSupported() { return this.engine.binding('main').supportsTools('main'); }
 
   get ready() {
     return this.engine.ready;

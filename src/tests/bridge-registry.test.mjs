@@ -145,6 +145,132 @@ test('bridge edits reject unknown plugins and roll back failed handshakes, then 
   assert.deepEqual(JSON.parse(readFileSync(path)),settings);
   await assert.rejects(registry.change({revision:0,restart:'pi'}));
   const rules=toolPolicy.parse({byModel:{'openai-codex/same':{deny:['draw']},[router.mainModelKey]:{deny:['web_research']}}});
-  assert.equal(permitted(rules,'a','draw',router.mainModelKey),false);
+  assert.equal(permitted(rules,'a','draw',router.mainTarget),false);
   assert.equal(permitted(rules,'a','web_research',router.mainModelKey),false);
+  assert.equal(permitted(rules,'a','web_research',router.mainTarget),false);
+});
+
+const demoTarget=model=>({provider:'fixture',model,ready:true,images:false,search:false,reasoning:'none'});
+function temporaryRegistry(t){
+  const dir=mkdtempSync(join(tmpdir(),'pot-registry-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const file=join(dir,'bridges.local.json');
+  const base={id:'pi',label:'Local',create:()=>({
+    ready:true,selection:async()=>demoTarget('base'),async close(){},async complete(){return {text:'ok'};},
+  })};
+  const make=(plugins=[],env={})=>new BridgeRegistry([base,...plugins],file,undefined,env,false);
+  const apply=(registry,body)=>registry.change({revision:registry.snapshot().revision,...body});
+  return {dir,file,make,apply,base};
+}
+
+test('Pi receives SDK environment authentication while an unrelated CLI does not',async t=>{
+  const {dir,file}=temporaryRegistry(t);
+  const {PiProvider}=await import('../../bin/harness/pi-provider.js');
+  const provider='groq',model='openai/gpt-oss-120b';
+  writeFileSync(join(dir,'settings.json'),JSON.stringify({defaultProvider:provider,defaultModel:model}));
+  const environment={PI_OFFLINE:'1',PI_CODING_AGENT_DIR:dir,HOME:dir,USERPROFILE:dir,
+    PATH:process.env.PATH,SystemRoot:process.env.SystemRoot,GROQ_API_KEY:'offline-placeholder'};
+  const direct=new PiProvider('pi',undefined,false,'inherit',environment);
+  t.after(()=>direct.close());
+  const expected=await direct.selection();
+  assert.equal(expected.ready,true);
+  writeFileSync(file,JSON.stringify({enabled:['pi','second']}));
+  let received;
+  const other={id:'second',label:'Other',create(ctx){
+    received=ctx.environment;
+    return {ready:true,async selection(){return demoTarget('other');},async close(){}};
+  }};
+  const registry=new BridgeRegistry([pi,other],file,undefined,environment);
+  t.after(()=>registry.close());
+  await registry.start();
+  const actual=registry.routes().main.selection;
+  assert.deepEqual([actual.provider,actual.model,actual.ready],[provider,model,true]);
+  assert.equal(received.GROQ_API_KEY,undefined);
+  assert.doesNotMatch(JSON.stringify(registry.snapshot()),/offline-placeholder/);
+});
+
+test('disabled options survive an uninstall without blocking boot or allowing unknown writes',async t=>{
+  const {file,make,apply,base}=temporaryRegistry(t);
+  const registry=make([{...base,id:'old',fields:[{key:'model',label:'Model'}]}]);
+  await registry.start();
+  const options={old:{model:'retained-choice'}};
+  await apply(registry,{settings:{enabled:['pi','old'],options}});
+  await apply(registry,{settings:{enabled:['pi'],options}});
+  await registry.close();
+  const upgraded=make();
+  t.after(()=>upgraded.close());
+  await upgraded.start();
+  assert.equal(upgraded.routes().main.selection.ready,true);
+  const state=upgraded.snapshot();
+  assert.deepEqual(state.retainedOptions,['old']);
+  assert.doesNotMatch(JSON.stringify(state),/retained-choice/);
+  await assert.rejects(apply(upgraded,{settings:{enabled:['pi'],options}}));
+  await apply(upgraded,{settings:{...state.settings,roles:{main:'pi'}}});
+  assert.deepEqual(JSON.parse(readFileSync(file)).options,options);
+  await apply(upgraded,{removeOptions:'old'});
+  assert.deepEqual(JSON.parse(readFileSync(file)).options,{});
+  assert.deepEqual(upgraded.snapshot().retainedOptions,[]);
+  await assert.rejects(apply(upgraded,{removeOptions:'pi'}));
+});
+
+test('an old draft cannot overwrite assignments after a worker restart',async t=>{
+  const {make,apply,file,base}=temporaryRegistry(t);
+  const installed=[{...base,id:'second'}];
+  const old=make(installed);
+  await old.start();
+  const stale=old.snapshot().revision;
+  await apply(old,{settings:{...roleMap,roles:{memory:'second'}}});
+  await old.close();
+  const next=make(installed);
+  t.after(()=>next.close());
+  await next.start();
+  await assert.rejects(next.change({revision:stale,settings:{...roleMap,roles:{interest:'second'}}}));
+  assert.deepEqual(JSON.parse(readFileSync(file)).roles,{memory:'second'});
+});
+
+test('a candidate handshake refresh while another bridge starts cannot publish an obsolete model',async t=>{
+  const {make,apply,base}=temporaryRegistry(t);
+  const slow=Promise.withResolvers(),started=Promise.withResolvers();
+  let fast;
+  const registry=make([
+    {...base,id:'fast',create:()=>fast={...base.create(),selection:async()=>demoTarget('first'),
+      async complete(_,target){assert.equal(target.model,'second');return {text:target.model};}}},
+    {...base,id:'slow',create:()=>({...base.create(),selection(){started.resolve();return slow.promise;}})},
+  ]);
+  t.after(()=>registry.close());
+  await registry.start();
+  const saving=apply(registry,{settings:{enabled:['pi','fast','slow'],roles:{main:'fast'}}});
+  await started.promise;
+  await new Promise(resolve=>setImmediate(resolve));
+  fast.onHealth?.(true,demoTarget('second'));
+  slow.resolve(demoTarget('other'));
+  await saving;
+  const models=new ModelRouter(config,'deepseek',{});
+  models.bindBridges(registry.routes());
+  assert.equal(models.agentModels.main.model,'second');
+  assert.equal(await models.engine.run(config.profiles.deepseek.main,
+    {role:'main',system:'',content:'test',signal:AbortSignal.timeout(1000),timeoutMs:500},r=>r.text),'second');
+});
+
+test('registry close waits for unpublished candidates during both startup and edits',async t=>{
+  for(const starting of [false,true]){
+    const {file,make,base,apply}=temporaryRegistry(t);
+    const started=Promise.withResolvers(),closing=Promise.withResolvers(),release=Promise.withResolvers();
+    const settings={enabled:['pi','pending']};
+    if (starting) writeFileSync(file,JSON.stringify(settings));
+    const registry=make([{...base,id:'pending',create:()=>({...base.create(),
+      selection(){started.resolve();return new Promise(()=>{});},
+      async close(){closing.resolve();await release.promise;},
+    })}]);
+    if(!starting) await registry.start();
+    const done=starting ? registry.start() : assert.rejects(apply(registry,{settings}));
+    await started.promise;
+    let closed=false;
+    const stop=registry.close().then(()=>{closed=true;});
+    await closing.promise;
+    await new Promise(resolve=>setImmediate(resolve));
+    try { assert.equal(closed,false); }
+    finally {release.resolve();await Promise.all([stop,done]);}
+    assert.ok(closed);
+  }
 });

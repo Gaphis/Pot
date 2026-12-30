@@ -135,12 +135,14 @@ test('admin state and health follow Pi worker loss and recovery without restarti
   process.kill(old,'SIGKILL');
   const paused=await until(s=>!s.modelReady);
   assert.equal(paused.allowSend,false);
+  assert.equal(paused.modelRecovering,true);
   assert.notEqual(paused.version,initial.version);
   assert.equal((await api('health')).modelReady,false);
   assert.notEqual((await raw('state',undefined,{'X-Pot-Version':String(initial.version)})).status,204);
   const restored=await until(s=>s.modelReady);
   assert.notEqual(pid(),old);
   assert.equal(restored.instanceId,initial.instanceId);
+  assert.equal(restored.modelRecovering,false);
   assert.equal(restored.allowSend,true);
   assert.equal(restored.sending,false);
   assert.equal((await api('health')).modelReady,true);
@@ -689,6 +691,24 @@ test('bridge settings only replace the selected bridge, keep the worker and reje
   assert.notEqual(readFileSync(cwd+'/bridge.pid','utf8'),pid);
   assert.equal(state.modelReady,true);
   assert.equal((await raw('bridge-settings',{revision,restart:'pi'})).status,400);
+});
+
+test('automatic Pi recovery keeps the original proxy pending until an explicit replacement',async t=>{
+  const {cwd,api,until}=await instance(t,['--pi'],'supervisor',false,{prepare(dir){
+    const file=dir+'/local-bridge.mjs';
+    writeFileSync(file,readFileSync(file,'utf8').replace('for await',
+      "writeFileSync('active-mode',process.env.POT_PI_NETWORK); for await"));
+  }});
+  const mode=()=>readFileSync(cwd+'/active-mode','utf8');
+  await api('pi-network',{previous:'inherit',proxy:'direct'});
+  process.kill(Number(readFileSync(cwd+'/bridge.pid','utf8')),'SIGKILL');
+  await until(s=>!s.modelReady);
+  const back=await until(s=>s.modelReady);
+  assert.equal(mode(),'inherit');
+  assert.deepEqual(back.piNetwork,{active:'inherit',saved:'direct'});
+  const updated=await api('bridge-settings',{revision:back.bridges.revision,restart:'pi'});
+  assert.equal(mode(),'direct');
+  assert.deepEqual(updated.piNetwork,{active:'direct',saved:'direct'});
 });
 
 test('Pi proxy changes apply at child startup, never to QQ or an existing model process',async t=>{

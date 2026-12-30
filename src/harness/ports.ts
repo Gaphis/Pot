@@ -32,7 +32,7 @@ export interface HarnessPorts {
   connectionBudget?:import('./tasks/connections.js').ConnectionBudget;
   ledger?:import('./tasks/ledger.js').JobStore;
   taskTypes?:readonly import('./tasks/api.js').TaskType[];
-  models: Partial<Pick<ModelRouter,'memoryRetryAt'>> & Pick<ModelRouter, 'taskStep'|'taskModelKey'|'mainModelKey' | 'ready' | 'availableModels' | 'roleReady' | 'ask' | 'drawingText' | 'refreshGroup' | 'rankHistory' | 'reviseSearch' | 'checkOutbound'>;
+  models: Partial<Pick<ModelRouter,'memoryRetryAt'|'mainTarget'|'taskTarget'|'mainToolsSupported'>> & Pick<ModelRouter, 'taskStep'|'taskModelKey'|'mainModelKey' | 'ready' | 'availableModels' | 'roleReady' | 'ask' | 'drawingText' | 'refreshGroup' | 'rankHistory' | 'reviseSearch' | 'checkOutbound'>;
   onReview?: (code:Exclude<import('./models/outbound.js').ReviewVerdict,'allow'>|'unavailable') => void;
   schedules?: ScheduledTasks;
   onlineSince?: () => number;

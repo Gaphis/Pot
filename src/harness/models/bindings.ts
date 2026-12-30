@@ -97,10 +97,14 @@ export class ModelBindings {
     return Object.values(this.routes).every(route => this.usable(route.provider));
   }
 
+  supportsTools(role:AgentRole) {
+    return this.selected(role)?.tools!==false;
+  }
+
   roleReady(role: AgentRole) {
     const selected = this.selected(role);
     if (selected) return selected.ready && this.usable(selected.provider,selected.model) &&
-      (role!=='task' || selected.tools!==false) && (role!=='stt' || selected.audioInput!==false) &&
+      (role!=='task' || this.supportsTools(role)) && (role!=='stt' || selected.audioInput!==false) &&
       ((role !== 'vision' && role !== 'detail') || selected.images);
     // Legacy configurations have four routes. Original image requests
     // always use the legacy DeepSeek vision adapter.

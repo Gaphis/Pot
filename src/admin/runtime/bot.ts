@@ -44,9 +44,9 @@ async function assembleBot(hooks:RuntimeHooks,resources:CleanupStack) {
   const enabled = { deepseek: values['enable-deepseek'], openai: values['enable-openai'] };
   const cacheFolder = resolve(root, '../tmp/qq-images');
   const imageRoot = values['qq-images'] ? cacheFolder : undefined;
-  const piNetwork=new PiNetwork();
   const bridges=values.bridges ? new BridgeRegistry(bridgePlugins,root+'bridges.local.json',
     imageRoot,process.env,!!config.connectionRetries) : undefined;
+  const piNetwork=new PiNetwork(bridges);
   let pi:PiProvider|undefined;
   if (bridges) {
     resources.defer(()=>bridges.close());
@@ -114,7 +114,6 @@ async function assembleBot(hooks:RuntimeHooks,resources:CleanupStack) {
   resources.defer(router.onAvailability(()=>hooks.health(health())));
   if (bridges) bridges.onChange=(routes,id,ready)=>{
     router.bindBridges(routes);
-    if (id==='pi' && ready) piNetwork.applied();
     manager.bridgeStatus(ready,search,id);
     hooks.health(health());
   };

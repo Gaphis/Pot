@@ -8,7 +8,7 @@ import { sourceKey } from '../../shared/storage.js';
 import { untilAborted } from '../../shared/abort.js';
 import type { Message } from '../contracts.js';
 import type { Progress } from '../delegations.js';
-import { permitted,type ToolPolicy,type TaskReuseOptions } from '../tool-policy.js';
+import { toolModel, permitted,type ToolPolicy,type TaskReuseOptions } from '../tool-policy.js';
 import { taskKey,type TaskConnection,type TaskType } from './api.js';
 import { toolLoop,type Mission,type TaskModel } from './tool-loop.js';
 
@@ -154,8 +154,7 @@ export class TaskAgents {
   }
 
   allowed(group:string,id:string) {
-    const {mainModelKey,taskModelKey}=this.model;
-    return this.types.some(t=>t.id===id) && [mainModelKey,taskModelKey].every(model=>permitted(this.policy,group,'delegate_task',model) &&
+    return this.types.some(t=>t.id===id) && [toolModel(this.model),toolModel(this.model,'task')].every(model=>permitted(this.policy,group,'delegate_task',model) &&
       permitted(this.policy,group,taskKey(id),model));
   }
 
@@ -226,7 +225,7 @@ export class TaskAgents {
   refresh() {
     for (const [id,agent] of this.agents) {
       const allowed=agent.type ? this.allowed(agent.group,agent.type.id)
-        : permitted(this.policy,agent.group,agent.key,this.model.mainModelKey);
+        : permitted(this.policy,agent.group,agent.key,toolModel(this.model));
       const reuse=this.policy.reuse?.[agent.key]??agent.type?.reuse??this.defaults[agent.key]??false;
       if (!allowed) this.release(id,agent);
       else if (agent.reuse && (!reuse || !agent.compatible(this.policy.taskReuse?.[agent.key]))) {

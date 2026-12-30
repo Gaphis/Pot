@@ -4,7 +4,7 @@ import { isGroup } from '../../shared/channel.js';
 import type { LookupHost,LookupRequest } from '../tools/host.js';
 import { pinResearch } from './research-binding.js';
 import { backgroundTool, ReplyChecks, setFeedback } from './tool-results.js';
-import { permitted, type ToolPolicy } from '../tools.js';
+import { toolModel, permitted, type ToolPolicy } from '../tools.js';
 import { BridgeError } from '../../shared/errors.js';
 import { webQuery } from '../../shared/web-contract.js';
 import type { MainAnswer } from '../models/output.js';
@@ -47,7 +47,7 @@ export class Retrieval {
     const { models, profiles, search } = this.ports;
     const { history, ask: askMain, send, updates } = continuation;
     const assignment = { message: last, sourceIds: context.triggers.map((m) => m.id), send, allowed };
-    const permittedNow=(name:string)=>allowed() && permitted(this.policy,groupId,name,models.mainModelKey);
+    const permittedNow=(name:string)=>allowed() && permitted(this.policy,groupId,name,toolModel(models));
     const readable=()=>!!profiles && context.profileEnabled!==false && profiles.available?.(groupId,userId)!==false;
     const multiple=context.triggers.some(m=>m.userId!==userId);
     context.profileRead=!!profiles?.prepareRead && !!context.profileEnabled && isGroup(groupId) &&
@@ -93,7 +93,7 @@ export class Retrieval {
     };
     const eligible = (task: ResearchTask) => {
       if (
-        !permitted(this.policy,groupId,'web_research',models.mainModelKey) ||
+        !permitted(this.policy,groupId,'web_research',toolModel(models)) ||
         (this.ports.research ? this.ports.researchAvailable?.(!!task.url) === false : !this.ports.web || !!task.url) ||
         !context.researchEnabled ||
         context.web ||
@@ -106,7 +106,7 @@ export class Retrieval {
     const lookupHost = (view:()=>GateHistory):LookupHost => {
       const check=(name:string,abort:AbortSignal)=>{
         abort.throwIfAborted();
-        if (!allowed() || !permitted(this.policy,groupId,name,models.mainModelKey))
+        if (!allowed() || !permitted(this.policy,groupId,name,toolModel(models)))
           throw new BridgeError('QQ_DENIED','Lookup access revoked.');
       };
       return {

@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import type { BridgeRegistry } from '../../../bridge/registry.js';
+import { PiProvider } from './provider.js';
 import { parsePiProxy, piProxyFile, readPiProxy } from './network.js';
 import { atomicText } from '../../../shared/storage.js';
 import { InputError } from '../../../shared/errors.js';
@@ -6,9 +8,17 @@ import { InputError } from '../../../shared/errors.js';
 const schema=z.strictObject({previous:z.string().max(512).nullable(),proxy:z.string().max(512)});
 
 export class PiNetwork {
-  active=readPiProxy();
-  applied() { this.active=this.saved=readPiProxy(); }
-  private saved=this.active;
+  private saved=readPiProxy();
+  private readonly initial=this.saved;
+  constructor(private readonly bridges?:Pick<BridgeRegistry,'connection'>) {}
+
+  // A supervisor recovery reuses the same launch environment. Only an
+  // installed replacement can report a newly applied proxy.
+  get active() {
+    if (!this.bridges) return this.initial;
+    const provider=this.bridges.connection('pi');
+    return provider instanceof PiProvider ? provider.proxy : null;
+  }
 
   snapshot() {
     return {active:this.active,saved:this.saved};

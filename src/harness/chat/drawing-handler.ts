@@ -1,4 +1,4 @@
-import { permitted } from '../tools.js';
+import { toolModel, permitted } from '../tools.js';
 import type { Config, Delivery, Segment, Message } from '../contracts.js';
 import type { GateHistory } from '../gate-history.js';
 import type { Conversations } from './conversations.js';
@@ -33,7 +33,7 @@ export class DrawingHandler {
   }
 
   private allowed(group:string) {
-    return permitted(this.config.tools,group,'draw',this.ports.models.mainModelKey) &&
+    return permitted(this.config.tools,group,'draw',toolModel(this.ports.models)) &&
       this.ports.gateOnly?.(group)===undefined && (this.ports.canDraw?.(group)??true);
   }
 

@@ -1,3 +1,4 @@
+import { modelKey, type ModelTarget } from '../shared/model-contract.js';
 import { z } from 'zod';
 import { toolName } from '../shared/tool-contract.js';
 
@@ -22,14 +23,22 @@ export const toolPolicy = z.strictObject({
   byModel: z.record(z.string().min(1).max(512), rule).default({}),
 }).prefault({});
 export type ToolPolicy = z.infer<typeof toolPolicy>;
-// Keep existing provider/model restrictions when a bridge-qualified route
-// is added. A scoped rule may narrow access but cannot undo an older deny.
-export function modelRules(policy:ToolPolicy,model:string) {
-  const split=model.indexOf('/');
-  return [policy.byModel[model],split>=0 && model.includes('/',split+1)
-    ? policy.byModel[model.slice(split+1)] : undefined];
+type Target=Pick<ModelTarget,'bridge'|'provider'|'model'>;
+export type PolicyModel=Target|string;
+type Routes={mainTarget?:Target;taskTarget?:Target;mainModelKey:string;taskModelKey:string};
+export function toolModel(routes:Routes,role:'main'|'task'='main'):PolicyModel {
+  return role==='task' ? routes.taskTarget??routes.taskModelKey : routes.mainTarget??routes.mainModelKey;
 }
-export function permitted(policy: ToolPolicy, group: string, name: string, model?: string) {
+
+// A bare key has no unambiguous bridge boundary: a model ID may contain
+// slashes. Only derive the inherited rule from an explicit bridge target.
+export function modelRules(policy:ToolPolicy,model:PolicyModel) {
+  if (typeof model==='string') return [policy.byModel[model]];
+  const rules=[policy.byModel[modelKey(model)]];
+  if (model.bridge) rules.push(policy.byModel[modelKey({provider:model.provider,model:model.model})]);
+  return rules;
+}
+export function permitted(policy: ToolPolicy, group: string, name: string, model?: PolicyModel) {
   if ((name==='profile_lookup' || name==='profile_read') && !permitted(policy,group,'recall_memory',model)) return false;
   const rules = [policy.byGroup[group], ...(model ? modelRules(policy,model) : [])];
   return !policy.disabled.includes(name) && rules.every(r => !r?.deny?.includes(name) && (!r?.allow || r.allow.includes(name)));

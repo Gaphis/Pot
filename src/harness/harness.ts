@@ -4,7 +4,7 @@ import { mainTools } from './main-tools.js';
 import { sourceKey } from '../shared/storage.js';
 import { BridgeError } from '../shared/errors.js';
 import type { DocumentSource } from '../shared/documents.js';
-import { permitted } from './tool-policy.js';
+import { toolModel, permitted } from './tool-policy.js';
 import { reviewedOutput } from './chat/outbound.js';
 import { addressed } from './chat/model-failure.js';
 import { ChatReplies } from './chat/replies.js';
@@ -158,7 +158,7 @@ export class Harness {
     if (!this.conversations.append(message)) return { status: 'duplicate' };
     if (this.ports.documents && !message.isSelf && this.ports.gateOnly?.(groupId)===undefined &&
         (this.ports.canReply?.(groupId)??true)) {
-      const read=permitted(this.config.tools,groupId,'document_read',this.ports.models.mainModelKey);
+      const read=permitted(this.config.tools,groupId,'document_read',toolModel(this.ports.models));
       this.ports.documents.observe(message,read ? documents??[] : []);
     }
     const update=!message.isSelf && this.delegations.observe(message);

@@ -19,7 +19,7 @@ export class PiProvider extends JsonlBridge {
   private readonly native:boolean;
 
   constructor(enabled: { deepseek: boolean; openai: boolean }|'pi', private readonly imageCache?: string,
-      drawWorker=false, private readonly proxy=readPiProxy(), private readonly environment=process.env) {
+      drawWorker=false, readonly proxy=readPiProxy(), private readonly environment=process.env) {
     const script = environment.POT_PI_BRIDGE || fileURLToPath(new URL('../../../bridge/bridge.js', import.meta.url));
     if (!existsSync(script)) throw new BridgeError('PI_BRIDGE_MISSING', 'Set POT_PI_BRIDGE to the local bridge.js path.');
     const args = [script];

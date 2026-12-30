@@ -113,7 +113,10 @@ export class ModelExecutor {
   }
   private get active() { return this.routesByRole ? [...this.instances.values()] : [this.current]; }
   get pauses() { return this.active.flatMap(b=>b.pauses.map(p=>b.bridge?{...p,bridge:b.bridge}:p)); }
-  get recovering() { return this.active.some(b=>b.recovering); }
+  get recovering() {
+    return this.routesByRole ? Object.values(this.routesByRole).some(route=>route.recovering)
+      : this.current.recovering;
+  }
 
   bindBridges(routes:BridgeRoutes) {
     const instances=new Map<BridgeRoute,ModelBindings>();
@@ -141,7 +144,9 @@ export class ModelExecutor {
   private readonly seen = new IdleCache<string,true>(24*hour);
 
   // Scope only provider cache IDs. Conversation history remains owned by Pot.
-  scopeSession(target:ModelTarget,id?:string) {
+  scopeSession(role:AgentRole,target:ModelTarget,source:string|undefined|(()=>string|undefined)) {
+    if (this.binding(role).selected(role)?.sessionCache===false) return;
+    const id=typeof source==='function' ? source() : source;
     if (!id || !target.bridge) return id;
     const bytes=createHash('sha256').update(JSON.stringify([target.bridge,target.provider,target.model,id])).digest();
     bytes[6]=(bytes[6]!&15)|64;
@@ -222,11 +227,10 @@ export class ModelExecutor {
     target = bindings.assigned(role, target);
     let retryCause: string | undefined;
     const retryLimit = options.outputRetries ?? (role === 'interest' ? this.config.gateOutputRetries : this.config.outputRetries) ?? 1;
-    const selected=bindings.selected(role);
-    if (selected?.tools===false && original.tools?.length)
+    if (!bindings.supportsTools(role) && original.tools?.length)
       throw new BridgeError('DISABLED','Bridge does not support tools.');
-    if (original.cacheSessionId && target.bridge) original={...original,
-      cacheSessionId:selected?.sessionCache===false ? undefined : this.scopeSession(target,original.cacheSessionId)};
+    if (original.cacheSessionId) original={...original,
+      cacheSessionId:this.scopeSession(role,target,original.cacheSessionId)};
     let request = original;
     let outputRetries=0, connectionRetries=0;
     for (let attempt = 1; ; attempt++) {

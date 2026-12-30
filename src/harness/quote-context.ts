@@ -19,7 +19,9 @@ export interface ArchivedQuote extends QuoteExcerpt {
 }
 export type TurnQuote = Omit<ArchivedQuote,'images'> & {triggerId:string};
 type Node = QuoteExcerpt | {ref:string};
-type Chain = Node & {triggerId:string;parents?:Node[];parentsClipped?:true};
+// This flag is local projection metadata, never part of the model input.
+const requiredRef=Symbol('opaque direct quote');
+type Chain = Node & {triggerId:string;parents?:Node[];parentsClipped?:true;[requiredRef]?:true};
 
 const bytes = (value:unknown) => Buffer.byteLength(JSON.stringify(value));
 
@@ -35,8 +37,9 @@ export function missingQuotes(quotes:TurnQuote[], visible:ReadonlyMap<string,str
     const root=project(direct);
     const rest=parents?.map(project);
     // An opaque platform quote has no replyToId in the trigger itself.
-    if ('ref' in root && !unresolved?.has(triggerId) && !rest?.some(row=>'text' in row)) return [];
-    return [{triggerId,...root,parents:rest}];
+    const required='ref' in root && unresolved?.has(triggerId);
+    if ('ref' in root && !required && !rest?.some(row=>'text' in row)) return [];
+    return [{triggerId,...root,parents:rest,...(required && {[requiredRef]:true as const})}];
   });
 }
 
@@ -53,13 +56,16 @@ function fitChain(chain:Chain, limit:number) {
     item.text=boundedText(raw,limit-bytes(item));
     if (!item.text && !item.media.length) return;
   }
-  if (bytes(item)>limit) return;
+  if (bytes(item)>limit) {
+    // The link itself is more important than the truncation marker.
+    return root[requiredRef] && bytes(root)<=limit ? root : undefined;
+  }
   for (const parent of parents??[]) {
     const next=[...(item.parents??[]),parent];
     if (bytes({...item,parents:next})>limit) break;
     item.parents=next;
   }
-  if ('ref' in item && !item.parents?.some(row=>'text' in row)) return;
+  if ('ref' in item && !item[requiredRef] && !item.parents?.some(row=>'text' in row)) return;
   return item;
 }
 

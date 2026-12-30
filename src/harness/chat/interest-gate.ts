@@ -5,7 +5,7 @@ import { recognitionScope } from '../recognition.js';
 import { interestFor } from '../interest-policy.js';
 import { snapshotTurn } from './turn-snapshot.js';
 import type { GroupMemory } from './group-memory.js';
-import { permitted } from '../tools.js';
+import { toolModel, permitted } from '../tools.js';
 import type { Config } from '../contracts.js';
 import type { ContextInput } from '../agents.js';
 import { readDecision } from '../models/output.js';
@@ -80,7 +80,7 @@ export class InterestGate {
       this.ports.gateOnly?.(last.groupId) === undefined && (this.ports.canReply?.(last.groupId) ?? true);
     const suggest = (hints: number[] | undefined, ids: string[]) => {
       if (!hints || !this.ports.profileEnabled?.(last.groupId) ||
-          !permitted(this.policy.tools,last.groupId,'recall_memory',models.mainModelKey)) return;
+          !permitted(this.policy.tools,last.groupId,'recall_memory',toolModel(models))) return;
       for (const i of new Set(hints)) {
         const original = context.triggers.find((m) => m.id === ids[i]);
         if (original) this.ports.profileHint?.(original);

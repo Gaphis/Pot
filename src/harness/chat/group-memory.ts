@@ -4,7 +4,7 @@ import { BridgeError } from '../../shared/errors.js';
 import { isGroup } from '../../shared/channel.js';
 import { maxWaiting, type HarnessPorts } from '../ports.js';
 import type { Scheduler } from '../scheduler.js';
-import { permitted, type ToolPolicy } from '../tools.js';
+import { toolModel, permitted, type ToolPolicy } from '../tools.js';
 
 const minimumBatch=12;
 const maximumWaitMs=2*60*60*1000;
@@ -23,7 +23,7 @@ export class GroupMemory {
   private allowed(group:string) {
     return isGroup(group) && this.ports.gateOnly?.(group) === undefined &&
       (this.ports.canReply?.(group) ?? true) &&
-      permitted(this.policy,group,'recall_memory',this.ports.models.mainModelKey);
+      permitted(this.policy,group,'recall_memory',toolModel(this.ports.models));
   }
 
   get busy() { return this.jobs.size>0; }

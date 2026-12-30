@@ -34,7 +34,7 @@ export function createDrawingModel(engine: DrawingExecutor) {
       generate: async ({ prompt, referenceImage, groupId }, signal,session) => {
         const bindings = binding.acquire(signal);
         const started = performance.now();
-        const id = engine.scopeSession(target,session??engine.session('draw', groupId)),
+        const id = engine.scopeSession('draw',target,()=>session??engine.session('draw', groupId)),
           routing = engine.routing(target, id);
         let usage: UsageEvent['usage'],
           failed = true,

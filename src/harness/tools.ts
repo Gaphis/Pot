@@ -3,8 +3,8 @@ import { z } from 'zod';
 import { BridgeError } from '../shared/errors.js';
 import { maxTurnTools, toolSpecSchema, type ToolSpec, type ToolCall } from '../shared/tool-contract.js';
 import { optionFields,type OptionField,type TurnData } from './turn-data.js';
-import { permitted, type ToolPolicy } from './tool-policy.js';
-export { permitted, toolPolicy, type ToolPolicy } from './tool-policy.js';
+import { permitted, type ToolPolicy, type PolicyModel } from './tool-policy.js';
+export { permitted, toolModel, toolPolicy, type ToolPolicy } from './tool-policy.js';
 import type { Message, Segment } from './contracts.js';
 import type { Progress } from './delegations.js';
 import type { Outcome } from './scheduler.js';
@@ -162,7 +162,7 @@ export class ToolRegistry<A = object> {
 
   names() { return [...this.entries.keys()]; }
 
-  publicTools(policy:ToolPolicy,group:string,model:string) {
+  publicTools(policy:ToolPolicy,group:string,model:PolicyModel) {
     return [...this.entries.values()]
       .filter(entry=>!entry.internal && permitted(policy,group,entry.spec.name,model))
       .map(({spec,title})=>({name:spec.name,title:title??spec.name}));
@@ -184,7 +184,7 @@ export class ToolRegistry<A = object> {
     return choices;
   }
 
-  resolve(input: TurnData, policy: ToolPolicy, model: string | (()=>string), internal=false) {
+  resolve(input: TurnData, policy: ToolPolicy, model: PolicyModel | (()=>PolicyModel), internal=false) {
     // Preserve the grant phase even if a follow-up later adds web evidence
     // to the caller's draft. Registration and policy remain live.
     input={...input};

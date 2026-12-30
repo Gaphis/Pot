@@ -2,7 +2,7 @@ import { hasUserText, unsupportedMediaOnly, mediaType } from '../../shared/conte
 import { BridgeError } from '../../shared/errors.js';
 import { isGroup } from '../../shared/channel.js';
 import { Supplements } from './supplements.js';
-import { permitted } from '../tools.js';
+import { toolModel, permitted } from '../tools.js';
 import type { Config, Message } from '../contracts.js';
 import type { DrawAccess } from '../commands.js';
 import type { Conversations } from './conversations.js';
@@ -352,7 +352,7 @@ export class MessageBatches {
         // allowing later chat and commands through while the image is processed.
         const earlyGate =
           this.ports.inspect &&
-          permitted(this.config.tools,groupId,'inspect_image',this.ports.models.mainModelKey) && (this.ports.detailReady?.() ?? this.ports.models.roleReady('detail')) &&
+          permitted(this.config.tools,groupId,'inspect_image',toolModel(this.ports.models)) && (this.ports.detailReady?.() ?? this.ports.models.roleReady('detail')) &&
           this.ports.gateOnly?.(groupId) === undefined &&
           !messages.some(m=>m.attachments.some(a=>mediaType(a.kind)==='voice')) &&
           messages.some(m=>!m.sticker && hasUserText(m));

@@ -344,6 +344,31 @@ test('model bridge editor discovers plugins, preserves draft settings and routes
   assert.deepEqual(calls.at(-1),['bridge-settings',{revision:1,restart:'fixture'}]);
 });
 
+test('bridge editor rejects drafts from a previous worker and asks before removing retired options',async t=>{
+  page(t);
+  const calls=[];
+  const render=bridgePanel({act:async(name,body)=>{calls.push([name,body]);return false;}});
+  const data={revision:'old',settings:{enabled:['pi'],roles:{},options:{}},roles:['main'],
+    plugins:[{id:'pi',label:'Pi',recovering:true,fields:[{key:'model',label:'模型'}]}],
+    retainedOptions:['retired']};
+  render({bridges:data});
+  const list=$('bridgeList');
+  assert.match(list.textContent,/正在恢复/);
+  assert.match(list.textContent,/已卸载/);
+  list.querySelector('input').oninput();
+  render({bridges:{...data,revision:'new'}});
+  assert.ok($('bridgeSave').disabled);
+  assert.match($('bridgeFeedback').textContent,/已变化/);
+  $('bridgeReset').onclick();
+  const remove=list.querySelectorAll('button.end')[1];
+  const prompt=t.mock.method(globalThis,'confirm',()=>false);
+  await remove.onclick();
+  assert.equal(calls.length,0);
+  prompt.mock.mockImplementation(()=>true);
+  await remove.onclick();
+  assert.deepEqual(calls,[['bridge-settings',{revision:'new',removeOptions:'retired'}]]);
+});
+
 test('Pi network controls preserve draft URLs while polling and show pending restarts',async t=>{
   page(t);
   const calls=[];

@@ -28,7 +28,7 @@ function canonical(value:unknown):unknown {
     .sort(([a],[b])=>a.localeCompare(b)).map(([k,v])=>[k,canonical(v)]));
   return value;
 }
-export type TaskModel=Pick<ModelRouter,'taskStep'|'taskModelKey'|'mainModelKey'|'roleReady'>;
+export type TaskModel=Partial<Pick<ModelRouter,'mainTarget'|'taskTarget'>> & Pick<ModelRouter,'taskStep'|'taskModelKey'|'mainModelKey'|'roleReady'>;
 export interface Mission {goal:string;original:string;type:string}
 
 export async function toolLoop(model:TaskModel,session:string,mission:Mission,previous:string|undefined,

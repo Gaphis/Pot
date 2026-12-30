@@ -685,3 +685,49 @@ test('explicit provider names are bound to the capabilities advertised by Pi and
   assert.ok(webAgent.providerIds().includes('deepseek-search'));
   assert.ok(webAgent.providerIds().includes('pi'));
 });
+
+test('/tool status keeps host features but hides actions unavailable to a text-only main model',async t=>{
+  const cfg=config(),sent=[],requests=[];
+  const target={provider:'deepseek',model:'plain',ready:true,reasoning:'none',images:false,search:false,tools:false};
+  const models=new ModelRouter(cfg,'deepseek',{deepseek:{async complete(req){
+    requests.push([req.role,req.tools?.length??0]);
+    return {text:JSON.stringify(req.role==='interest'?{reply:true,interestScore:10}:{text:'回答'})};
+  }}},undefined,target);
+  const host=new Harness(cfg,{models,output:{async send(r){sent.push(r.segments[0].text);}}});
+  t.after(()=>host.stop());
+  const groupId='qq:123:group:test';
+  host.receive({id:'status',groupId,userId:'alice',text:'/tool status'});
+  await host.flush();
+  assert.match(sent[0],/【可用】.*聊天.*自动复读/);
+  assert.doesNotMatch(sent[0],/【可用】[^\n]*群内 @ 回复/);
+  host.receive({id:'ask',groupId,userId:'alice',text:'问题',mentionedBot:true});
+  await host.flush();
+  assert.deepEqual(requests,[['interest',0],['main',0]]);
+});
+
+test('a drawing model can opt out of session IDs and cache routing telemetry',async()=>{
+  const cfg=config(),calls=[],usage=[];
+  const target={provider:'example',model:'draw',ready:true,reasoning:'none',images:false,search:false,
+    imageGeneration:true,sessionCache:false};
+  const models=new ModelRouter(cfg,'deepseek',{example:{async generate(_model,_prompt,_image,_signal,id){
+    calls.push(id);return {image:Buffer.from('fixture')};
+  }}},e=>usage.push(e),target);
+  const draw=models.drawingProvider();
+  for(const id of [undefined,'provided']) await draw.generate({prompt:'test',groupId:'g'},AbortSignal.timeout(500),id);
+  assert.deepEqual(calls,[undefined,undefined]);
+  assert.deepEqual(usage.map(e=>e.routing),[undefined,undefined]);
+});
+
+test('model names containing slashes cannot inherit another provider’s tool restrictions',async()=>{
+  const {permitted}=await import('../../bin/harness/tool-policy.js');
+  const rule=toolPolicy.parse({byModel:{'openai/gpt-oss-120b':{deny:['draw']},
+    'groq/openai/gpt-oss-120b':{deny:['reply_voice']},
+    'pi/groq/openai/gpt-oss-120b':{deny:['web_research']}}});
+  const legacy={provider:'groq',model:'openai/gpt-oss-120b'};
+  assert.ok(permitted(rule,'g','draw','groq/openai/gpt-oss-120b'));
+  for (const target of [legacy,{...legacy,bridge:'pi'}]){
+    assert.ok(permitted(rule,'g','draw',target));
+    assert.equal(permitted(rule,'g','reply_voice',target),false);
+    assert.equal(permitted(rule,'g','web_research',target),!target.bridge);
+  }
+});

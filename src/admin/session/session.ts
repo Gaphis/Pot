@@ -7,7 +7,7 @@ import { SessionDocuments } from '../../harness/documents/store.js';
 import { downloadDocument } from '../../plugin/qq/images.js';
 import type { HarnessPorts } from '../../harness/ports.js';
 import { StickerLibrary } from '../../harness/stickers/library.js';
-import { permitted } from '../../harness/tool-policy.js';
+import { toolModel, permitted } from '../../harness/tool-policy.js';
 import { sessionDelivery } from './delivery.js';
 import type { Config, Message, OutputAdapter, VoiceProvider } from '../../harness/contracts.js';
 import type { DrawingQueues } from '../../harness/drawings.js';
@@ -91,8 +91,8 @@ export class ChatSession {
         const currentReviewer=images.reviewGuard();
         this.stickers.learn(message,bytes,result,()=>
           currentReviewer() && this.host===host && access.allowedReply(message.groupId) &&
-          permitted(config.tools,message.groupId,'reply_sticker',models.mainModelKey) &&
-          permitted(config.tools,message.groupId,'inspect_image',models.mainModelKey) &&
+          permitted(config.tools,message.groupId,'reply_sticker',toolModel(models)) &&
+          permitted(config.tools,message.groupId,'inspect_image',toolModel(models)) &&
           !this.archive.recalled(message.groupId,message.id),
           (digest,valid)=>host.reviewMedia(message,async signal=>{
             if (valid()) return images.reviewSticker(message,digest,signal,valid);

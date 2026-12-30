@@ -6,7 +6,7 @@ import type { Delegations } from '../delegations.js';
 import type { DrawingQueues } from '../drawings.js';
 import { isImage } from '../image-query.js';
 import type { HarnessPorts, SelectedTurn } from '../ports.js';
-import { permitted, type ToolPolicy } from '../tools.js';
+import { toolModel, permitted, type ToolPolicy } from '../tools.js';
 import { researchMode } from './page-targets.js';
 
 // These flags describe what can be offered. Dispatch still checks live policy.
@@ -19,7 +19,7 @@ export function turnCapabilities(
   const last=triggers.at(-1)!;
   const {models,profiles}=ports;
   const context:Partial<ContextInput>={};
-  const enabled = (name:string) => permitted(policy,last.groupId,name,models.mainModelKey);
+  const enabled = (name:string) => permitted(policy,last.groupId,name,toolModel(models));
   context.historyEnabled = replying && !!ports.archive && isGroup(last.groupId);
   context.fuzzyEnabled = context.historyEnabled && models.roleReady('rag');
   context.profileEnabled = enabled('recall_memory') && ports.profileEnabled?.(last.groupId);
