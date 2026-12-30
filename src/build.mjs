@@ -1,5 +1,6 @@
+import { cp, rm } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, cpSync, readdirSync, renameSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, readdirSync, renameSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 process.chdir(fileURLToPath(new URL('../', import.meta.url)));
@@ -36,19 +37,24 @@ function prepare(dir, dev) {
   const installed = [sdk,agent].map(name=>`${dir}/node_modules/${name}/package.json`);
   if (!existsSync(stamp) || read(stamp) !== lock ||
       installed.some(path=>!existsSync(path)||json(path).version!==version) || process.argv.includes('--ci')) {
-    run('npm', ['ci', '--ignore-scripts', '--no-audit', '--no-fund', '--prefer-offline',
-      dev ? '--include=dev' : '--omit=dev'], { cwd: dir, shell: process.platform === 'win32' });
+    const args = ['ci', '--ignore-scripts', '--no-audit', '--no-fund', '--prefer-offline',
+      dev ? '--include=dev' : '--omit=dev'];
+    // npm.cmd needs a shell. Only fixed build flags enter its command line.
+    if (process.platform === 'win32') run('npm ' + args.join(' '), [], { cwd: dir, shell:true });
+    else run('npm', args, { cwd: dir });
     writeFileSync(stamp, lock);
   }
 }
 
+// Windows Node 24.13 can abort or silently leave stale files in the
+// synchronous recursive fs paths when the checkout contains Unicode.
 const stage = 'tmp/bridge';
 const output = 'bin';
 const check = process.argv.includes('--typecheck');
 prepare(stage, true);
-rmSync(stage + '/src', { force: true, recursive: true });
-for (const part of ['bridge', 'harness', 'admin', 'network', 'shared']) cpSync('src/' + part, stage + '/src/' + part, { recursive: true });
-for (const name of ['onebot11', 'qq', 'comfyui', 'content', 'providers']) cpSync('plugin/' + name, stage + '/src/plugin/' + name, { recursive: true });
+await rm(stage + '/src', { force: true, recursive: true });
+for (const part of ['bridge', 'harness', 'admin', 'network', 'shared']) await cp('src/' + part, stage + '/src/' + part, { recursive: true });
+for (const name of ['onebot11', 'qq', 'comfyui', 'content', 'providers', 'bridge']) await cp('plugin/' + name, stage + '/src/plugin/' + name, { recursive: true });
 // Discover only trusted, compiled plugins. Runtime config cannot import a module.
 const plugins=readdirSync('plugin/content').sort().filter(id=>
   /^[a-z][a-z0-9-]*$/.test(id) && existsSync('plugin/content/'+id+'/index.ts'));
@@ -65,6 +71,7 @@ function contentCatalog(name,entry,variable,type,contract,folder='content') {
     installed.map((id,i)=>"import p"+i+" from './"+id+"/"+entry+".js';").join('\n')+
     '\nexport const '+variable+':readonly '+type+'[]=['+installed.map((_,i)=>'p'+i).join(',')+'];\n');
 }
+contentCatalog('catalog','index','bridgePlugins','BridgePlugin','../../shared/bridge-contract.js','bridge');
 contentCatalog('drawing-catalog','draw','drawingAdapters','DrawingAdapter','../../bridge/provider-plugin.js','providers');
 contentCatalog('search-catalog','search','searchAdapters','SearchAdapter','../../bridge/provider-plugin.js','providers');
 contentCatalog('search-profiles','profile','searchProfiles','SearchProfile','../../shared/search-plugin.js','providers');
@@ -75,17 +82,17 @@ contentCatalog('vision-catalog','vision','visionFactories','VisionFactory','../.
 contentCatalog('speech-catalog','speech','speechAdapters','SpeechAdapter','../../shared/speech-plugin.js');
 copyFileSync('config/tsconfig.json', stage + '/tsconfig.json');
 const compiled=stage+'/compiled';
-if (!check) rmSync(compiled,{recursive:true,force:true});
+if (!check) await rm(compiled,{recursive:true,force:true});
 run(process.execPath, [stage + '/node_modules/typescript/bin/tsc', '-p', stage, ...(check ? ['--noEmit'] : ['--outDir',compiled])]);
 if (!check) {
-  cpSync('src/admin/web', compiled + '/admin/web', { recursive: true });
-  cpSync('src/bridge/web', compiled + '/bridge/web', { recursive: true });
+  await cp('src/admin/web', compiled + '/admin/web', { recursive: true });
+  await cp('src/bridge/web', compiled + '/bridge/web', { recursive: true });
   copyFileSync('src/bridge/check-deepseek.mjs', compiled + '/bridge/check-deepseek.mjs');
   prepare(output, false);
   // Replace generated directories only after successful compilation. Never
   // merge removed workers, plugin entrypoints or web assets into a new build.
   const backup=stage+'/previous';
-  rmSync(backup,{recursive:true,force:true});
+  await rm(backup,{recursive:true,force:true});
   mkdirSync(backup);
   const moved=[];
   const move=(from,to)=>{ renameSync(from,to); moved.push([from,to]); };
@@ -99,7 +106,7 @@ if (!check) {
     for (const [from,to] of moved.reverse()) renameSync(to,from);
     throw error;
   }
-  rmSync(backup,{recursive:true,force:true});
+  await rm(backup,{recursive:true,force:true});
   const { initLocalConfig } = await import('../bin/harness/config.js');
   initLocalConfig('config');
 }

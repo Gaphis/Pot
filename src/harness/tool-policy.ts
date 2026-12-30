@@ -22,8 +22,15 @@ export const toolPolicy = z.strictObject({
   byModel: z.record(z.string().min(1).max(512), rule).default({}),
 }).prefault({});
 export type ToolPolicy = z.infer<typeof toolPolicy>;
+// Keep existing provider/model restrictions when a bridge-qualified route
+// is added. A scoped rule may narrow access but cannot undo an older deny.
+export function modelRules(policy:ToolPolicy,model:string) {
+  const split=model.indexOf('/');
+  return [policy.byModel[model],split>=0 && model.includes('/',split+1)
+    ? policy.byModel[model.slice(split+1)] : undefined];
+}
 export function permitted(policy: ToolPolicy, group: string, name: string, model?: string) {
   if ((name==='profile_lookup' || name==='profile_read') && !permitted(policy,group,'recall_memory',model)) return false;
-  const rules = [policy.byGroup[group], model ? policy.byModel[model] : undefined];
+  const rules = [policy.byGroup[group], ...(model ? modelRules(policy,model) : [])];
   return !policy.disabled.includes(name) && rules.every(r => !r?.deny?.includes(name) && (!r?.allow || r.allow.includes(name)));
 }

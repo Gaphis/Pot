@@ -58,6 +58,7 @@ export class Controller {
   private readonly tools: ToolSettings;
   private readonly content?:ControllerOptions['content'];
   private readonly features?:ControllerOptions['features'];
+  private readonly piNetwork?:ControllerOptions['piNetwork'];
   private readonly configEditable: boolean;
   private readonly models: ModelRouter;
   private readonly stopWatchingModels:()=>void;
@@ -76,6 +77,8 @@ export class Controller {
     const {
       config,
       configFile,
+      piNetwork,
+      bridges,
       file,
       models,
       allowSend,
@@ -103,6 +106,7 @@ export class Controller {
     this.images = images;
     this.content=content;
     this.features=features;
+    this.piNetwork=piNetwork;
     this.contexts = contexts;
     this.access = new ConversationAccess(join(dir, 'qq-bot.local.json'), {
       allowSend,
@@ -161,10 +165,10 @@ export class Controller {
       schedules: this.schedules,
       research: this.research,
     });
-    this.stopWatchingModels=models.onAvailability(({provider,model,code,retryInMs})=>{
+    this.stopWatchingModels=models.onAvailability(({bridge,provider,model,code,retryInMs})=>{
       if (this.closing) return;
       this.chat.sync();
-      events.record('log',retryInMs ? 'error' : 'system',provider+(model?'/'+model:'')+' · '+code+
+      events.record('log',retryInMs ? 'error' : 'system',(bridge?bridge+'/':'')+provider+(model?'/'+model:'')+' · '+code+
         (retryInMs ? ' · 暂停 '+Math.ceil(retryInMs/1000)+' 秒，之后按需再试。' : ' · 等待下次请求验证恢复。'));
     });
     const link: TransportContext = {
@@ -188,6 +192,11 @@ export class Controller {
     this.handlers = new Map<string, Action>(
       Object.entries({
         ...connectionActions(link, this.qq, this.onebot),
+        ...(bridges && {'bridge-settings':(body:unknown,deadline?:number)=>bridges.change(body,deadline)}),
+        ...(piNetwork && {'pi-network':(body:unknown)=>{
+          piNetwork.save(body);
+          events.record('log','system','已保存 Pi 网络配置。');
+        }}),
         ...drawingActions(this.drawings, this.drawTokens, events),
         ...personalityActions(this.personality, this.members, connection, this.access, events),
         ...profile.actions,
@@ -249,17 +258,14 @@ export class Controller {
       : '无法建立 Pi 连接，请检查本地安装和模型配置，修复后重启机器人。');
   }
 
-  bridgeStatus(connected: boolean, web?: WebLookup) {
+  bridgeStatus(connected: boolean, web?: WebLookup, id='pi') {
     this.research.web = web;
     this.chat.sync();
     this.events.record(
       'log',
-      connected && this.models.ready ? 'system' : 'error',
-      !connected
-        ? 'Pi 子进程已退出，暂停模型调用并自动重启。'
-        : this.models.ready
-          ? 'Pi 子进程已恢复，已重新核对模型和会话权限。'
-          : 'Pi 已重新连接，请检查模型配置与登录状态。',
+      connected ? 'system' : 'error',
+      id==='routes' ? '模型桥分配已更新。' : (id==='pi'?'Pi':id) +
+        (connected ? ' 模型桥已重新连接，已核对角色和会话权限。' : ' 模型桥已断开，受影响的角色暂不可用。'),
     );
   }
 
@@ -295,6 +301,7 @@ export class Controller {
   snapshot(includeMembers = true, cursor?:PollCursor,includePlugins=includeMembers) {
     return projectState({
       events:this.events,config:this.config,connection:this.connection,access:this.access,chat:this.chat,
+      piNetwork:this.piNetwork,
       schedules:this.schedules,contexts:this.contexts,interest:this.interest,tools:this.tools,content:this.content,features:this.features,meter:this.meter,
       personality:this.personality,configEditable:this.configEditable,onebot:this.onebot,qq:this.qq,models:this.models,
       members:this.members,images:this.images,research:this.research,drawTokens:this.drawTokens,drawings:this.drawings,

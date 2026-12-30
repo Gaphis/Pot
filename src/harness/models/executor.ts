@@ -1,12 +1,12 @@
 import { currentTurnId } from '../turn.js';
-import { TruncatedCompletion } from '../codex-history.js';
+import { TruncatedCompletion, type BridgeRoutes, type BridgeRoute } from '../../shared/bridge-contract.js';
 import { IdleCache, hour } from '../../shared/idle-cache.js';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { connectionDelay } from './failures.js';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { BridgeError, type TransportFailure } from '../../shared/errors.js';
 import { GateOutputError, gateIssues, type GateIssue } from '../../shared/model-diagnostics.js';
-import type { PiSelection, AgentRole } from '../../shared/model-contract.js';
+import { agentRole, targetFor, type BridgeSelection, type AgentRole } from '../../shared/model-contract.js';
 import type { Config, ModelRequest, ModelResult, ModelTarget } from '../contracts.js';
 import { ModelBindings, type AvailabilityChange, type Providers } from './bindings.js';
 export type { Providers };
@@ -89,24 +89,69 @@ export class ModelExecutor {
   readonly config: Config;
   readonly routes: Config['profiles'][string];
   private current: ModelBindings;
+  private routesByRole?: BridgeRoutes;
+  private instances=new Map<BridgeRoute,ModelBindings>();
   private readonly stateObservers = new Set<(state: AvailabilityChange) => void>();
   private readonly providerChanged = (source:ModelBindings, state: AvailabilityChange) => {
-    if (source===this.current) for (const observer of this.stateObservers) observer(state);
+    if (this.instances.size ? !this.active.includes(source) : source!==this.current) return;
+    for (const observer of this.stateObservers) observer(source.bridge ? {...state,bridge:source.bridge} : state);
   };
 
   onAvailability(observer:(state:AvailabilityChange)=>void) {
     this.stateObservers.add(observer);
     return ()=>{this.stateObservers.delete(observer);};
   }
-  get bindings() { return this.current; }
+  get bindings() { return this.binding('main'); }
+  binding(role:AgentRole) {
+    return this.routesByRole ? this.instances.get(this.routesByRole[role])! : this.current;
+  }
+  get targets() {
+    if (!this.routesByRole) return this.current.targets;
+    const merged={} as NonNullable<ModelBindings['targets']>;
+    for (const role of agentRole.options) Object.assign(merged,{[role]:this.binding(role).selected(role)});
+    return merged;
+  }
+  private get active() { return this.routesByRole ? [...this.instances.values()] : [this.current]; }
+  get pauses() { return this.active.flatMap(b=>b.pauses.map(p=>b.bridge?{...p,bridge:b.bridge}:p)); }
+  get recovering() { return this.active.some(b=>b.recovering); }
+
+  bindBridges(routes:BridgeRoutes) {
+    const instances=new Map<BridgeRoute,ModelBindings>();
+    for (const route of new Set(Object.values(routes))) {
+      let binding=this.instances.get(route);
+      if (!binding) {
+        const providers:Providers={};
+        for (const role of agentRole.options) {
+          const target=targetFor(route.selection,role);
+          if (route.connection && target.ready) providers[target.provider]=route.connection;
+        }
+        binding=new ModelBindings(this.routes,providers,route.selection,this.providerChanged,route.id);
+      }
+      instances.set(route,binding);
+    }
+    for (const [route,old] of this.instances) if (!instances.has(route)) old.retire();
+    this.current.retire();
+    this.instances=instances;
+    this.routesByRole=routes;
+  }
   private readonly observers = new Set<(event: UsageEvent) => void>();
   // Roles without a timeline can still reuse routing. Only the opaque UUID
-  // goes to Pi. Drop inactive entries after one day.
+  // goes to the bridge. Drop inactive entries after one day.
   private readonly sessions = new IdleCache<string,string>(24*hour);
   private readonly seen = new IdleCache<string,true>(24*hour);
 
+  // Scope only provider cache IDs. Conversation history remains owned by Pot.
+  scopeSession(target:ModelTarget,id?:string) {
+    if (!id || !target.bridge) return id;
+    const bytes=createHash('sha256').update(JSON.stringify([target.bridge,target.provider,target.model,id])).digest();
+    bytes[6]=(bytes[6]!&15)|64;
+    bytes[8]=(bytes[8]!&63)|128;
+    const hex=bytes.subarray(0,16).toString('hex');
+    return [hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join('-');
+  }
+
   routing(target: ModelTarget, id?: string) {
-    if (!id || target.provider !== 'openai-codex') return;
+    if (!id) return;
     const mode = this.seen.peek(id) ? ('reused' as const) : ('first' as const);
     this.seen.set(id,true);
     return mode;
@@ -125,7 +170,7 @@ export class ModelExecutor {
     profile: string,
     providers: Providers,
     log?: (event: UsageEvent) => void,
-    selection?: PiSelection,
+    selection?: BridgeSelection,
     private readonly persistentSession?: (key: string) => string,
   ) {
     const routes = config.profiles[profile];
@@ -137,16 +182,22 @@ export class ModelExecutor {
     if (log) this.onUsage(log);
   }
 
-  refreshPi(selection: PiSelection, providers: Providers) {
+  refreshPi(selection:BridgeSelection,providers:Providers) { this.refresh(selection,providers); }
+
+  refresh(selection: BridgeSelection, providers: Providers) {
+    if (this.routesByRole) throw new Error('Use bindBridges for managed models.');
     const next = new ModelBindings(this.routes, providers, selection, this.providerChanged);
     this.current.retire();
     this.current = next;
   }
 
-  get ready() { return this.current.ready; }
-  availableModels(signal: AbortSignal) { return this.current.availableModels(signal); }
-  roleReady(role: AgentRole) { return this.current.roleReady(role); }
-  assigned(role: AgentRole, fallback: ModelTarget) { return this.current.assigned(role, fallback); }
+  get ready() {
+    return this.routesByRole ? this.binding('main').admitted('main') && this.binding('interest').admitted('interest')
+      : this.current.ready;
+  }
+  availableModels(signal: AbortSignal) { return this.bindings.availableModels(signal); }
+  roleReady(role: AgentRole) { return this.binding(role).roleReady(role); }
+  assigned(role: AgentRole, fallback: ModelTarget) { return this.binding(role).assigned(role, fallback); }
 
   onUsage(observer: (event: UsageEvent) => void) {
     this.observers.add(observer);
@@ -167,10 +218,15 @@ export class ModelExecutor {
     options: RunOptions = {},
   ): Promise<T> {
     const { role, signal } = original;
-    const bindings = this.current;
+    const bindings = this.binding(role);
     target = bindings.assigned(role, target);
     let retryCause: string | undefined;
     const retryLimit = options.outputRetries ?? (role === 'interest' ? this.config.gateOutputRetries : this.config.outputRetries) ?? 1;
+    const selected=bindings.selected(role);
+    if (selected?.tools===false && original.tools?.length)
+      throw new BridgeError('DISABLED','Bridge does not support tools.');
+    if (original.cacheSessionId && target.bridge) original={...original,
+      cacheSessionId:selected?.sessionCache===false ? undefined : this.scopeSession(target,original.cacheSessionId)};
     let request = original;
     let outputRetries=0, connectionRetries=0;
     for (let attempt = 1; ; attempt++) {
@@ -198,7 +254,7 @@ export class ModelExecutor {
         const value = validate(result, outputRetries+1);
         // Preserve validation failures from the original request, but never
         // publish a successful result from a retired binding.
-        if (bindings!==this.current) throw new BridgeError('TOOL_POLICY_CHANGED','Model binding changed.');
+        if (bindings!==this.binding(role)) throw new BridgeError('TOOL_POLICY_CHANGED','Model binding changed.');
         failed = false;
         return value;
       } catch (err) {
@@ -208,7 +264,7 @@ export class ModelExecutor {
           if (err instanceof TruncatedCompletion) historyPrefix=err.historyPrefix;
           // An optional reviewer may use a different model on the same
           // provider. Its outage must not suspend the chat delivery path.
-          if (bindings===this.current && !signal.aborted) {
+          if (bindings===this.binding(role) && !signal.aborted) {
             correctOutput=role!=='outbound' && role!=='personality' &&
               !original.webSearch && outputErrors.has(err.code) && outputRetries < retryLimit;
             if (correctOutput) retryDelayMs=0;
@@ -243,7 +299,7 @@ export class ModelExecutor {
         this.publish(event);
       }
       signal.throwIfAborted();
-      if (bindings !== this.current || !(failure instanceof BridgeError)) throw failure;
+      if (bindings !== this.binding(role) || !(failure instanceof BridgeError)) throw failure;
       if (retryDelayMs===undefined) throw failure;
       if (!correctOutput) {
         // A connection retry preserves the exact prompt, including any prior
@@ -251,7 +307,7 @@ export class ModelExecutor {
         connectionRetries++;
         retryCause=failure.code;
         await sleep(retryDelayMs, undefined, {signal});
-        if (bindings!==this.current) throw failure;
+        if (bindings!==this.binding(role)) throw failure;
         continue;
       }
       // Only an actual truncation warrants reserving extra gate output.

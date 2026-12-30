@@ -7,7 +7,10 @@ export const modelSchema = z.strictObject({
   maxTokens: z.int().min(1).max(8192).default(1024),
 });
 export const target=modelSchema.extend({reasoning:modelSchema.shape.reasoning.unwrap()});
-export type ModelTarget=z.infer<typeof target>;
+export type ModelTarget=z.infer<typeof target> & {bridge?:string};
+export function modelKey(model:Pick<ModelTarget,'bridge'|'provider'|'model'>) {
+  return (model.bridge ? model.bridge+'/' : '')+model.provider+'/'+model.model;
+}
 export const maxFrameBytes = 4 * 1024 * 1024;
 export const maxParallelRequests = 4;
 // Chat, delegated jobs, media preparation and both drawing captions
@@ -32,14 +35,16 @@ export type AgentAssignments=z.infer<typeof agentAssignments>;
 export const inheritFrom:Partial<Record<AgentRole,AgentRole>>={
   compact:'interest',mainCompact:'main',detail:'vision',draw:'main',web:'main',task:'main',personality:'main',outbound:'interest',
 };
-const piTarget = modelSchema.omit({maxTokens:true}).extend({
+export const bridgeTarget = modelSchema.omit({maxTokens:true}).extend({
   reasoning:modelSchema.shape.reasoning.unwrap(),ready:z.boolean(),images:z.boolean(),search:z.boolean(),
   imageGeneration:z.literal(true).optional(),
+  tools:z.boolean().optional(),sessionCache:z.boolean().optional(),audioInput:z.boolean().optional(),
   drawingPlugin:provider.optional(),searchPlugin:provider.optional(),
 });
-export const piSelection=piTarget.extend({agents:z.partialRecord(agentRole,piTarget).optional()});
-export type PiSelection=z.infer<typeof piSelection>;
-export function piTargetFor(selection:PiSelection,role:AgentRole):z.infer<typeof piTarget> {
+export const bridgeSelection=bridgeTarget.extend({agents:z.partialRecord(agentRole,bridgeTarget).optional()});
+export type BridgeTarget=z.infer<typeof bridgeTarget> & {bridge?:string};
+export type BridgeSelection=z.infer<typeof bridgeSelection>;
+export function targetFor(selection:BridgeSelection,role:AgentRole):BridgeTarget {
   const {agents,...defaults}=selection;
   if (role==='stt' && !agents?.stt) return {provider:'unconfigured',model:'unconfigured',
     reasoning:'none',ready:false,images:false,search:false};

@@ -101,7 +101,7 @@ export function usagePanel({ scopeTitle }) {
             ? (row.role === 'interest' ? '仅门控' : label) + ' · ' + scopeTitle(row.gateGroup)
             : label,
         ),
-        element('small', row.provider + ' / ' + row.model),
+        element('small', [row.bridge,row.provider,row.model].filter(Boolean).join(' / ')),
       );
       if (recent && row.turnId) {
         const trace=element('small','轮次 #'+row.turnId.slice(0,8));

@@ -1,10 +1,11 @@
 import { BridgeError, type TransportFailure } from '../../shared/errors.js';
-import { agentRole, piTargetFor, type AgentRole, type PiSelection } from '../../shared/model-contract.js';
+import { agentRole, targetFor, type AgentRole, type BridgeSelection } from '../../shared/model-contract.js';
 import type { Config, ModelProvider, ModelTarget } from '../contracts.js';
 
 export type Providers = Partial<Record<string, ModelProvider>>;
 export interface AvailabilityChange {
   provider: string;
+  bridge?: string;
   model?: string;
   code: string;
   retryInMs: number;
@@ -17,7 +18,7 @@ const rateLimitDelay = (detail?:TransportFailure) => Math.max(15_000,detail?.ret
 // A handshake owns its provider map and its own failure state. Old calls may
 // finish after rotation, but their failures cannot pause a new connection.
 export class ModelBindings {
-  readonly targets?: Readonly<Record<AgentRole,ReturnType<typeof piTargetFor>>>;
+  readonly targets?: Readonly<Record<AgentRole,ReturnType<typeof targetFor>>>;
   private readonly providers: Providers;
   private readonly paused = new Map<string, {
     provider:string;model?:string;code:string;retryAt:number;timer:NodeJS.Timeout;
@@ -36,13 +37,14 @@ export class ModelBindings {
   constructor(
     private readonly routes: Routes,
     providers: Providers,
-    selection?: PiSelection,
+    selection?: BridgeSelection,
     private readonly changed?: (source: ModelBindings, state: AvailabilityChange) => void,
+    readonly bridge?:string,
   ) {
     this.providers = { ...providers };
     if (selection) {
-      const targets = {} as Record<AgentRole,ReturnType<typeof piTargetFor>>;
-      for (const role of agentRole.options) targets[role] = Object.freeze({...piTargetFor(selection,role)});
+      const targets = {} as Record<AgentRole,ReturnType<typeof targetFor>>;
+      for (const role of agentRole.options) targets[role] = Object.freeze({...targetFor(selection,role),...(bridge && {bridge})});
       this.targets = Object.freeze(targets);
     }
   }
@@ -59,7 +61,7 @@ export class ModelBindings {
     const selected = this.selected(role);
     if (!selected) return fallback;
     const {provider, model, reasoning} = selected;
-    return {provider, model, reasoning, maxTokens: fallback.maxTokens};
+    return {provider, model, reasoning, maxTokens: fallback.maxTokens,...(this.bridge && {bridge:this.bridge})};
   }
 
   get recovering() {
@@ -79,6 +81,11 @@ export class ModelBindings {
     return !!provider && provider.ready !== false && !this.pause(id) && (!model || !this.pause(id,model));
   }
 
+  admitted(role:AgentRole) {
+    const target=this.selected(role);
+    return !!target?.ready && this.usable(target.provider);
+  }
+
   get ready() {
     // A model-specific cooldown must not revoke the conversation or suspend
     // unrelated roles. Individual admission remains guarded by roleReady().
@@ -93,6 +100,7 @@ export class ModelBindings {
   roleReady(role: AgentRole) {
     const selected = this.selected(role);
     if (selected) return selected.ready && this.usable(selected.provider,selected.model) &&
+      (role!=='task' || selected.tools!==false) && (role!=='stt' || selected.audioInput!==false) &&
       ((role !== 'vision' && role !== 'detail') || selected.images);
     // Legacy configurations have four routes. Original image requests
     // always use the legacy DeepSeek vision adapter.
@@ -185,25 +193,25 @@ export class ModelBindings {
   }
 }
 
-// Async tools outlive the turn that selected them. A replacement Pi worker
+// Async tools outlive the turn that selected them. A replacement worker
 // can serve a queued task only if the assigned model and capability still match.
-export function bindTool(engine: {readonly bindings:ModelBindings; readonly routes:Routes}, role:'web'|'draw') {
-  const target = engine.bindings.assigned(role, engine.routes.main);
-  const provider = engine.bindings.provider(target.provider);
+export function bindTool(engine: {binding(role:AgentRole):ModelBindings; readonly routes:Routes}, role:'web'|'draw') {
+  const target = engine.binding(role).assigned(role, engine.routes.main);
+  const provider = engine.binding(role).provider(target.provider);
   if (!provider) return;
-  const selected = engine.bindings.selected(role);
+  const selected = engine.binding(role).selected(role);
   const matches = (current:ModelBindings) => {
     const next = current.assigned(role,engine.routes.main);
     const info = current.selected(role);
-    return next.provider === target.provider && next.model === target.model &&
+    return next.bridge === target.bridge && next.provider === target.provider && next.model === target.model &&
       current.provider(next.provider) === provider && next.reasoning === target.reasoning &&
       (role === 'draw' ? !!info?.imageGeneration && selected?.drawingPlugin===info.drawingPlugin :
         selected?.search === info?.search && selected?.searchPlugin===info?.searchPlugin);
   };
-  const available = () => matches(engine.bindings) && engine.bindings.roleReady(role);
+  const available = () => matches(engine.binding(role)) && engine.binding(role).roleReady(role);
   const acquire = (signal:AbortSignal) => {
     signal.throwIfAborted();
-    const current = engine.bindings;
+    const current = engine.binding(role);
     if (!matches(current)) throw new BridgeError('TOOL_POLICY_CHANGED','Tool model changed.');
     current.require(role,target.provider,target.model);
     return current;

@@ -11,6 +11,8 @@ const dir = mkdtempSync(join(tmpdir(), 'pot-lite-'));
 try {
   const file = fileURLToPath(new URL('../../bin/pot-lite.tar.gz', import.meta.url));
   execFileSync('tar', ['-xzf', file, '-C', dir]);
+  for (const file of ['start.cmd','start.ps1','start.sh','start.mjs']) assert.ok(readdirSync(dir).includes(file));
+  assert.match(execFileSync(process.execPath,[join(dir,'start.mjs'),'--help'],{encoding:'utf8'}),/restart/);
   for (const entry of readdirSync(dir,{recursive:true,withFileTypes:true})) {
     if (!entry.isSymbolicLink()) continue;
     const link=join(entry.parentPath,entry.name);
@@ -19,6 +21,9 @@ try {
   const packages = readdirSync(join(dir,'bin/node_modules'),{recursive:true,withFileTypes:true});
   assert.ok(!packages.some(entry => basename(entry.parentPath)==='@napi-rs' && /^canvas(?:-|$)/.test(entry.name)),
     'Lite must not include the optional Canvas renderer or its native binaries');
+  const {bridgePlugins}=await import(pathToFileURL(join(dir,'bin/plugin/bridge/catalog.js')));
+  assert.ok(bridgePlugins.some(plugin=>plugin.id==='pi'));
+  assert.ok(!readdirSync(join(dir,'bin/plugin/bridge/pi')).includes('worker'));
   const {ContentRegistry}=await import(pathToFileURL(join(dir,'bin/harness/content/registry.js')));
   const registry=new ContentRegistry({ready:false});
   assert.deepEqual(registry.choices.image,['pi']);

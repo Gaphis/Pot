@@ -1,3 +1,5 @@
+import { modelKey } from '../../shared/model-contract.js';
+import { modelRules } from '../tool-policy.js';
 import { BridgeError } from '../../shared/errors.js';
 import { GateOutputError } from '../../shared/model-diagnostics.js';
 import { answerSchema, buildContext, type ContextInput } from '../agents.js';
@@ -10,7 +12,7 @@ import { considersReply, requiresAnswer } from '../topic-interest.js';
 import type { ModelExecutor } from './executor.js';
 
 export function createChatModel(
-  engine: Pick<ModelExecutor, 'config' | 'routes' | 'run' | 'ready' | 'session' | 'assigned'>,
+  engine: Pick<ModelExecutor, 'config' | 'routes' | 'run' | 'ready' | 'session' | 'assigned' | 'binding'>,
 ) {
   return async function ask(role: Role, original: ContextInput, signal: AbortSignal, gateGroup?: string, rebuilt=false): Promise<{
     text:string; sourceIds:string[]; answer?:MainAnswer; decision?:ReturnType<typeof readDecision>;
@@ -21,11 +23,11 @@ export function createChatModel(
     const target = engine.assigned(role,engine.routes[role]);
     const mainModel=()=>{
       const main=engine.assigned('main',engine.routes.main);
-      return main.provider+'/'+main.model;
+      return modelKey(main);
     };
     const group=input.triggers[0]?.groupId ?? '';
     const policy=engine.config.tools;
-    const stamp=()=>JSON.stringify([mainModel(),policy.disabled,policy.byGroup[group],policy.byModel[mainModel()],policy.providers]);
+    const stamp=()=>JSON.stringify([mainModel(),policy.disabled,policy.byGroup[group],modelRules(policy,mainModel()),policy.providers]);
     const start=stamp();
     const check=()=>{
       if (start!==stamp()) throw new BridgeError('TOOL_POLICY_CHANGED','Model or tool policy changed.');
@@ -38,7 +40,7 @@ export function createChatModel(
     if (!can('web_research')) input={...input,webEnabled:false,researchEnabled:false,web:undefined};
     if (input.toolFeedback && !can(input.toolFeedback.name))
       throw new BridgeError('TOOL_POLICY_CHANGED','Tool feedback no longer permitted.');
-    const tools = role === 'main'
+    const tools = role === 'main' && engine.binding('main').selected('main')?.tools!==false
       ? (input.tools ?? mainTools).resolve(input,policy,mainModel)
       : undefined;
     const documentOptions=tools && input.documentOptions?.filter(item=>tools.has('document_read') ||

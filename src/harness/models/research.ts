@@ -5,7 +5,7 @@ import { today, type ResearchTools } from '../web.js';
 import type { ModelExecutor } from './executor.js';
 
 export function createResearchModel(
-  engine: Pick<ModelExecutor,'bindings'|'routes'|'session'|'run'>,
+  engine: Pick<ModelExecutor,'binding'|'routes'|'session'|'run'>,
 ) {
   return function researchTools(scope: string): ResearchTools | undefined {
     const binding = bindTool(engine,'web');

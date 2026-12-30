@@ -254,9 +254,9 @@ export function featurePage(client,pi,tools,content) {
       const target=data.agentModels?.[role];
       const row=element('div','','featureRole');
       const copy=element('div','');
-      copy.append(element('b',title),element('small',target?target.model+' · '+target.reasoning:'Pi 未分配'));
+      copy.append(element('b',title),element('small',target?[target.bridge,target.model,target.reasoning].filter(Boolean).join(' · '):'未分配'));
       const edit=element('button','调整','outline');
-      edit.disabled=!data.piWeb;
+      edit.disabled=!data.piWeb || !!target?.bridge && target.bridge!=='pi';
       edit.onclick=()=>adjust(role);
       row.append(copy,edit);
       return row;

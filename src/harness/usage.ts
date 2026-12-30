@@ -26,7 +26,7 @@ const counters = z.object({
 const dimensions = z.object({
   role: agentRole.or(z.literal('mention')), // Read historical usage only.
   task:z.enum(['chat','accepted','finished','full']).optional(),
-  provider: modelSchema.shape.provider, model: z.string().max(200),
+  bridge:modelSchema.shape.provider.optional(), provider: modelSchema.shape.provider, model: z.string().max(200),
   gateGroup: z.string().regex(/^[0-9a-f]{12}$/).optional(),
 });
 const row = dimensions.extend(counters.shape);
@@ -160,7 +160,7 @@ export class UsageMeter {
   record(event: UsageEvent) {
     this.rollDay();
     this.revision++;
-    const { role, task, gateGroup, target: { provider, model }, durationMs, usage, failed } = event;
+    const { role, task, gateGroup, target: { bridge,provider, model }, durationMs, usage, failed } = event;
     this.diagnostics.record(event);
     const delta = measure(usage, failed);
     const attempt=safeAttempt(event.attempt);
@@ -190,9 +190,9 @@ export class UsageMeter {
       delta.prefixResets=Number(event.historyPrefix.matched===0);
     }
     for (const rows of [this.session, this.data.today, this.data.all]) {
-      let item = rows.find(r => r.role === role && r.task===task && r.provider === provider && r.model === model && r.gateGroup === gateGroup);
+      let item = rows.find(r => r.role === role && r.task===task && r.bridge===bridge && r.provider === provider && r.model === model && r.gateGroup === gateGroup);
       if (!item) {
-        item = { role, provider, model, ...(task && {task}), ...(gateGroup && {gateGroup}), ...empty() };
+        item = { role, ...(bridge && {bridge}),provider, model, ...(task && {task}), ...(gateGroup && {gateGroup}), ...empty() };
         rows.push(item);
       }
       increment(item, delta);
@@ -206,7 +206,7 @@ export class UsageMeter {
     const retryCause=safeFailureCode(event.retryCause);
     const transport=safeTransport(event.transport);
     const retryDelayMs=safeRetryDelay(event.retryDelayMs);
-    this.recent.unshift({ turnId:traceId.parse(event.turnId), time: Date.now(), role, task, routing:event.routing, provider, model, gateGroup, durationMs:duration(durationMs),
+    this.recent.unshift({ turnId:traceId.parse(event.turnId), time: Date.now(), role, task, routing:event.routing, ...(bridge && {bridge}),provider, model, gateGroup, durationMs:duration(durationMs),
       ...(failureCode && {failureCode}),...(gateIssue && {gateIssue}),
       ...(retryCause && {retryCause}),
       ...(transport && {transport}),...(retryDelayMs!==undefined && {retryDelayMs}),...(attempt && {attempt}),

@@ -1,5 +1,6 @@
 import type { AvailabilityChange } from './models/bindings.js';
-import type { AgentRole, PiSelection } from '../shared/model-contract.js';
+import { modelKey,type AgentRole,type BridgeSelection } from '../shared/model-contract.js';
+import type { BridgeRoutes } from '../shared/bridge-contract.js';
 import type { ModelTarget } from './contracts.js';
 import { ModelExecutor, type Providers, type UsageEvent } from './models/executor.js';
 import { createOutboundModel } from './models/outbound.js';
@@ -55,7 +56,7 @@ export class ModelRouter {
   }
 
   get agentModels() {
-    return this.engine.bindings.targets;
+    return this.engine.targets;
   }
   onProviderPaused(notify: () => void) {
     return this.onAvailability(state=>{if (state.retryInMs) notify();});
@@ -63,11 +64,10 @@ export class ModelRouter {
   onAvailability(observer:(state:AvailabilityChange)=>void) {
     return this.engine.onAvailability(observer);
   }
-  get memoryRetryAt() { return this.engine.bindings.memoryRetryAt; }
-  get pauses() { return this.engine.bindings.pauses; }
+  get memoryRetryAt() { return this.engine.binding('memory').memoryRetryAt; }
+  get pauses() { return this.engine.pauses; }
   get taskModelKey() {
-    const {provider,model}=this.engine.assigned('task',this.engine.routes.main);
-    return provider+'/'+model;
+    return modelKey(this.engine.assigned('task',this.engine.routes.main));
   }
 
   taskStep(input:Pick<import('./contracts.js').ModelRequest,'signal'|'cacheSessionId'|'system'|'content'|'taskSteps'|'tools'>,
@@ -78,15 +78,14 @@ export class ModelRouter {
   }
 
   get mainModelKey() {
-    const {provider,model}=this.engine.assigned('main',this.engine.routes.main);
-    return provider+'/'+model;
+    return modelKey(this.engine.assigned('main',this.engine.routes.main));
   }
 
   get ready() {
     return this.engine.ready;
   }
   get recovering() {
-    return this.engine.bindings.recovering;
+    return this.engine.recovering;
   }
   visionFor(id:string) {
     return createVisionModel(this.engine,id);
@@ -103,8 +102,12 @@ export class ModelRouter {
   availableModels(signal: AbortSignal) {
     return this.engine.availableModels(signal);
   }
-  refreshPi(selection: PiSelection, providers: Providers) {
-    this.engine.refreshPi(selection, providers);
+  bindBridges(routes:BridgeRoutes) {
+    this.engine.bindBridges(routes);
+  }
+  // Compatibility for pre-registry embedders.
+  refreshPi(selection: BridgeSelection, providers: Providers) {
+    this.engine.refresh(selection,providers);
   }
   onUsage(observer: (event: UsageEvent) => void) {
     this.engine.onUsage(observer);

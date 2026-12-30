@@ -36,6 +36,7 @@ interface StateSources {
   meter: UsageMeter;
   personality?: PersonalityUpdates;
   configEditable: boolean;
+  piNetwork?:import('./pi-network.js').PiNetwork;
   onebot: OneBotConnection;
   qq: QQConnection;
   models: ModelRouter;
@@ -59,6 +60,7 @@ export function projectState(view:StateSources,includeMembers:boolean,cursor?:Po
     detail,
     identity,
     proxy: qqProxy,
+    piNetwork:view.piNetwork?.snapshot(),
     counts: events.counts,
     ...(cursor ? {entryDelta:{base:cursor.version,...events.since(cursor.version)}} : {entries:events.entries}),
     contextWarning: view.contexts?.warning || undefined,

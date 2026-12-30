@@ -1,0 +1,120 @@
+import { $, element } from './dom.js';
+import { roles } from './dashboard.js';
+
+export function bridgePanel({act}) {
+  const form=$('bridgeSettings');
+  const save=$('bridgeSave'), reset=$('bridgeReset'), status=$('bridgeFeedback');
+  let state, draft, revision, dirty=false, busy=false;
+  const restartButtons=[];
+  const label=id=>state.plugins.find(p=>p.id===id)?.label ?? id;
+  function update() {
+    const stale=revision!==state.revision;
+    for (const node of form.querySelectorAll('input,select,.bridgeInstance button')) node.disabled=busy || node.dataset.locked==='true';
+    save.disabled=busy || !dirty || stale;
+    reset.disabled=busy || !dirty;
+    for (const button of restartButtons) button.disabled=dirty || busy;
+    status.textContent=stale ? '模型桥状态已变化，请还原后重新编辑。'
+      : busy ? '正在连接模型桥…'
+      : dirty ? '切换后，受影响角色的在途响应可能被丢弃。'
+      : '默认使用第一项。角色可单独分配，未指定的子角色跟随上级。';
+  }
+  function edit() { dirty=true; update(); }
+  function select(title,value,options,change) {
+    const field=element('label',''), control=element('select','');
+    for (const [id,name] of options) {
+      const option=element('option',name);
+      option.value=id;
+      option.selected=value===id;
+      control.append(option);
+    }
+    control.onchange=()=>{change(control.value);edit();};
+    field.append(element('span',title),control);
+    return field;
+  }
+  async function submit(body) {
+    if (busy) return;
+    busy=true;
+    update();
+    try {
+      if (await act('bridge-settings',{revision,...body},'模型桥已更新')) restore();
+    } finally { busy=false;update(); }
+  }
+  function draw() {
+    restartButtons.length=0;
+    const list=$('bridgeList'), assignments=$('bridgeRoles');
+    list.replaceChildren();
+    for (const plugin of state.plugins) {
+      const key=plugin.id, enabled=draft.enabled.includes(key);
+      const box=element('div','','bridgeInstance');
+      const top=element('div','','cardTitle');
+      const toggle=element('button',enabled?'停用':'启用','outline');
+      toggle.type='button';
+      toggle.dataset.locked=String(enabled && draft.enabled.length===1);
+      toggle.onclick=()=>{
+        if (enabled) {
+          draft.enabled=draft.enabled.filter(id=>id!==key);
+          for (const role of state.roles) if (draft.roles[role]===key) delete draft.roles[role];
+        } else draft.enabled.push(key);
+        edit();draw();
+      };
+      top.append(element('strong',plugin.label),element('span',!enabled?'已停用':plugin.ready?'就绪':'未就绪',
+        enabled && plugin.ready?'positive':'muted'));
+      if (enabled) {
+        const restart=element('button','重启此桥','outline end');
+        restart.type='button';
+        restart.onclick=()=>confirm('只重启 '+plugin.label+'？该桥上的在途请求可能中断。') && submit({restart:key});
+        restartButtons.push(restart);
+        top.append(restart);
+      }
+      if (state.plugins.length>1) top.append(toggle);
+      box.append(top);
+      if (enabled) for (const field of plugin.fields??[]) {
+        const row=element('label',''), input=element('input','');
+        input.maxLength=512;
+        input.value=draft.options[key]?.[field.key]??'';
+        input.placeholder=field.placeholder??'';
+        input.oninput=()=>{(draft.options[key]??={})[field.key]=input.value;edit();};
+        row.append(element('span',field.label),input);
+        box.append(row);
+      }
+      list.append(box);
+    }
+    assignments.replaceChildren();
+    const options=draft.enabled.map(id=>[id,label(id)]);
+    if (options.length>1) {
+      assignments.append(select('默认模型桥',draft.enabled[0],options,id=>{
+        draft.enabled=[id,...draft.enabled.filter(other=>other!==id)];
+        draw();
+      }));
+      for (const role of state.roles) {
+        const parent=state.inheritFrom[role];
+        const hint=parent?'跟随'+roles[parent]:'跟随默认';
+        assignments.append(select(roles[role]??role,draft.roles[role]??'',[['',hint],...options],id=>{
+          if (id) draft.roles[role]=id;
+          else delete draft.roles[role];
+        }));
+      }
+    }
+    $('bridgeActions').hidden=state.plugins.length===1 && !state.plugins[0]?.fields?.length;
+    update();
+  }
+  function restore() {
+    draft=structuredClone(state.settings);
+    revision=state.revision;
+    dirty=false;
+    draw();
+  }
+  reset.onclick=restore;
+  form.onsubmit=event=>{
+    event.preventDefault();
+    if (!save.disabled) return submit({settings:draft});
+  };
+  return data=>{
+    form.hidden=!data.bridges;
+    if (form.hidden) {state=undefined;dirty=false;return;}
+    const changed=!state || state.revision!==data.bridges.revision;
+    state=data.bridges;
+    if (changed && !dirty) restore();
+    else update();
+  };
+}

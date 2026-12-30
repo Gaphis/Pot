@@ -4,6 +4,8 @@ import { webQuery, webFetchTask } from '../shared/web-contract.js';
 import { toolSpecs,taskStep } from '../shared/tool-contract.js';
 import { agentRole, maxFrameBytes, maxImageBatch, modelSchema, provider } from '../shared/model-contract.js';
 export * from '../shared/model-contract.js';
+// Legacy wire names for the independently distributed Pi worker.
+export { bridgeSelection as piSelection, targetFor as piTargetFor, type BridgeSelection as PiSelection } from '../shared/model-contract.js';
 export { mediaMaxAge, mediaMaxHours, maxVoiceBytes } from '../shared/media.js';
 export * from '../shared/web-contract.js';
 export * from '../shared/tool-contract.js';

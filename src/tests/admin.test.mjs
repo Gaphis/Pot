@@ -25,7 +25,8 @@ async function instance(t, extra = [], fixture = false, terminal = false, option
   // Put the sandbox below bin so Node can resolve the locked dependencies
   // without a junction (Windows cannot create a junction to a UNC path).
   const cwd = mkdtempSync(root + 'bin/admin-test-');
-  for (const path of ['start.sh','bin/admin', 'bin/shared', 'bin/network', 'bin/plugin', 'bin/bridge/protocol.js', 'bin/bridge/image-file.js',
+  for (const path of ['start.sh','start.cmd','start.ps1','start.mjs','bin/admin', 'bin/shared', 'bin/network', 'bin/plugin', 'bin/bridge/protocol.js', 'bin/bridge/image-file.js',
+    'bin/bridge/jsonl-bridge.js','bin/bridge/supervisor.js','bin/bridge/transport','bin/bridge/registry.js',
     'bin/package.json', 'bin/harness', 'config/harness.defaults.json']) {
     cpSync(root + path, cwd + '/' + path, { recursive: true });
   }
@@ -197,12 +198,13 @@ test('duplicate startup reuses a live console without building, restarting or sp
   cpSync(root+'src/admin/launch.ts',cwd+'/src/admin/launch.ts');
   writeFileSync(cwd+'/src/build.mjs',"throw new Error('Duplicate launch reached the build');");
   if (process.platform!=='win32') commands.push(['sh',cwd+'/start.sh','--port='+port]);
-  else commands.push([process.execPath,'src/admin/launch.ts','--port='+port]);
+  else commands.push(['cmd.exe','/d','/c','start.cmd','--port='+port],
+    ['powershell.exe','-NoProfile','-NonInteractive','-File',cwd+'/start.ps1','--port',port]);
   for (const [cmd,...args] of commands) {
     const output=execFileSync(cmd,args,{cwd,env:fakeEnv,encoding:'utf8',timeout:5000});
     assert.match(output,/管理台已在运行/);
     assert.ok(output.includes(url));
-    const cli=process.platform==='win32' ? 'node bin/admin/restart.js' : './start.sh restart';
+    const cli=process.platform==='win32' ? '.\\start.cmd restart' : './start.sh restart';
     assert.ok(output.includes(cli+' --port '+port));
     const after=await api('health');
     assert.equal(after.runtime.controlId,before.runtime.controlId);
@@ -274,7 +276,8 @@ test('restart client runs outside the launch terminal and retains the running Pi
   const {cwd,api,url,proc}=await instance(t,[],'key',true);
   const before=await api('health');
   assert.equal(before.modelReady,true);
-  const [command,...args]=process.platform==='win32' ? [process.execPath,cwd+'/bin/admin/restart.js'] : [cwd+'/start.sh','restart'];
+  const [command,...args]=process.platform==='win32'
+    ? ['powershell.exe','-NoProfile','-NonInteractive','-File',cwd+'/start.ps1','restart'] : [cwd+'/start.sh','restart'];
   const message=execFileSync(command,[...args,'--port',new URL(url).port],
     {cwd:root,env:fakeEnv,encoding:'utf8',timeout:8000});
   assert.match(message,/已重启/);
@@ -671,6 +674,64 @@ test('reverse Universal requires a token, confirms identity, disarms on disconne
   login(again, []);
   assert.equal((await until(s=>s.phase==='online')).sending,false);
   await api('disconnect',{});
+});
+
+test('bridge settings only replace the selected bridge, keep the worker and reject stale or unknown targets',async t=>{
+  const {cwd,raw,api}=await instance(t,[],'supervisor',true);
+  const before=await api(), pid=readFileSync(cwd+'/bridge.pid','utf8');
+  const {revision,settings}=before.bridges;
+  assert.equal(before.agentModels.main.bridge,'pi');
+  assert.equal((await raw('bridge-settings',{revision,settings:{...settings,enabled:['missing']}})).status,400);
+  assert.equal((await raw('bridge-settings',{revision,settings:{...settings,roles:{main:'missing'}}})).status,400);
+  const state=await api('bridge-settings',{revision,restart:'pi'});
+  assert.equal(state.instanceId,before.instanceId);
+  assert.equal(state.runtime.controlId,before.runtime.controlId);
+  assert.notEqual(readFileSync(cwd+'/bridge.pid','utf8'),pid);
+  assert.equal(state.modelReady,true);
+  assert.equal((await raw('bridge-settings',{revision,restart:'pi'})).status,400);
+});
+
+test('Pi proxy changes apply at child startup, never to QQ or an existing model process',async t=>{
+  const {cwd,api,raw}=await instance(t,[],'supervisor',true,{prepare(dir) {
+    const capture="import {writeFileSync as save} from 'node:fs';"+
+      "const {HTTP_PROXY,https_proxy,NO_PROXY}=process.env;"+
+      "save(process.argv[1].endsWith('auth-web.js')?'login-env':'model-env',JSON.stringify({HTTP_PROXY,https_proxy,NO_PROXY}));\n";
+    const file=dir+'/local-bridge.mjs';
+    writeFileSync(file,capture+readFileSync(file,'utf8'));
+    writeFileSync(dir+'/auth-web.js',capture+
+      "process.send({port:10000,ticket:globalThis.crypto.randomUUID()});process.on('message',()=>{});");
+  }});
+  const read=file=>JSON.parse(readFileSync(cwd+'/'+file,'utf8'));
+  const original=read('model-env');
+  const before=await api();
+  assert.deepEqual(before.piNetwork,{active:'inherit',saved:'inherit'});
+  const proxy='http://127.0.0.1:7809';
+  for (const invalid of ['ftp://localhost','http://host:0','http://user:private@host','https://host/path','http://host?a']) {
+    const res=await raw('pi-network',{previous:'inherit',proxy:invalid});
+    assert.equal(res.status,400);
+    assert.doesNotMatch(await res.text(),/private/);
+  }
+  const state=await api('pi-network',{previous:'inherit',proxy:proxy+'/'});
+  assert.deepEqual(state.piNetwork,{active:'inherit',saved:proxy});
+  assert.equal(state.proxy,'direct');
+  assert.deepEqual(read('model-env'),original);
+  assert.equal((await raw('pi-network',{previous:'inherit',proxy:'direct'})).status,400);
+  assert.deepEqual(read('config/pi-network.local.json'),{proxy});
+  const {ticket}=await api('pi-session',{});
+  await api('pi-session-close',{ticket});
+  assert.equal(read('login-env').HTTP_PROXY,proxy);
+  assert.equal(read('login-env').https_proxy,proxy);
+  assert.match(read('login-env').NO_PROXY,/127\.0\.0\.1/);
+  assert.equal((await raw('restart',{})).status,202);
+  const active=await newInstance(api,before.instanceId);
+  assert.deepEqual(read('model-env'),read('login-env'));
+  assert.deepEqual((await api()).piNetwork,{active:proxy,saved:proxy});
+  await api('pi-network',{previous:proxy,proxy:'direct'});
+  assert.equal((await raw('restart',{})).status,202);
+  await newInstance(api,active.instanceId);
+  assert.equal(read('model-env').HTTP_PROXY,'');
+  assert.equal(read('model-env').NO_PROXY,'*');
+  assert.equal((await api()).proxy,'direct');
 });
 
 test('QQ network policy overrides inherited proxies without changing the host environment', async t => {

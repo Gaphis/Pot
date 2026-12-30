@@ -4,7 +4,7 @@
 
 ```mermaid
 flowchart TD
-    Shell["start.sh"] --> Host["Host · 保留终端与启动参数"]
+    Shell["start.sh / start.cmd / start.ps1"] --> Host["Host · 保留终端与启动参数"]
     Host --> Control["Web Control · 本机端口"]
     Browser["浏览器 / restart 客户端"] --> Control
     Control --> Supervisor["BotSupervisor"]
@@ -22,7 +22,9 @@ flowchart TD
     Gate --> Models["ModelRouter / ModelExecutor"]
     Main --> Models
     Background --> Models
-    Models --> Pi["Pi Bridge · JSONL"]
+    Models --> Registry["BridgeRegistry · 角色分配"]
+    Registry --> Pi["Pi 插件 · JSONL"]
+    Registry --> Other["其他模型桥 · ModelBridge"]
     Main --> Output["投递前校验 / 可选出站检查"]
     Background --> Output
     Output --> Transport
@@ -67,7 +69,7 @@ flowchart TD
 | 状态 | 归属和有效期 | 故障时的行为 |
 | --- | --- | --- |
 | 管理端口与机器人实例 | Host 保留启动参数，Web Control 持有端口、登录令牌和浏览器会话，Worker 持有机器人会话和数据库 | 优先只替换 Worker。控制代码变化时按[启动说明](admin/runtime/README.md)处理，停止信号不能启动替代进程 |
-| 模型选择与暂停信息 | 每次 Pi 握手生成一份 [ModelBindings](harness/models/bindings.ts) | 旧调用可以结束并计费，不能暂停新连接或在旧连接重试。排队工具执行前复核模型与能力 |
+| 模型选择与暂停信息 | 每次模型桥握手独立生成一份 [ModelBindings](harness/models/bindings.ts) | 旧调用可以结束并计费，不能暂停新连接或在旧连接重试。排队工具执行前复核模型与能力 |
 | 上下文与路由 | 会话、角色及必要时成员分别隔离 | 重连不清空独立的上下文 ID。模型选择、会话 ID、前缀是否命中是三个独立指标 |
 | JSONL 请求 | 一个进程内按请求 ID 配对，单帧上限 4 MiB | 超长行丢弃到换行。能识别 ID 时只失败相应请求，进度通知和取消回执不结束读取循环 |
 | 定时任务 | 按任务记录实际唤醒时间与周期起点 | 读写调度队列异常后等一分钟再唤醒。损坏的时间规则只停止对应任务，不重放结果不明的投递 |

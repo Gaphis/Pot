@@ -9,14 +9,16 @@ import { SourceTextModule } from 'node:vm';
 process.chdir(fileURLToPath(new URL('../../bin/',import.meta.url)));
 const files=['shared','network','harness','bridge','admin','plugin'].flatMap(dir=>
   readdirSync(dir,{recursive:true}).filter(file=>file.endsWith('.js')).map(file=>dir+'/'+file.replaceAll('\\','/')));
+const hostBridge=['bridge/protocol.js','bridge/image-file.js','bridge/jsonl-bridge.js',
+  'bridge/supervisor.js','bridge/transport/jsonl.js','bridge/registry.js'];
 const allowed={
   shared:[],
   network:['shared'],
-  harness:['shared','network','plugin','bridge/protocol.js','bridge/image-file.js'],
-  admin:['shared','network','harness','plugin','bridge/protocol.js','bridge/image-file.js'],
-  bridge:['shared','plugin/content/speech-catalog.js','plugin/content/vision-adapters.js',
+  harness:['shared','network','plugin',...hostBridge],
+  admin:['shared','network','harness','plugin',...hostBridge],
+  bridge:['shared','plugin/bridge/pi/network.js','plugin/content/speech-catalog.js','plugin/content/vision-adapters.js',
     'plugin/providers/drawing-catalog.js','plugin/providers/search-catalog.js'],
-  plugin:['shared','network','harness/content/plugin.js','harness/recognition.js','harness/agents.js',
+  plugin:['shared','network',...hostBridge,'harness/content/plugin.js','harness/recognition.js','harness/agents.js',
     'bridge/gif.js','bridge/protocol.js','bridge/provider-usage.js','bridge/image-file.js'],
 };
 const graph=new Map();
@@ -29,7 +31,10 @@ for (const file of files) {
     if (spec.startsWith('.')) {
       const target=posix.join(posix.dirname(file),spec);
       const dest=target.split('/')[0];
-      assert.ok(layer===dest || allowed[layer].includes(dest) || allowed[layer].includes(target),file+' -> '+target);
+      const worker=/^plugin\/bridge\/[\w-]+\/worker\//;
+      const boundary=worker.test(file)?'bridge':layer;
+      assert.ok(boundary===dest || allowed[boundary].includes(dest) || allowed[boundary].includes(target) ||
+        (boundary==='bridge' && worker.test(target)),file+' -> '+target);
       local.push(target);
     } else if (/^@earendil-works\/pi-(?:ai|coding-agent)\b/.test(spec)) local.push(spec);
   }
@@ -39,7 +44,7 @@ const seen=new Set();
 function host(file,from) {
   if (seen.has(file)) return;
   seen.add(file);
-  assert.ok(graph.has(file) && (!file.startsWith('bridge/') || allowed.harness.includes(file)),from+' -> '+file);
+  assert.ok(graph.has(file) && !/^plugin\/bridge\/[\w-]+\/worker\//.test(file) && (!file.startsWith('bridge/') || allowed.harness.includes(file)),from+' -> '+file);
   for (const next of graph.get(file)) host(next,file);
 }
 for (const file of files) if (/^(admin|harness|shared|network)\//.test(file)) host(file);

@@ -461,12 +461,41 @@
     <section class="stack" data-pages="models" hidden>
       <div class="card modelHead">
         <div><p class="eyebrow">当前主回复模型</p><h2 id="defaultModel">未配置</h2><p class="muted" id="modelProvider"></p></div>
-        <button class="outline" id="piOpen" hidden><i data-i="key"></i>登录与默认模型</button>
+        <button class="outline" id="piOpen" hidden><i data-i="key"></i>Pi 登录与默认模型</button>
       </div>
+      <form class="card" id="bridgeSettings" hidden>
+        <div class="cardTitle"><h2>模型桥</h2></div>
+        <div id="bridgeList"></div>
+        <div id="bridgeRoles"></div>
+        <div class="actions" id="bridgeActions">
+          <button type="submit" class="primary" id="bridgeSave">保存分配</button>
+          <button type="button" class="outline" id="bridgeReset">还原修改</button>
+        </div>
+        <p class="hint" id="bridgeFeedback" role="status"></p>
+      </form>
+      <form class="card" id="piNetwork" hidden>
+        <div class="cardTitle"><h2>Pi Bridge 网络</h2><span class="chip" id="piNetStatus"></span></div>
+        <div class="piNetControls">
+          <div class="switch" role="group" aria-label="Pi 联网方式">
+            <button type="button" id="piInherit">继承设置</button>
+            <button type="button" id="piDirect">直连</button>
+            <button type="button" id="piProxy">指定代理</button>
+          </div>
+          <label class="input" id="piProxyField" hidden><i data-i="link"></i>
+            <input id="piProxyUrl" aria-label="Pi HTTP 或 HTTPS 代理地址" placeholder="http://127.0.0.1:7890"
+              type="url" required maxlength="512" autocomplete="off" spellcheck="false">
+          </label>
+          <button type="submit" class="primary" id="piNetSave">保存设置</button>
+          <button type="button" class="outline" id="piNetReset" hidden>还原修改</button>
+          <button type="button" class="outline" id="piNetRestart" hidden>重启机器人</button>
+        </div>
+        <p class="hint" id="piNetHelp"></p>
+        <p class="hint" role="status" id="piNetResult"></p>
+      </form>
       <div id="roleHome"><div class="card" id="roleCard">
         <div class="cardTitle">
           <h2>各角色模型</h2><span class="chip" id="roleCount"></span>
-          <button class="primary end" id="roleEdit" hidden>编辑分配</button>
+          <button class="primary end" id="roleEdit" hidden>编辑 Pi 模型</button>
           <button class="outline end" id="roleCancel" hidden>退出编辑</button>
         </div>
         <div id="roleList"></div>

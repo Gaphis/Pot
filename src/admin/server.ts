@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import { ControlBuild } from './runtime/control-build.js';
 import { Socket } from 'node:net';
 import { z } from 'zod';
-import { checkConsole, port, values } from './launch.js';
+import { checkConsole, launcher, port, values } from './launch.js';
 import { PiSession } from './pi-session.js';
 import { BotSupervisor } from './runtime/supervisor.js';
 import { importTransferMs, mutationTimeoutMs, Unavailable, type Result } from './runtime/ipc.js';
@@ -15,7 +15,7 @@ delete process.env.POT_CONTROL_HOST_PROTOCOL;
 delete launchEnv.POT_CONTROL_HOST_PROTOCOL;
 delete process.env.DEEPSEEK_API_KEY;
 delete process.env.OPENAI_API_KEY;
-const piSession=values.pi ? new PiSession(launchEnv) : undefined;
+const piSession=values.bridges ? new PiSession(launchEnv) : undefined;
 let authority='';
 let auth:ReturnType<typeof startControlAuth>|undefined;
 let stopping=false;
@@ -164,15 +164,15 @@ const server = createServer({ requestTimeout: importTransferMs, headersTimeout: 
           return json(202,{restarting:true,instanceId,full:true});
         }
         if (!hosted && req.headers['x-pot-full-restart']==='cli')
-          return json(409,{code:'CONTROL_HOST_REQUIRED',error:'当前管理程序未由 Pot Host 托管。请先停止旧版管理服务，再运行 ./start.sh 完整启动 Pot。'});
+          return json(409,{code:'CONTROL_HOST_REQUIRED',error:'当前管理程序未由 Pot Host 托管。请先停止旧版管理服务，再运行 '+launcher+' 完整启动 Pot。'});
         return json(409,{code:'CONTROL_RESTART_REQUIRED',
-          error:'管理程序或通信协议已变化，请在启动目录运行 ./start.sh restart 完整重启 Pot。'});
+          error:'管理程序或通信协议已变化，请在启动目录运行 '+launcher+' restart 完整重启 Pot。'});
       }
       void piSession?.close();
       return json(202,{restarting:true,instanceId});
     }
     if (!admitted) throw new Unavailable();
-    const deadline=importing ? Date.now()+mutationTimeoutMs-2000 : undefined;
+    const deadline=importing || path==='/api/bridge-settings' ? Date.now()+mutationTimeoutMs-2000 : undefined;
     const result=await runtime.request({kind:'post',action:path.slice(5),body,view,deadline});
     if (result.kind==='state' && path==='/api/clear' && body?.channel==='log') runtime.clearLog();
     return respond(result);

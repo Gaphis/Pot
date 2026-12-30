@@ -19,7 +19,8 @@ import {createLabels, $} from '../../bin/admin/web/dom.js';
 import {AdminEvents} from '../../bin/admin/events.js';
 import {createClient} from '../../bin/admin/web/client.js';
 import {messagePanel} from '../../bin/admin/web/messages.js';
-import {piLogin} from '../../bin/admin/web/pi-login.js';
+import {piLogin,piNetworkPanel} from '../../bin/admin/web/pi-login.js';
+import {bridgePanel} from '../../bin/admin/web/bridges.js';
 import {dashboard} from '../../bin/admin/web/dashboard.js';
 import {restartPanel} from '../../bin/admin/web/reboot.js';
 import {showScheduledTasks} from '../../bin/admin/web/schedules.js';
@@ -309,6 +310,73 @@ test('message panel renders nested media, visual evidence and only public HTTP l
   const links=$('messages').querySelectorAll('a');
   assert.equal(links.length,1);
   assert.equal(links[0].getAttribute('rel'),'noopener noreferrer');
+});
+
+test('model bridge editor discovers plugins, preserves draft settings and routes roles without a page reload',async t=>{
+  page(t);
+  const calls=[];
+  let state={revision:0,settings:{enabled:['pi'],roles:{},options:{}},roles:['main','interest'],inheritFrom:{},
+    plugins:[{id:'pi',label:'Pi',ready:true},{id:'fixture',label:'Local',fields:[{key:'model',label:'模型'}]}]};
+  const render=bridgePanel({act:async(name,body)=>{
+    calls.push([name,body]);
+    state={...state,revision:state.revision+1,settings:body.settings??state.settings};
+    render({bridges:state});
+    return true;
+  }});
+  render({bridges:state});
+  const list=$('bridgeList');
+  assert.match(list.textContent,/Local/);
+  list.children[1].querySelector('button').onclick();
+  const field=list.querySelector('input');
+  field.value='fixture-model';
+  field.oninput();
+  render({bridges:state});
+  assert.equal(list.querySelector('input').value,'fixture-model');
+  const interest=$('bridgeRoles').querySelectorAll('select')[2];
+  interest.value='fixture';
+  interest.onchange();
+  await $('bridgeSettings').onsubmit({preventDefault(){}});
+  assert.deepEqual(calls,[['bridge-settings',{revision:0,settings:{
+    enabled:['pi','fixture'],roles:{interest:'fixture'},options:{fixture:{model:'fixture-model'}},
+  }}]]);
+  t.mock.method(globalThis,'confirm',()=>true);
+  await list.querySelectorAll('button.end')[1].onclick();
+  assert.deepEqual(calls.at(-1),['bridge-settings',{revision:1,restart:'fixture'}]);
+});
+
+test('Pi network controls preserve draft URLs while polling and show pending restarts',async t=>{
+  page(t);
+  const calls=[];
+  let current={active:'inherit',saved:'inherit'};
+  const show=()=>render({piNetwork:current});
+  const render=piNetworkPanel({act:async(name,body)=>{
+    calls.push([name,body]);
+    current={...current,saved:body.proxy};
+    show();
+    return true;
+  }});
+  show();
+  assert.equal($('piProxyField').hidden,true);
+  assert.ok($('piNetSave').disabled);
+  $('piProxy').onclick();
+  const url='http://localhost:7890';
+  $('piProxyUrl').value=url;
+  $('piProxyUrl').oninput();
+  show();
+  assert.equal($('piProxyUrl').value,url);
+  await $('piNetwork').onsubmit({preventDefault(){}});
+  assert.deepEqual(calls,[['pi-network',{previous:'inherit',proxy:url}]]);
+  assert.equal($('piNetRestart').hidden,false);
+  current={active:url,saved:url};
+  show();
+  assert.equal($('piNetRestart').hidden,true);
+  $('piDirect').onclick();
+  assert.equal($('piProxyUrl').disabled,true);
+  $('piNetReset').onclick();
+  assert.equal($('piProxyUrl').value,url);
+  $('piInherit').onclick();
+  await $('piNetwork').onsubmit({preventDefault(){}});
+  assert.deepEqual(calls.at(-1),['pi-network',{previous:url,proxy:'inherit'}]);
 });
 
 test('Pi login sends its ticket only to its own local frame and ignores unrelated windows',async t=>{

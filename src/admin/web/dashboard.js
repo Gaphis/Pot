@@ -1,6 +1,6 @@
 import { $, element, number, stamp } from './dom.js';
 
-const roles = {
+export const roles = {
   main:'主回复',interest:'兴趣门控',web:'联网检索',vision:'图片识别',task:'后台任务',stt:'语音转写',
   detail:'原图补查',draw:'绘图',memory:'成员画像',rag:'检索规划',personality:'人设更新',outbound:'出站检查',
   compact:'门控压缩',mainCompact:'主回复压缩',
@@ -65,8 +65,10 @@ export function dashboard(labels, editRole) {
         [element('p','还没有门控记录。收到群聊消息后，这里会显示兴趣分与判断结果。','muted')]));
     }
     $('defaultModel').textContent = state.modelReady ? state.model : '模型未就绪';
-    $('modelProvider').textContent = state.piWeb ? '当前提供商 · ' + state.provider + '　保存模型设置后会重启机器人。'
-      : '当前实例未启用 Pi 登录页。使用 ./start.sh 启动可管理模型。';
+    $('modelProvider').textContent = state.bridges
+      ? '模型桥 · '+state.agentModels?.main?.bridge+'　供应方 · '+state.provider
+      : state.piWeb ? '当前提供商 · ' + state.provider + '　保存模型设置后会重启机器人。'
+      : '当前实例未启用 Pi 登录页。请使用 start.cmd、start.ps1 或 start.sh 启动以管理模型。';
     const targets = state.agentModels ?? {};
     const modelKey = JSON.stringify([state.piWeb,targets]);
     if (modelKey !== lastModels) {
@@ -76,9 +78,9 @@ export function dashboard(labels, editRole) {
       $('roleList').replaceChildren(...(rows.length ? rows.map(([key, target]) => {
         const row = element('div','', 'roleRow');
         const info = element('div','');
-        info.append(element('strong',target.model), element('small', target.provider + ' · ' + target.reasoning));
+        info.append(element('strong',target.model), element('small', [target.bridge,target.provider,target.reasoning].filter(Boolean).join(' · ')));
         row.append(element('b',roles[key] || key),info, element('span',target.ready ? '就绪' : '未就绪', target.ready ? 'positive' : 'muted'));
-        if (state.piWeb && editRole) {
+        if (state.piWeb && editRole && (!target.bridge || target.bridge==='pi')) {
           const edit=element('button','调整','outline');
           edit.setAttribute('aria-label','调整'+(roles[key] || key)+'模型');
           edit.onclick=()=>editRole(key);

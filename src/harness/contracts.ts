@@ -5,8 +5,7 @@ import { localInterest, thresholds } from './interest-policy.js';
 import { toolPolicy } from './tool-policy.js';
 import { maxParallelRequests, target } from '../shared/model-contract.js';
 import { mediaMaxHours } from '../shared/media.js';
-import { type TokenUsage } from '../shared/errors.js';
-import { type WebFetchTask, type WebFetchResult, type WebLink, type WebResult } from '../shared/web-contract.js';
+export type { ModelRequest,ModelProvider,ModelResult } from '../shared/bridge-contract.js';
 
 import { channelId as id, type Message } from '../shared/channel.js';
 export { messageSchema } from '../shared/channel.js';
@@ -16,7 +15,7 @@ export type Trigger = 'command' | 'direct' | 'batch' | 'memory';
 
 const routes = z.strictObject({ main: target, interest: target, rag: target, memory: target });
 export type Role = keyof z.infer<typeof routes>;
-export type ModelTarget = z.infer<typeof target>;
+export type { ModelTarget } from '../shared/model-contract.js';
 const phrase = z.string().trim().min(1).max(64);
 // Older manifests also contained an extracted name and topic list. Keep
 // accepting them on read, but only the static repeater needs a local policy.
@@ -98,56 +97,6 @@ export const configSchema = personaSchema.extend({
   profiles: z.record(z.string(), routes),
 });
 export type Config = z.infer<typeof configSchema>;
-
-export interface ModelRequest {
-  role: Role | 'vision' | 'detail' | 'compact' | 'mainCompact' | 'web' | 'personality' | 'outbound' | 'stt' | 'task';
-  taskSteps?:import('../shared/tool-contract.js').TaskStep[];
-  webSearch?: true;
-  tools?:import('../shared/tool-contract.js').ToolSpec[];
-  onProgress?: () => void;
-  cacheSessionId?:string;
-  // Host-generated boundaries within the serialized, time-scoped messages.
-  historyLayout?: { past: number; linked: number };
-  // Host diagnostic only. Never serialized into the prompt.
-  phase?: 'gate'|'initial'|'followUp'|'scheduled'|'schedule'|'feedback';
-  audioPcm?:Buffer;
-  imagePlugin?:string;
-  previewEdge?:number;
-  region?:import('../shared/vision-input.js').ImageRegion;
-  audioPlugin?:string;
-  imageSha256?: string | string[];
-  // Transient generated image, never serialized into a bridge frame.
-  drawing?:Buffer;
-  system: string;
-  content: string;
-  signal: AbortSignal;
-  timeoutMs: number;
-}
-export interface ModelResult {
-  text: string;
-  toolCall?: import('../shared/tool-contract.js').ToolCall;
-  callId?:string;
-  declaredTools?: string[];
-  // Local comparison only. The provider's reported cache reads remain authoritative.
-  historyPrefix?: {
-    blocks:number; matched?:number; settingsChanged?:boolean;
-    sessionTag?:string; phase?:ModelRequest['phase']; layoutChanged?:boolean;
-    added?:string[]; removed?:string[]; firstDifference?:'instructions'|'headTools'|'history'|'tailTools'|'turn'|'same';
-    toolPlacement?:'head'|'tail'; toolsChanged?:boolean; instructionsChanged?:boolean; tailTools?:boolean;
-  };
-  sources?: WebLink[];
-  samples?: number;
-  usage?: TokenUsage;
-}
-export interface ModelProvider {
-  readonly drawingInput?: boolean;
-  readonly ready?: boolean;
-  webFetch?(task: WebFetchTask, signal: AbortSignal): Promise<WebFetchResult>;
-  search?(query: string, signal: AbortSignal): Promise<WebResult[]>;
-  complete(request: ModelRequest, target: ModelTarget): Promise<ModelResult>;
-  generate?(model:string,prompt:string,original:Buffer|undefined,signal:AbortSignal,sessionId?:string):Promise<{image:Buffer;usage?:TokenUsage}>;
-  listModels?(provider:ModelTarget['provider'],signal:AbortSignal):Promise<string[]>;
-}
 
 export interface Evidence { text: string; sourceIds: string[] }
 export interface MemoryWriter {

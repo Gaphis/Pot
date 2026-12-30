@@ -20,11 +20,14 @@ import { ScheduledTasks } from './scheduled-tasks.js';
 import {resolve,dirname,basename} from 'node:path';
 import { ModelRouter } from './models.js';
 import { PiProvider } from './pi-provider.js';
+import { BridgeRegistry } from '../bridge/registry.js';
+import { bridgePlugins } from '../plugin/bridge/catalog.js';
 import { UsageMeter } from './usage.js';
 import { InMemoryKnowledge, InMemoryMessages } from './services.js';
 
 const { values } = parseArgs({ options: {
   config: { type: 'string' },
+  bridges: { type: 'boolean', default:false },
   profile: { type: 'string', default: 'deepseek' },
   onebot: { type: 'string' },
   'onebot-send': { type: 'boolean', default: false },
@@ -46,7 +49,9 @@ async function run() {
   const enabled = { deepseek: values['enable-deepseek'], openai: values['enable-openai'] };
   const receiveOnly = values.onebot && !values['onebot-send'];
   if (values['onebot-send'] && !values.onebot) throw new BridgeError('ONEBOT_CONFIG', 'Missing OneBot settings.');
-  if (!receiveOnly) {
+  if (values.bridges && (enabled.deepseek || enabled.openai))
+    throw new BridgeError('INVALID_REQUEST','Choose a bridge configuration or legacy provider flags.');
+  if (!receiveOnly && !values.bridges) {
     for (const { provider } of Object.values(targets)) {
       if ((provider!=='deepseek' && provider!=='openai') || !enabled[provider])
         throw new BridgeError('DISABLED', 'Live provider requires explicit opt-in.');
@@ -57,7 +62,9 @@ async function run() {
   const onebot = values.onebot
     ? await (await import('../plugin/onebot11/index.js')).OneBot.load(values.onebot)
     : undefined;
-  const pi = receiveOnly ? undefined : new PiProvider(enabled);
+  const bridges=values.bridges && !receiveOnly
+    ? new BridgeRegistry(bridgePlugins,resolve(dirname(resolve(file)),'bridges.local.json')) : undefined;
+  const pi = receiveOnly || bridges ? undefined : new PiProvider(enabled);
   const meter = new UsageMeter();
   const base = values.onebot && dirname(resolve(values.onebot));
   const destinations = new Set(onebot?.destinations());
@@ -76,6 +83,11 @@ async function run() {
     const models = new ModelRouter(config, profile, {
       deepseek: pi, openai: pi,
     }, event => emit({ type: 'model', ...event }));
+    if (bridges) {
+      await bridges.start();
+      models.bindBridges(bridges.routes());
+      bridges.onChange=routes=>models.bindBridges(routes);
+    }
     models.onUsage(event => meter.record(event));
     const knowledge = new InMemoryKnowledge();
     const path=resolve(dirname(file),'content.local.json');
@@ -189,6 +201,7 @@ async function run() {
     archive?.close();
     await stickers?.close();
     await schedules?.close();
+    await bridges?.close();
     await pi?.close();
   }
 }

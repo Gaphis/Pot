@@ -1,6 +1,8 @@
 import { parseArgs } from 'node:util';
 import { get } from 'node:http';
 
+export const launcher = process.platform==='win32' ? '.\\start.cmd' : './start.sh';
+
 export const { values } = parseArgs({ options: {
   port: { type: 'string', default: '8787' },
   profile: { type: 'string', default: 'deepseek' },
@@ -11,15 +13,18 @@ export const { values } = parseArgs({ options: {
   'enable-deepseek': { type: 'boolean', default: false },
   'enable-openai': { type: 'boolean', default: false },
   pi: { type:'boolean', default:false },
+  bridges: { type:'boolean', default:false },
   settings: { type: 'string' },
 } });
+// Older launchers used --pi to opt into managed models.
+values.bridges ||= values.pi;
 export const port = Number(values.port);
 if (!Number.isInteger(port) || port<0 || port>65535) throw new Error('端口必须在 0 到 65535 之间。');
 
 if (values['qq-private-send'] && values['onebot-send']) throw new Error('Choose a single send mode.');
-if (values.pi && (values['enable-deepseek'] || values['enable-openai'])) throw new Error('Choose --pi or explicit providers.');
-if (!values.pi && !values['enable-deepseek'] && values['qq-search'])
-  throw new Error('--qq-search requires --enable-deepseek or --pi.');
+if (values.bridges && (values['enable-deepseek'] || values['enable-openai'])) throw new Error('Choose --bridges or explicit providers.');
+if (!values.bridges && !values['enable-deepseek'] && values['qq-search'])
+  throw new Error('--qq-search requires --enable-deepseek or --bridges.');
 
 // Also run directly from a source checkout before dependencies are installed.
 // Probe only loopback and never forward proxy settings, credentials or redirects.
@@ -75,9 +80,9 @@ export async function checkConsole(bindFailed=false) {
   if (state==='pot' || state==='outdated' || state==='hosted') {
     console.log('Pot 管理台已在运行 · http://'+address+'/');
     const suffix=port===8787 ? '' : ' --port '+port;
-    const cli=process.platform==='win32' ? 'node bin/admin/restart.js' : './start.sh restart';
+    const cli=launcher+' restart';
     if (state==='hosted') {
-      console.log('重启命令 '+cli+(process.platform==='win32' ? ' --allow-full' : '')+suffix);
+      console.log('重启命令 '+cli+suffix);
       return;
     }
     if (state!=='outdated') console.log('仅重启机器人可用 '+cli+suffix);

@@ -9,6 +9,8 @@ import type { PersonalityRuntime } from './personality.js';
 export interface ControllerOptions {
   config: Config;
   configFile?: string;
+  bridges?:import('../bridge/registry.js').BridgeRegistry;
+  piNetwork?:import('./pi-network.js').PiNetwork;
   file: string;
   models: ModelRouter;
   allowSend: boolean;

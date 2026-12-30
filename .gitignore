@@ -7,6 +7,9 @@
 /.github/workflows/*
 !/.github/workflows/ci.yml
 !/start.sh
+!/start.cmd
+!/start.ps1
+!/start.mjs
 !/src/
 !/plugin/
 !/config/
