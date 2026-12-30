@@ -857,6 +857,10 @@ test('interest settings are validated and persisted without publishing the priva
   const {cwd,api,raw}=await instance(t);
   const state=await api();
   const config=cwd+'/config/harness.json';
+  const interestView=await (await raw('state',undefined,{'X-Pot-View':'interest'})).json();
+  assert.deepEqual(interestView.gateSamples,[]);
+  assert.equal(interestView.featureSettings,undefined);
+  assert.equal(state.gateSamples,undefined);
   const before=JSON.parse(readFileSync(config,'utf8'));
   const previous={proactiveInterestThreshold:8,continuationInterestThreshold:5,directInterestThreshold:5,gateOutputRetries:3};
   const next={proactiveInterestThreshold:9,continuationInterestThreshold:3,directInterestThreshold:7,gateOutputRetries:0};
@@ -872,6 +876,10 @@ test('interest settings are validated and persisted without publishing the priva
   assert.deepEqual(JSON.parse(readFileSync(config,'utf8')),before);
   const result=await api('interest-settings',{previous,next});
   assert.deepEqual(result.interest.values,next);
+  assert.equal(result.featureSettings.timing.values.gateOutputRetries,0);
+  assert.notEqual(result.featureSettings.timing.version,state.featureSettings.timing.version);
+  assert.equal((await raw('feature-settings',{key:'timing',version:state.featureSettings.timing.version,
+    values:state.featureSettings.timing.values})).status,400);
   assert.equal(result.phase,state.phase);
   assert.equal((await api('health')).instanceId,oldId);
   assert.deepEqual(JSON.parse(readFileSync(config,'utf8')),{...before,...next});

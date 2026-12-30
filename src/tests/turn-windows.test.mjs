@@ -170,3 +170,37 @@ test('the same turn survives a deferred window, even if a second speaker runs be
   assert.equal(tasks[0].turnId,tasks[2].turnId);
   assert.notEqual(tasks[0].turnId,tasks[1].turnId);
 });
+
+test('Beijing mention-only hours include a cross-midnight Sunday, skip repeats and never replay suppressed messages',async t=>{
+  const {mentionsOnly,groupRule}=await import('../../bin/harness/interest-policy.js');
+  const {recognitionScope}=await import('../../bin/harness/recognition.js');
+  const scope=recognitionScope(groupId);
+  const window={weekdays:[7],start:'22:00',end:'06:00'};
+  assert.equal(groupRule.safeParse({mentionOnly:{...window,end:'22:00'}}).success,false);
+  const policy={interestGroups:{[scope]:{mentionOnly:window}}};
+  const sunday=Date.parse('2026-12-27T22:00:00+08:00');
+  assert.equal(mentionsOnly(policy,groupId,sunday-1),false);
+  assert.ok(mentionsOnly(policy,groupId,sunday));
+  assert.ok(mentionsOnly(policy,groupId,sunday+7*3600000));
+  assert.equal(mentionsOnly(policy,groupId,sunday+8*3600000),false);
+  assert.equal(mentionsOnly(policy,'qq:42:friend:x',sunday),false);
+  const {host,gates,sent,advance}=setup(t);
+  const before=cfg.interestGroups[scope];
+  cfg.interestGroups[scope]=policy.interestGroups[scope];
+  t.after(()=>{if (before) cfg.interestGroups[scope]=before;else delete cfg.interestGroups[scope];});
+  t.mock.timers.setTime(sunday);
+  for(const item of [msg(1,{text:'同一句'}),msg(2,{userId:'bob',text:'同一句'}),
+    msg(3,{replyToId:'1'}),msg(4,{text:'@机器人',explicit:true})]) assert.equal(host.receive(item).status,'observed');
+  host.receive(at(5));
+  host.receive(msg(6));
+  await advance(3500);
+  assert.deepEqual(gates.map(g=>g.triggerIds),[['5']]);
+  assert.equal(sent.length,1);
+  host.receive(msg(7,{text:'/status'}));
+  await advance(0);
+  assert.equal(sent.length,2);
+  t.mock.timers.setTime(sunday+8*3600000);
+  host.receive(msg(8));
+  await advance(15001);
+  assert.deepEqual(gates.map(g=>g.triggerIds),[['5'],['8']]);
+});

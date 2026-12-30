@@ -46,6 +46,8 @@ export function bridgePanel({act}) {
     list.replaceChildren();
     for (const plugin of state.plugins) {
       const key=plugin.id, enabled=draft.enabled.includes(key);
+      const missing=plugin.failure==='MISSING_PLUGIN';
+      if (missing && !enabled) continue;
       const box=element('div','','bridgeInstance');
       const top=element('div','','cardTitle');
       const toggle=element('button',enabled?'停用':'启用','outline');
@@ -58,9 +60,13 @@ export function bridgePanel({act}) {
         } else draft.enabled.push(key);
         edit();draw();
       };
-      top.append(element('strong',plugin.label),element('span',!enabled?'已停用':plugin.recovering?'正在恢复':plugin.ready?'就绪':'未就绪',
+      const failure={MISSING_PLUGIN:'插件未安装，请停用或重新安装',TIMEOUT:'连接超时',
+        BRIDGE_EXIT:'子进程退出',INVALID_SELECTION:'模型握手失败'}[plugin.failure];
+      const stateLabel=failure ? failure+(plugin.recovering?' · 正在重试':'') :
+        plugin.recovering?'正在恢复':plugin.ready?'就绪':'未就绪';
+      top.append(element('strong',plugin.label),element('span',!enabled?'已停用':stateLabel,
         enabled && plugin.ready?'positive':'muted'));
-      if (enabled) {
+      if (enabled && !missing) {
         const restart=element('button','重启此桥','outline end');
         restart.type='button';
         restart.onclick=()=>confirm('只重启 '+plugin.label+'？该桥上的在途请求可能中断。') && submit({restart:key});
@@ -85,10 +91,10 @@ export function bridgePanel({act}) {
       const row=element('div','','cardTitle');
       const remove=element('button','清除遗留设置','outline end');
       remove.type='button';
-      remove.onclick=()=>confirm('清除已卸载模型桥 '+key+' 的本地设置？清除后无法恢复。') &&
+      remove.onclick=()=>confirm('清除模型桥 '+key+' 的遗留设置？清除后无法恢复。') &&
         submit({removeOptions:key});
       instanceActions.push(remove);
-      row.append(element('strong',key),element('span','已卸载 · 设置已保留','muted'),remove);
+      row.append(element('strong',key),element('span',state.plugins.some(p=>p.id===key && p.failure!=='MISSING_PLUGIN')?'旧版字段已保留':'已卸载 · 设置已保留','muted'),remove);
       box.append(row);
       list.append(box);
     }
@@ -126,8 +132,10 @@ export function bridgePanel({act}) {
     form.hidden=!data.bridges;
     if (form.hidden) {state=undefined;dirty=false;return;}
     const changed=!state || state.revision!==data.bridges.revision;
+    const health=state?.healthRevision!==data.bridges.healthRevision;
     state=data.bridges;
     if (changed && !dirty) restore();
+    else if (health && !changed) draw();
     else update();
   };
 }

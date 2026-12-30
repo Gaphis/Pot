@@ -81,6 +81,7 @@ export function toolStatus(message:Message,config:Config,ports:HarnessPorts,
         if (ports.documents && (!enabled('document_send') || !media('document'))) {add('仅暂存',title);continue;}
         ok=!!ports.documents;break;
       case 'document_send':ok=!!ports.documents && media('document');break;
+      case 'topic_summary': if (!group) continue;ok=!!caps.topicEnabled;break;
       case 'history_exact':case 'history_fuzzy':
         if (!group) continue;
         ok=!!(name==='history_exact'?caps.historyEnabled:caps.fuzzyEnabled);break;

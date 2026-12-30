@@ -298,6 +298,10 @@ export class Controller {
     return this.images.read(digest).catch(() => undefined);
   }
 
+  gateSamples() {
+    return this.events.gateSamples(this.chat.archiveKeys().map(g=>g.scope));
+  }
+
   snapshot(includeMembers = true, cursor?:PollCursor,includePlugins=includeMembers) {
     return projectState({
       events:this.events,config:this.config,connection:this.connection,access:this.access,chat:this.chat,

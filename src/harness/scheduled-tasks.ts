@@ -89,6 +89,7 @@ export class ScheduledTasks {
   private readonly pendingRecall=new Set<string>();
   private targets=new Map<string,string>();
   private runner?:TimedRunner;
+  private agentReady=true;
   private readonly running=new Map<string,{controller:AbortController;scope:string;kind:TimedJob['kind'];done:Promise<void>}>();
   private warning='';
 
@@ -153,7 +154,8 @@ export class ScheduledTasks {
 
   // Only a live adapter supplies target addresses. Models and persisted
   // instructions never choose a conversation, account or recipient.
-  bind(groups:string[],runner?:TimedRunner,reconnecting=false){
+  bind(groups:string[],runner?:TimedRunner,reconnecting=false,agentReady=true){
+    this.agentReady=agentReady;
     this.targets=new Map(groups.map(group=>[hash(group),group]));
     this.runner=runner;
     for(const work of this.running.values())if(!this.targets.has(work.scope))work.controller.abort(reconnecting ? recovering : undefined);
@@ -230,18 +232,40 @@ export class ScheduledTasks {
   }
 
   snapshot(){
-    const rows:{group:string;id:string;kind:string;due:number|null;status:string;last:number|null}[]=[];
+    type Occurrence={at:number;count:number};
+    const rows:{group:string;id:string;kind:string;due:number|null;status:string;last:number|null;upcoming:Occurrence[]}[]=[];
+    const buckets=new Map<string,Occurrence[]>();
+    const now=Date.now();
     if(this.db || existsSync(this.file)){
       try{
-        const recent=this.open().prepare('SELECT id,scope,kind,due,last,status FROM jobs WHERE status<>\'unverified\' AND (due IS NOT NULL OR status=\'needs_confirmation\' OR last>=?) ORDER BY due IS NULL,due,last DESC')
+        const recent=this.open().prepare('SELECT id,scope,kind,due,last,status,rule,scheduled_due FROM jobs WHERE status<>\'unverified\' AND (due IS NOT NULL OR status=\'needs_confirmation\' OR last>=?) ORDER BY due IS NULL,due,last DESC')
           .all(Date.now()-retention) as unknown as Row[];
         for(const row of recent){
           const group=this.targets.get(row.scope);
           if(!group)continue;
-          rows.push({group,id:row.id,kind:row.kind,due:row.due,last:row.last,status:this.status(row)});
+          const status=this.status(row);
+          const upcoming:Occurrence[]=[];
+          const paused=!this.agentReady && row.kind==='agent' && row.due!==null && !this.running.has(row.id);
+          rows.push({group,id:row.id,kind:row.kind,due:row.due,last:row.last,status,upcoming,...(paused && {paused})});
+          if (!row.due || status==='needs_confirmation') continue;
+          const rule=readRule(row.rule);
+          if (!rule) continue;
+          // Retry timestamps are not part of the nominal recurrence.
+          let at:number|null=row.scheduled_due ?? row.due;
+          if (status==='retrying' || at<now) at=nextRun(rule,Math.max(at,now),at);
+          while (at!==null && upcoming.length<3) {
+            const slot=group+'@'+Math.floor(at/60000);
+            const bucket=buckets.get(slot)??[];
+            const occurrence={at,count:1};
+            upcoming.push(occurrence);
+            bucket.push(occurrence);
+            buckets.set(slot,bucket);
+            at=nextRun(rule,at,at);
+          }
         }
       }catch{this.warning='定时任务存储异常，请检查本机文件。';}
     }
+    for (const bucket of buckets.values()) for (const item of bucket) item.count=bucket.length;
     return {rows,warning:this.warning};
   }
 
@@ -389,6 +413,7 @@ export class ScheduledTasks {
   private canStart(row:Row) {
     if(this.running.size>=this.parallel+2 || this.pendingRecall.has(row.scope) || !this.targets.has(row.scope) || this.running.has(row.id))return false;
     if(row.kind==='reminder')return true;
+    if(!this.agentReady)return false;
     // Leave room for clock-only reminders while long searches are in progress.
     const agents=[...this.running.values()].filter(w=>w.kind==='agent');
     return agents.length<this.parallel && agents.every(w=>w.scope!==row.scope);
@@ -476,7 +501,7 @@ export class ScheduledTasks {
   }
 
   private async run(job:TimedJob,signal:AbortSignal,runner:TimedRunner,when:Timing,attempt:number){
-    let status='sent',startedEffect=false,retryable=false;
+    let status='sent',startedEffect=false,retryable=false,retryMs=60000;
     const beginEffect=()=>{signal.throwIfAborted();startedEffect=true;};
     try{
       await runner(job,signal,value=>{
@@ -485,15 +510,19 @@ export class ScheduledTasks {
       },beginEffect);
     }catch(error){
       status=signal.aborted?'cancelled':error instanceof BridgeError && /^[A-Z][A-Z0-9_]{0,63}$/.test(error.code)?error.code:'failed';
+      const detail=error instanceof BridgeError ? error.transport : undefined;
+      const modelFailure=job.kind==='agent' && (status==='NETWORK_ERROR' || status==='PROVIDER_ERROR') &&
+        !!detail?.retryable && ['network','overload','rate_limit','timeout'].includes(detail.kind);
       retryable=!startedEffect && attempt<2 &&
-        (signal.aborted ? signal.reason===recovering : transient.has(status));
+        (signal.aborted ? signal.reason===recovering : transient.has(status) || modelFailure);
+      retryMs=Math.max(retryMs,detail?.retryAfterMs ?? 0);
     }
     try{
       const now=Date.now();
       const next=nextRun(when,now,job.due);
       // Persist retry timing separately so neither restarts nor retries move
       // the interval anchor. Never queue a retry over the next regular run.
-      const retryAt=now+60000;
+      const retryAt=now+retryMs;
       const retry=retryable && (next===null || retryAt<next);
       if (retry) status='retrying';
       const changed=this.open().prepare('UPDATE jobs SET status=?,due=?,retry_count=?,scheduled_due=?,reply=?,expires=? WHERE id=? AND status=?')

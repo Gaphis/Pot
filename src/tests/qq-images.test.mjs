@@ -1,10 +1,11 @@
 import {modelReply} from './tool-fixtures.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, existsSync, mkdtempSync, rmSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setImmediate as tick } from 'node:timers/promises';
+import { ImageSummaries } from '../../bin/admin/image-summaries.js';
 import { ImageCache } from '../../bin/admin/images.js';
 import { Harness } from '../../bin/harness/harness.js';
 import { Controller } from '../../bin/admin/controller.js';
@@ -817,4 +818,21 @@ test('cancelled or permission-denied preparation cannot resume a turn via the ca
   await done;
   assert.ok(tasks.some(e=>e.state==='cancelled'));
   assert.equal(host.messages.get(groupId,'cancel').attachments[0].description,undefined);
+});
+
+test('image summary writes resume after storage recovers without new reads or reviving deleted rows',async t=>{
+  const root=join(workspace(t),'cache');
+  let warnings=0;
+  const data=new ImageSummaries(root,[],60000,()=>warnings++,()=>{});
+  t.after(()=>data.close());
+  const [keep,remove]=['a'.repeat(64),'b'.repeat(64)];
+  await data.put(keep,{summary:'one'});
+  await data.put(remove,{summary:'two'});
+  assert.equal(warnings,1);
+  data.delete(remove);
+  mkdirSync(root);
+  const path=join(root,keep+'.json');
+  for(let i=0;i<100 && !existsSync(path);i++)await new Promise(resolve=>setTimeout(resolve,40));
+  assert.equal(JSON.parse(readFileSync(path,'utf8')).summary,'one');
+  assert.deepEqual(readdirSync(root),[keep+'.json']);
 });

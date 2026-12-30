@@ -8,11 +8,12 @@ import type { DrawAccess } from '../commands.js';
 import type { Conversations } from './conversations.js';
 import type { ImagePreparation } from './image-preparation.js';
 import { maxWaiting, type HarnessPorts, type Prepare, type Turn } from '../ports.js';
+import { mentionsOnly } from '../interest-policy.js';
 import { GroupRepeater, type Pending } from '../repeat.js';
 import { currentTurnId } from '../turn.js';
 import { Scheduler, type Outcome } from '../scheduler.js';
 
-type BatchPorts = Pick<HarnessPorts, 'onSkip' | 'onRepeatFailure' | 'onTask' | 'gateOnly' | 'output' | 'detailReady' | 'inspect' | 'repeatImage' | 'cachedEcho' | 'stickers' | 'models'>;
+type BatchPorts = Pick<HarnessPorts, 'archive' | 'onSkip' | 'onRepeatFailure' | 'onTask' | 'gateOnly' | 'output' | 'detailReady' | 'inspect' | 'repeatImage' | 'cachedEcho' | 'stickers' | 'models'>;
 type Route = (turn: Turn, signal: AbortSignal) => Promise<Outcome>;
 
 interface Window {
@@ -44,7 +45,7 @@ export class MessageBatches {
   constructor(
     private readonly config: Pick<
       Config,
-      'participation' | 'repeat' | 'windowMs' | 'directWindowMs' | 'maxDirectWaitMs' | 'maxWaitMs' | 'maxBatch' | 'recentMessages' | 'scheduling' | 'tools'
+      'interestGroups' | 'participation' | 'repeat' | 'windowMs' | 'directWindowMs' | 'maxDirectWaitMs' | 'maxWaitMs' | 'maxBatch' | 'recentMessages' | 'scheduling' | 'tools'
     >,
     private readonly ports: BatchPorts,
     private readonly history: Pick<Conversations, 'recent' | 'position' | 'messages'>,
@@ -56,7 +57,8 @@ export class MessageBatches {
       if (this.full(group)) this.overloaded(group, items.length);
       else this.enqueue(kind, items, final, true);
     });
-    this.repeater = new GroupRepeater(ports.repeatImage, config.participation?.quiet, config.repeat, ports.cachedEcho);
+    this.repeater = new GroupRepeater(ports.repeatImage, config.participation?.quiet, config.repeat, ports.cachedEcho,
+      ports.archive?.lastRepeat?.bind(ports.archive));
     this.scheduler = new Scheduler((task) => {
       if (
         task.kind === 'batch' &&
@@ -76,9 +78,9 @@ export class MessageBatches {
     this.supplements.flush();
     for (const group of this.windows.keys()) this.flushGroup(group, true);
   }
-  cancel(matches: (group: string) => boolean) {
+  cancel(matches: (group: string) => boolean, reconnecting=false) {
     for (const group of this.reconsider.keys()) if (matches(group)) this.reconsider.delete(group);
-    this.repeater.clear(matches);
+    this.repeater.clear(matches,reconnecting);
     this.supplements.cancel(matches);
     for (const group of this.windows.keys()) if (matches(group)) this.takeWindow(group);
     this.scheduler.cancelAll(matches);
@@ -116,6 +118,10 @@ export class MessageBatches {
   accept(message: Message, prepare?: Prepare, drawAccess?: DrawAccess) {
     const { groupId, userId } = message;
     // Admission limits apply to work, not to deduplication or the input history.
+    if (!message.isSelf && !message.mentionedBot && mentionsOnly(this.config,groupId)) {
+      this.repeater.interrupt(groupId);
+      return {status:'observed'};
+    }
     const direct = message.mentionedBot || message.explicit || !!message.repliesToBot;
     // Already in the conversation and gate history. An opaque recording
     // breaks repeat adjacency but cannot start a turn or reset the timer.
@@ -217,17 +223,19 @@ export class MessageBatches {
         if (!item?.previous) break;
         work.checkedThrough = this.history.position(item.message);
         const groupId = item.message.groupId;
-        if (this.stale(item.message) || this.ports.gateOnly?.(groupId) !== undefined) continue;
+        if (this.stale(item.message) || mentionsOnly(this.config,groupId) || this.ports.gateOnly?.(groupId) !== undefined) continue;
         const previous=item.previous;
         const match = await this.repeater.match(item, signal);
         if (!match || item.previous!==previous || !work.items.includes(item)) continue;
         signal.throwIfAborted();
         if (!this.repeater.cover(match.sources)) continue;
         for (const m of match.sources) this.repeated.add(m);
-        if (match.send && this.ports.gateOnly?.(groupId) === undefined) {
+        if (match.send && !mentionsOnly(this.config,groupId) && this.ports.gateOnly?.(groupId) === undefined) {
           const {reply,previousImages}=match.send;
           try {
-            await this.ports.output.send(reply, signal);
+            await this.ports.output.send(reply, signal,()=>{
+              if (mentionsOnly(this.config,groupId)) throw new BridgeError('QQ_DENIED','Mention-only window.');
+            });
           } catch (error) {
             signal.throwIfAborted();
             if (error instanceof BridgeError && (error.code==='QQ_DENIED' || error.code==='CANCELLED')) throw error;
@@ -268,9 +276,10 @@ export class MessageBatches {
     // An adjacent match may finish while the first image is being analyzed.
     const triggers: Message[] = [];
     let expired = 0;
+    const restricted=mentionsOnly(this.config,groupId);
     for (const { message } of work.items) {
       if (this.stale(message)) expired++;
-      else if (!this.repeated.has(message)) {
+      else if ((!restricted || message.mentionedBot) && !this.repeated.has(message)) {
         triggers.push(message);
         continue;
       }

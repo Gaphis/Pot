@@ -8,7 +8,7 @@ export function createClient(render) {
     fetching = false,
     requestNo = 0,
     loadedView;
-  const currentView = () => ({sessions:'full',plugins:'plugins'})[document.body.dataset.page] ?? 'compact';
+  const currentView = () => ({sessions:'full',plugins:'plugins',interest:'interest'})[document.body.dataset.page] ?? 'compact';
   function health(up) {
     $('offline').hidden = up;
     if (up) $('updated').textContent = '更新于 ' + new Date().toLocaleTimeString('zh-CN', { hour12: false });

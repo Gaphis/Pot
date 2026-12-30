@@ -69,17 +69,32 @@ function fitChain(chain:Chain, limit:number) {
   return item;
 }
 
-// Budget the complete field (including the comma) after required data.
-// Share space between direct quotations before shortening distant parents.
+// Reserve the shortest necessary opaque links first. Their IDs have
+// different lengths, so an equal per-chain quota can lose a link even when
+// all of them fit. Emit in trigger order, regardless of allocation order.
 export function fitQuotes(chains:Chain[], budget:number) {
-  let remaining=budget-Buffer.byteLength(',"archivedQuotes":[]');
-  const kept:Chain[]=[];
-  for (const [i,chain] of chains.entries()) {
-    const slots=chains.length-i;
-    const item=fitChain(chain,Math.floor((remaining-slots+1)/slots));
-    if (!item) continue;
-    kept.push(item);
-    remaining-=bytes(item)+1;
+  const kept=new Map<Chain,Chain>();
+  let remaining=budget-Buffer.byteLength(',"archivedQuotes":[]')+1;
+  const required=chains.flatMap(chain=>chain[requiredRef] && 'ref' in chain
+    ? [{chain,item:{triggerId:chain.triggerId,ref:chain.ref}}] : []);
+  for (const {chain,item} of required.sort((a,b)=>bytes(a.item)-bytes(b.item))) {
+    const size=bytes(item)+1;
+    if (size>remaining) break;
+    kept.set(chain,item);
+    remaining-=size;
   }
-  return kept.length ? kept : undefined;
+  // Give short chains' unused space back to earlier, larger excerpts.
+  for (const fair of [true,false]) {
+    for (const [i,chain] of chains.entries()) {
+      const old=kept.get(chain);
+      if (old===chain || !remaining) continue;
+      const allowance=fair ? Math.floor(remaining/(chains.length-i)) : remaining;
+      const size=old ? bytes(old)+1 : 0;
+      const item=fitChain(chain,allowance+size-1);
+      if (!item || bytes(item)+1<=size) continue;
+      kept.set(chain,item);
+      remaining-=bytes(item)+1-size;
+    }
+  }
+  return kept.size ? chains.flatMap(chain=>kept.get(chain)??[]) : undefined;
 }

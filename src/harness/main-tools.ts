@@ -5,6 +5,7 @@ import type { ToolHost } from './tools/host.js';
 import { registerMention } from './tools/mention.js';
 import { registerSchedule } from './tools/schedule.js';
 import { registerProfile } from './tools/profile.js';
+import { registerTopic } from './tools/topic.js';
 import { registerHistory } from './tools/history.js';
 import { registerSticker } from './tools/sticker.js';
 import { registerVoice } from './tools/voice.js';
@@ -19,6 +20,7 @@ export function createMainTools() {
   const tools=new ToolRegistry<ToolHost>();
   registerSchedule(tools);
   registerHistory(tools);
+  registerTopic(tools);
   registerProfile(tools);
   registerVoice(tools);
   registerMention(tools);

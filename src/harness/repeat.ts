@@ -1,5 +1,5 @@
 import { channelFor } from '../shared/channel.js';
-import { hash } from '../shared/storage.js';
+import { sourceKey } from '../shared/storage.js';
 import { ruleFor,repeatSettings,type RepeatSettings } from './repeat-settings.js';
 import { fingerprint, imageType, qqImageLimit } from '../shared/media.js';
 import type { Message, Reply, Segment } from './contracts.js';
@@ -10,7 +10,7 @@ import { sameRepeatImage } from './repeat-image.js';
 export type Original = (message: Message, signal: AbortSignal) => Promise<Buffer | undefined>;
 export type CachedEcho = (group:string,digest:string) => Promise<Buffer|undefined>;
 export interface Pending { message: Message; previous?: Message }
-interface Echo {caption:string; images:string[]}
+export interface Echo {caption:string; images:string[]}
 interface Match {reply:Reply; previousImages:RepeatedImage[]; echo:Echo}
 
 function caption(m: Message) {
@@ -31,7 +31,8 @@ export class GroupRepeater {
   private readonly rules = new Map<string,ReturnType<typeof ruleFor>>();
 
   constructor(private readonly original?: Original, private readonly quiet: readonly string[] = [],
-      private readonly config:RepeatSettings=repeatSettings.parse({}),private readonly cached?:CachedEcho) {}
+      private readonly config:RepeatSettings=repeatSettings.parse({}),private readonly cached?:CachedEcho,
+      private readonly restore?:(group:string)=>Echo|undefined) {}
 
   private rule(group:string) {
     let rule=this.rules.get(group);
@@ -64,9 +65,11 @@ export class GroupRepeater {
 
   interrupt(groupId: string) { this.last.delete(groupId); }
 
-  clear(matches: (id: string) => boolean) {
+  clear(matches: (id: string) => boolean, reconnecting=false) {
     for (const id of this.rules.keys()) if (matches(id)) {
       this.interrupt(id);
+      // A resumed session keeps delivery state, never adjacency across an outage.
+      if (reconnecting) continue;
       this.lastSent.delete(id);
       this.cooldown.delete(id);
       this.rules.delete(id);
@@ -144,8 +147,9 @@ export class GroupRepeater {
       return digest ? [{id:m.id,digest}] : [];
     });
     const image=segments.find(segment=>segment.type==='image');
-    const echo={caption:hash(text),images:image ? [...new Set([fingerprint(image.data),...previousImages.map(item=>item.digest)])] : []};
-    const sent=this.lastSent.get(message.groupId);
+    const echo={caption:sourceKey(message.groupId,text),images:image ? [...new Set([fingerprint(image.data),...previousImages.map(item=>item.digest)])] : []};
+    // Read the saved fingerprint only for a verified run after a fresh start.
+    const sent=this.lastSent.get(message.groupId) ?? this.restore?.(message.groupId);
     if (sent?.caption===echo.caption) {
       if (!image && !sent.images.length) return {sources};
       if (echo.images.some(digest=>sent.images.includes(digest))) return {sources};

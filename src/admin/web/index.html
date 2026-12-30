@@ -134,6 +134,15 @@
           <small class="hint">首次请求不计入重试。仅重新判断本轮门控，不重复发送消息。</small>
         </label>
         <div id="gateGroup" hidden>
+          <fieldset id="mentionWindow">
+            <label><input type="checkbox" id="mentionOnly"> 指定时段只响应真实 @</label>
+            <div id="mentionTimes" hidden>
+              <div id="mentionDays" aria-label="按开始日选择星期"></div>
+              <div class="actions"><input id="mentionStart" type="time" aria-label="开始时间">
+                至 <input id="mentionEnd" type="time" aria-label="结束时间"><span id="mentionSpan"></span></div>
+              <p class="hint">按北京时间，以开始日为准。暂停主动接话和复读，时段结束后不补发。命令和已接任务照常处理。</p>
+            </div>
+          </fieldset>
           <label for="attentionNote">本群参与规则</label>
           <textarea id="attentionNote" rows="3" maxlength="200" placeholder="例如，讨论动画时可以积极参与，比赛直播期间尽量旁听。"></textarea>
           <small class="hint">仅门控模型可见，最多 200 字。规则影响接话意愿，无法变更权限。</small>
@@ -151,7 +160,7 @@
         <div id="sampleResults" aria-live="polite"></div>
         <h3>按最近群聊试算</h3>
         <p id="gateComparison" aria-live="polite"></p>
-        <p class="hint">仅比较消息流里有评分且允许回复的群聊。沿用当时的意愿和降温分数，新增放行的实际回复未知。全局试算跳过单独设置了对应阈值的群。</p>
+        <p class="hint">每群独立保留最近 50 轮有评分且允许回复的判断，不保存聊天正文。沿用当时的意愿和降温分数，新增放行的实际回复未知。全局试算跳过单独设置了对应阈值的群。</p>
         <p class="hint">群内单纯 @ 或点名只加 1 分，最多 10 分，单轮不叠加。续聊仍按降温后的分数判断。预计下一轮低于门槛时，机器人会自然收尾。</p>
         <p class="hint">先选择应用范围。单群只覆盖你调整过的项目，其余跟随全局。保存后下一轮生效，切换群聊前请先保存或撤销。</p>
       </section>
@@ -173,8 +182,15 @@
       </div>
       <div id="turnTrace" class="cardTitle" hidden>
         <p class="hint" id="turnStats" aria-live="polite"></p>
+        <button id="exportTrace" type="button" class="outline">查看脱敏诊断</button>
         <button id="clearTrace" type="button">查看全部</button>
       </div>
+      <dialog id="tracePreview">
+        <div class="cardTitle"><h2>本轮脱敏诊断</h2><button type="button" id="closeTrace">关闭</button></div>
+        <p class="hint">仅含当前可见的状态和统计。记录不全时无法判断整轮是否成功。请核对后下载，文件仅保存在本机。</p>
+        <pre id="traceJson"></pre>
+        <button type="button" id="downloadTrace" class="primary">下载 JSON</button>
+      </dialog>
       <div id="stream" aria-live="polite">
         <div id="empty">
           <img src="/pot.svg" alt="" width="168" height="116">

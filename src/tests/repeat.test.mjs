@@ -15,6 +15,8 @@ import { idFor,memberKey } from '../../bin/harness/member-id.js';
 import { repeatSettings } from '../../bin/harness/repeat-settings.js';
 import { recognitionScope } from '../../bin/harness/recognition.js';
 import { loadConfig } from '../../bin/harness/config.js';
+import { GroupArchive } from '../../bin/harness/group-archive.js';
+import { messageSchema } from '../../bin/harness/contracts.js';
 import { Harness } from '../../bin/harness/harness.js';
 import { sameRepeatImage } from '../../bin/harness/repeat-image.js';
 import { ModelRouter } from '../../bin/harness/models.js';
@@ -111,6 +113,73 @@ test('last echo distinguishes captions and actual image bytes without using CDN 
   await pair('gif','新配文');
   await pair('back','新配文');
   assert.deepEqual(sent.map(r=>r.replyToId),['firstb','changedb','gifb','backb']);
+});
+
+test('automatic reconnect keeps the last echo but never joins a pair across disconnect',async t=>{
+  const {host,sent}=setup(t);
+  host.receive(post('1','alice','A'));
+  host.receive(post('2','bob','A'));
+  await host.flush();
+  await host.stop(true);
+  host.receive(post('3','carol','A'));
+  await host.flush();
+  host.receive(post('4','dave','A'));
+  await host.flush();
+  assert.deepEqual(sent.map(r=>r.replyToId),['2']);
+  host.receive(post('5','carol','B'));
+  await host.flush();
+  await host.stop(true);
+  host.receive(post('6','dave','B'));
+  await host.flush();
+  assert.equal(sent.length,1);
+  host.receive(post('7','alice','B'));
+  await host.flush();
+  assert.deepEqual(sent.map(r=>r.replyToId),['2','7']);
+});
+
+test('a fresh harness restores only the last confirmed automatic repeat in the same room',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'pot-repeat-'));
+  const sent=[];
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  let n=0;
+  async function run(text,group=groupId,bytes,fail=false) {
+    const archive=new GroupArchive(dir,()=>true,()=>assert.fail('archive failure'));
+    const {host}=setup(t,{archive,repeatImage:async()=>bytes,output:{async send(reply){
+      if (fail) throw Error('no receipt');
+      sent.push([group,text,bytes?.length]);
+      return archive.sent(reply,{id:'delivery'+n});
+    }}});
+    try {
+      for (const user of ['alice','bob']) {
+        const id=String(++n);
+        const m=messageSchema.parse(post(id,user,text,{groupId:group,...(bytes?image(id):{})}));
+        assert.equal(archive.receive(m),true);
+        host.receive(m);
+      }
+      await host.flush();
+      // Ordinary bot responses must neither set nor reset automatic deduplication.
+      archive.sent({groupId:group,replyToId:String(n),sourceIds:[String(n)],
+        segments:[{type:'text',text:'ordinary'}]},{id:'normal'+n});
+    } finally {await host.stop();archive.close();}
+  }
+  await run('A');
+  await run('A');
+  assert.equal(sent.length,1);
+  await run('A','qq:123:group:G2');
+  await run('A','qq:456:group:G1');
+  await run('B',groupId,undefined,true);
+  await run('A');
+  assert.equal(sent.length,3);
+  await run('ordinary');
+  await run('A');
+  await run('A',groupId,png);
+  await run('A',groupId,png);
+  await run('B',groupId,png);
+  await run('B',groupId,gif);
+  assert.deepEqual(sent.slice(3),[
+    [groupId,'ordinary',undefined],[groupId,'A',undefined],[groupId,'A',png.length],
+    [groupId,'B',png.length],[groupId,'B',gif.length],
+  ]);
 });
 
 test('one sender cannot start a repeat, earlier text copies are covered when another member joins', async t => {

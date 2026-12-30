@@ -79,7 +79,10 @@ export function dashboard(labels, editRole) {
         const row = element('div','', 'roleRow');
         const info = element('div','');
         info.append(element('strong',target.model), element('small', [target.bridge,target.provider,target.reasoning].filter(Boolean).join(' · ')));
-        row.append(element('b',roles[key] || key),info, element('span',target.ready ? '就绪' : '未就绪', target.ready ? 'positive' : 'muted'));
+        const unavailable={recovering:'恢复中',paused:'已暂停',offline:'离线',unconfigured:'未配置或未登录',
+          tools:'不支持工具',images:'不支持图片',audio:'不支持音频',drawing:'不支持绘图'};
+        row.append(element('b',roles[key] || key),info,
+          element('span',target.ready ? '就绪' : unavailable[target.reason] ?? '未就绪', target.ready ? 'positive' : 'muted'));
         if (state.piWeb && editRole && (!target.bridge || target.bridge==='pi')) {
           const edit=element('button','调整','outline');
           edit.setAttribute('aria-label','调整'+(roles[key] || key)+'模型');

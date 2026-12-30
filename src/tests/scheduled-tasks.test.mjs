@@ -1088,3 +1088,58 @@ for (const mode of ['unrelated','source','recurring','effect']) test('scheduled 
   assert.equal(attempts,retry?2:1);
   if (recurring) assert.equal(tasks.snapshot().rows[0].due,start+2*due);
 });
+
+test('three-run previews are read-only, scoped to a room and count same-minute collisions',async t=>{
+  const {tasks}=fixture(t);
+  const other='qq:123:group:other';
+  const sent=[];
+  tasks.bind([room,other],async job=>sent.push(job));
+  const id=tasks.invoke(sender(1),create({everyMinutes:5})).id;
+  tasks.invoke(sender(2),create({afterSeconds:310}));
+  tasks.invoke(sender(3,{groupId:other}),create({afterSeconds:300}));
+  const before=tasks.snapshot(),item=before.rows.find(r=>r.id===id);
+  assert.deepEqual(item.upcoming.map(r=>[r.at,r.count]),[[start+300000,2],[start+600000,1],[start+900000,1]]);
+  assert.equal(before.rows.find(r=>r.group===other).upcoming[0].count,1);
+  assert.deepEqual(tasks.snapshot(),before);
+  assert.equal(sent.length,0);
+  t.mock.timers.tick(300000);
+  await tasks.idle();
+  assert.equal(sent.length,2);
+  assert.equal(tasks.snapshot().rows.find(r=>r.id===id).upcoming[0].at,start+600000);
+});
+
+test('offline agents wait for a new binding while authorized reminders still fire',async t=>{
+  const {tasks}=fixture(t);
+  const sent=[];
+  const runner=async task=>{sent.push(task.kind);};
+  tasks.bind([room],runner,false,false);
+  for (const kind of ['agent','reminder']) tasks.invoke(sender(kind),create({afterSeconds:2},kind));
+  t.mock.timers.tick(2000);
+  await tasks.idle();
+  assert.deepEqual(sent,['reminder']);
+  assert.equal(tasks.snapshot().rows.find(r=>r.kind==='agent').paused,true);
+  tasks.bind([room],runner);
+  t.mock.timers.tick(1);
+  await tasks.idle();
+  assert.deepEqual(sent,['reminder','agent']);
+});
+
+for(const [code,kind,retryable] of [['PROVIDER_ERROR','overload',true],['NETWORK_ERROR','network',true],
+  ['PROVIDER_ERROR','rejected',false]]) test('scheduled inference preserves '+kind+' classification across the task queue',async t=>{
+  const {tasks}=fixture(t);
+  let attempts=0;
+  const model={async ask(){
+    attempts++;
+    throw new BridgeError(code,'unavailable',undefined,{kind,retryable,retryAfterMs:90000});
+  }};
+  const host=new Harness(cfg,{models:model,schedules:tasks,output:{send:async()=>assert.fail()}});
+  t.after(()=>host.stop());
+  tasks.bind([room],host.runScheduled.bind(host));
+  tasks.invoke(sender(1),create({afterSeconds:2},'agent'));
+  t.mock.timers.tick(2000);
+  await tasks.idle();
+  const row=tasks.snapshot().rows[0];
+  assert.equal(attempts,1);
+  assert.equal(row.status,retryable?'retrying':code);
+  assert.equal(row.due,retryable?start+92000:null);
+});

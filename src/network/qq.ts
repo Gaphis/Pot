@@ -1,3 +1,4 @@
+import { bridgeEnvironment } from '../shared/bridge-env.js';
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
@@ -48,19 +49,17 @@ export function qqAgent(address: string) {
 
 // For a separately launched protocol process. Leave Pot and the model provider untouched.
 export function protocolEnv(parent: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const env = { ...parent };
-  for (const key of Object.keys(env)) {
-    if (/^(https?|all|no|ws|wss|ftp)_proxy$/i.test(key) || /^npm_config_(https?_)?proxy$/i.test(key)) delete env[key];
-  }
-  delete env.DEEPSEEK_API_KEY;
-  delete env.OPENAI_API_KEY;
-  delete env.ONEBOT_ACCESS_TOKEN;
+  // Protocol clients do not need the model credentials or startup hooks
+  // inherited by Pot. Keep the local desktop/session paths they may need.
+  const env = bridgeEnvironment(parent, [
+    'HOME','USER','USERPROFILE','APPDATA','LOCALAPPDATA','ProgramData','WINDIR',
+    'XDG_CONFIG_HOME','XDG_DATA_HOME','XDG_CACHE_HOME','XDG_RUNTIME_DIR',
+    'DISPLAY','WAYLAND_DISPLAY','XAUTHORITY','DBUS_SESSION_BUS_ADDRESS',
+  ]);
   const bypass = qqProxy === 'direct' ? '*' : 'localhost,127.0.0.1,::1';
   env.NO_PROXY = env.no_proxy = bypass;
   env.NODE_USE_ENV_PROXY = qqProxy === 'direct' ? '0' : '1';
-  if (qqProxy === 'direct') {
-    if (env.NODE_OPTIONS) env.NODE_OPTIONS = env.NODE_OPTIONS.replace(/(^|\s)--use-env-proxy(?=\s|$)/g, ' ').trim();
-  } else {
+  if (qqProxy !== 'direct') {
     for (const key of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY']) env[key] = env[key.toLowerCase()] = qqProxy;
   }
   return env;

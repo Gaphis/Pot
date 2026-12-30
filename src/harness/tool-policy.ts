@@ -39,6 +39,7 @@ export function modelRules(policy:ToolPolicy,model:PolicyModel) {
   return rules;
 }
 export function permitted(policy: ToolPolicy, group: string, name: string, model?: PolicyModel) {
+  if (name==='topic_summary' && !permitted(policy,group,'history_fuzzy',model)) return false;
   if ((name==='profile_lookup' || name==='profile_read') && !permitted(policy,group,'recall_memory',model)) return false;
   const rules = [policy.byGroup[group], ...(model ? modelRules(policy,model) : [])];
   return !policy.disabled.includes(name) && rules.every(r => !r?.deny?.includes(name) && (!r?.allow || r.allow.includes(name)));

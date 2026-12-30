@@ -5,6 +5,7 @@ import { sourceKey } from '../shared/storage.js';
 import { BridgeError } from '../shared/errors.js';
 import type { DocumentSource } from '../shared/documents.js';
 import { toolModel, permitted } from './tool-policy.js';
+import { mentionsOnly } from './interest-policy.js';
 import { reviewedOutput } from './chat/outbound.js';
 import { addressed } from './chat/model-failure.js';
 import { ChatReplies } from './chat/replies.js';
@@ -173,6 +174,7 @@ export class Harness {
   // A disabled model never sees this message. Use the normal queue so a
   // withdrawal, disconnect or permission change can still cancel the notice.
   modelUnavailable(message:Message) {
+    if (!message.mentionedBot && mentionsOnly(this.config,message.groupId)) return;
     const notify=this.ports.notifyModelUnavailable;
     if (!notify || !addressed([message]) || this.scheduler.pendingCount>=maxWaiting) return;
     this.scheduler.enqueue('direct',message.groupId,[message.id],async signal=>{
@@ -263,20 +265,20 @@ export class Harness {
     await this.images.scheduler.idle();
   }
 
-  cancelGroups(matches: (groupId: string) => boolean, preserveDrawings = false) {
+  cancelGroups(matches: (groupId: string) => boolean, reconnecting = false) {
     this.delegations.pages.clear(matches);
-    this.agents.clear(matches,preserveDrawings?'draw':undefined);
+    this.agents.clear(matches,reconnecting?'draw':undefined);
     this.groupMemory.cancel(matches);
     this.ports.documents?.clear(matches);
-    this.batches.cancel(matches);
-    if (!preserveDrawings) this.drawings.cancelGroups(matches);
+    this.batches.cancel(matches,reconnecting);
+    if (!reconnecting) this.drawings.cancelGroups(matches);
     this.images.scheduler.cancelAll(matches);
     this.background.cancelAll(matches);
   }
 
   // A disconnected transport cannot deliver replies. Drop its windows before stopping Pi.
-  async stop(preserveDrawings = false) {
-    this.cancelGroups(() => true, preserveDrawings);
+  async stop(reconnecting = false) {
+    this.cancelGroups(() => true, reconnecting);
     await Promise.all([
       this.scheduler.idle(),
       this.images.scheduler.idle(),

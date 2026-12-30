@@ -211,9 +211,11 @@ test('QQ retries only explicit image format rejections before delivery and prese
 
 test('QQ child environment removes inherited provider keys and inherited proxy credentials',()=>{
   const parent={DEEPSEEK_API_KEY:'fake',OPENAI_API_KEY:'fake',ONEBOT_ACCESS_TOKEN:'fake',
+    GROQ_API_KEY:'fake',EXTRA_PROVIDER:'fake',AWS_SECRET_ACCESS_KEY:'fake',NODE_OPTIONS:'fake',HOME:'/home/demo',
     HTTPS_PROXY:'http://fake@127.0.0.1',npm_config_proxy:'fake',ALL_PROXY:'fake',LANG:'zh_CN'};
   const result=protocolEnv(parent);
   assert.equal(result.LANG,'zh_CN');
+  assert.equal(result.HOME,'/home/demo');
   assert.doesNotMatch(JSON.stringify(result),/fake/);
   assert.equal(parent.OPENAI_API_KEY,'fake');
 });
@@ -404,7 +406,7 @@ test('switching QQ proxy transports a real TLS request through CONNECT then reti
   t.after(()=>rmSync(dir,{recursive:true,force:true}));
   mkdirSync(join(dir,'config'));
   const source=fileURLToPath(new URL('../../bin/',import.meta.url));
-  for(const path of ['package.json','network'])cpSync(join(source,path),join(dir,'bin',path),{recursive:true});
+  for(const path of ['package.json','network','shared'])cpSync(join(source,path),join(dir,'bin',path),{recursive:true});
   symlinkSync(join(source,'node_modules'),join(dir,'bin/node_modules'),'junction');
   const network=await import(pathToFileURL(join(dir,'bin/network/qq.js')).href);
   const proxy=createServer();

@@ -15,7 +15,7 @@ export function showScheduledTasks(state, { scopeTitle }) {
     '待执行 ' + count + ' · 执行中 ' + rows.filter((row) => row.status === 'running').length;
   $('scheduleNote').textContent =
     warning ||
-    (!state.sending
+    (rows.some(row=>row.paused) ? '主模型不可用时会暂停新的推理任务，已授权会话的文字提醒照常发送。' : !state.sending
       ? '等待会话开启回复。'
       : state.official
         ? 'QQ 主动推送可能受限。关闭回复会暂停任务，关闭读取会清除该会话的任务。'
@@ -30,6 +30,7 @@ export function showScheduledTasks(state, { scopeTitle }) {
     interrupted: '上次中断',
     failed: '执行失败',
   };
+  const expanded=new Set(Array.from($('scheduleRows').querySelectorAll('details[open]'),item=>item.dataset.job));
   $('scheduleRows').replaceChildren(
     ...rows.map((row) => {
       const line = element('div', '', 'drawItem');
@@ -39,14 +40,27 @@ export function showScheduledTasks(state, { scopeTitle }) {
       detail.append(
         element(
           'small',
-          (status[row.status] || '未成功 · ' + row.status) +
+          (row.paused?'等待主模型恢复 · ':'') + (status[row.status] || '未成功 · ' + row.status) +
             (row.due
-              ? ' · 下次 ' + scheduledTime.format(row.due)
+              ? (row.status==='retrying'?' · 重试 ':' · 下次 ') + scheduledTime.format(row.due)
               : row.last
                 ? ' · ' + scheduledTime.format(row.last)
                 : ''),
         ),
       );
+      if (row.upcoming?.length) {
+        const preview=element('details','','schedulePreview');
+        preview.dataset.job=row.id;
+        preview.open=expanded.has(row.id);
+        const overlaps=row.upcoming.filter(item=>item.count>1);
+        preview.append(element('summary','计划时间 · 北京时间'+(overlaps.length?' · 同一分钟有多项任务':'')));
+        for (const {at,count} of row.upcoming) {
+          const point=element('small',scheduledTime.format(at));
+          if (count>1) point.append(element('span','同会话共 '+count+' 项','chip'));
+          preview.append(point);
+        }
+        detail.append(preview);
+      }
       line.append(detail);
       return line;
     }),

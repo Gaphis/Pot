@@ -1256,7 +1256,7 @@ test('the functional settings workspace groups models, resolver parameters, cach
   const calls=[];
   const client={act:async(action,body)=>{calls.push({action,body});return true;}};
   const render=featurePage(client,{},toolPanel(client,createLabels()),contentPanel(client));
-  const data={dialogues:[],toolSettings:{editable:true,version:'a',names:['draw','reply_voice','web_research'],
+  const data={dialogues:[],toolSettings:{editable:true,version:'a',names:['draw','reply_voice','web_research','topic_summary'],
     disabled:[],choices:{draw:['pi'],reply_voice:[]},models:{key:{name:'demo/one',current:true,rule:{}}},groups:{},providers:{}},
     contentSettings:{version:'b',choices:{image:['pi'],detail:['pi'],audio:['speech'],document:['local'],card:['share']},
       services:[{id:'speech',plugin:'chatgpt-stt',label:'ChatGPT 语音转写',roles:{audio:'stt'},tasks:['audio'],controls:[
@@ -1301,6 +1301,8 @@ test('the functional settings workspace groups models, resolver parameters, cach
   assert.equal(calls[2].action,'feature-settings');
   assert.equal(calls[2].body.values.voice,'example');
   tab('记忆与检索');
+  assert.deepEqual(visible('toolChoices').map(n=>n.querySelector('input').value),['topic_summary']);
+  assert.match(visible('toolChoices')[0].textContent,/依赖模糊检索/);
   const history=visible('featureEditors')[0];
   const age=$('setting-history-ambientMinutes');
   assert.equal(age.value,'15');
@@ -1525,4 +1527,35 @@ test('console sign-in exchanges the owner token once and re-locks on an expired 
   assert.equal(calls[2].options.redirect,'error');
   assert.equal($('controlLogin').hidden,false);
   assert.equal(sessions.size,0);
+});
+
+test('trace export includes approved evidence only and never serializes free text or account data',async()=>{
+  const {traceExport}=await import('../../bin/admin/web/trace-export.js');
+  const id='secret-id';
+  const r={turnId:id,role:'main',failed:true,attempt:2,failureCode:'NETWORK_ERROR',
+    provider:'secret-name',model:'secret-model',bridge:'secret-bridge',
+    transport:{status:503,kind:'network',detail:'secret-exception'},input:'secret-message'};
+  const report=traceExport({entries:{live:[{turnId:id,type:'bot',text:'secret-message',delivery:'result'}],log:[]},
+    usage:{recent:[r,{...r,turnId:'other'}],diagnostics:[{...r,failureCode:'secret-error'}]},
+    background:[{turnId:id,name:'secret-job',stage:'secret-stage'}],
+    agentModels:{main:{bridge:'secret-bridge',ready:true}}},id);
+  assert.equal(report.calls.length,1);
+  assert.equal(report.calls[0].http,503);
+  assert.equal(report.calls[0].error,'NETWORK_ERROR');
+  assert.equal(report.currentRoles[0].bridge,report.calls[0].bridge);
+  assert.deepEqual(report.deliveries,['result']);
+  assert.doesNotMatch(JSON.stringify(report),/secret/);
+});
+
+test('a high-volume room cannot displace another room’s threshold samples',()=>{
+  const events=new AdminEvents();
+  for(const scope of ['quiet',...Array(70).fill('busy')])
+    events.onDecision({reply:false,reason:'private',count:1,interestScore:5,threshold:6,sample:{scope,kind:'batch'}});
+  assert.equal(events.gateSamples(['quiet']).length,1);
+  assert.equal(events.gateSamples(['busy']).length,50);
+  assert.doesNotMatch(JSON.stringify(events.gateSamples(['quiet'])),/private|busy/);
+  events.forgetSamples('quiet');
+  assert.equal(events.gateSamples(['quiet']).length,0);
+  events.clear('live');
+  assert.equal(events.gateSamples(['busy']).length,0);
 });

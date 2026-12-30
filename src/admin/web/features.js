@@ -15,7 +15,7 @@ const features={
     roles:{main:'文档问答与生成'},tasks:['document'],tools:['document_read','document_create','document_send']},
   memory:{name:'记忆与检索',icon:'search',title:'记忆与群消息检索',description:'管理画像更新、历史查找、近期原话和上下文压缩。',
     roles:{memory:'画像与记忆',rag:'检索排序',compact:'门控压缩',mainCompact:'主回复压缩'},
-    tools:['history_exact','history_fuzzy','recall_memory','profile_lookup','profile_read'],settings:['history'],related:['sessions','成员画像']},
+    tools:['history_exact','history_fuzzy','topic_summary','recall_memory','profile_lookup','profile_read'],settings:['history'],related:['sessions','成员画像']},
   workers:{name:'后台任务',icon:'layers',title:'后台任务与 MCP',description:'主回复只选择任务类型。工具目录、参数和中间结果仅在后台使用。',
     roles:{task:'任务执行与工具选择'},tools:['delegate_task','task_control'],settings:['background']},
   tasks:{name:'定时任务',icon:'clock',title:'定时任务',description:'群友只能管理本人在当前会话创建的任务。已创建的任务按原计划执行。',

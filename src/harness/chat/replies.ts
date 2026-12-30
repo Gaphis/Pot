@@ -136,6 +136,9 @@ export class ChatReplies {
           stickerMoods:stickerEnabled ? stickers?.moods?.(groupId) : undefined,
           // A targeted read returns its own fresh, scoped communication guide.
           ...(context.toolFeedback?.name==='profile_read' && {profile:undefined}),
+          ...(context.toolFeedback?.name==='topic_summary' && {
+            profile:undefined,groupProfile:undefined,evidence:undefined,recentTopics:undefined,
+          }),
           recent: [],
           mainHistory: timeline,
           followUp,
@@ -154,7 +157,8 @@ export class ChatReplies {
       if (result.offeredTools?.includes('reply_sticker')) stickers?.record?.('offered');
       if (answer.tool?.name==='reply_sticker') stickers?.record?.('selected');
       abort.throwIfAborted();
-      if (allowed() && context.toolFeedback?.name!=='profile_read' && context.toolFeedback?.name!=='document_read')
+      if (allowed() && context.toolFeedback?.name!=='profile_read' && context.toolFeedback?.name!=='document_read' &&
+          context.toolFeedback?.name!=='topic_summary')
         suggest(answer.profileHints, result.sourceIds);
       return answer;
     };

@@ -21,6 +21,7 @@ type Nested = {
 };
 type Entry = {
   turnId?: string;
+  failureCode?:string;
   delivery?: 'receipt'|'result'|'repeat';
   decision?: { sample?: GateSample; reply: boolean; reason?: string; score?: number; threshold?: number; mode?: string };
   search?: SearchLog;
@@ -62,6 +63,13 @@ export class AdminEvents {
 
   readonly counts = { received: 0, replies: 0, sent: 0 };
   readonly entries = { live: [] as Entry[], log: [] as Entry[] };
+  // Decision-only samples keep busy rooms from evicting quiet rooms. Never
+  // copy the text, room label, attachments or sender into this buffer.
+  private readonly comparisons=new Map<string,{turnId?:string;decision:Entry['decision'];confirmed:boolean}[]>();
+  forgetSamples(scope:string) { if (this.comparisons.delete(scope)) this.changed(); }
+  gateSamples(scopes:readonly string[]) {
+    return scopes.flatMap(scope=>this.comparisons.get(scope)??[]);
+  }
   readonly decisions = new Map<string, { passed: number; skipped: number; messages: number }>();
   private modelIssue?:{key:string;entry:Entry;base:string;count:number;time:number};
   readonly changed = () => {
@@ -70,6 +78,7 @@ export class AdminEvents {
 
   clear(channel: keyof AdminEvents['entries']) {
     this.entries[channel] = [];
+    if (channel==='live') this.comparisons.clear();
     this.changed();
   }
 
@@ -92,7 +101,7 @@ export class AdminEvents {
     label = '',
     images?: ImageView[],
     nested?: Nested,
-    extra?: Pick<Entry, 'turnId' | 'check' | 'search' | 'decision' | 'delivery'>,
+    extra?: Pick<Entry, 'turnId' | 'check' | 'search' | 'decision' | 'delivery' | 'failureCode'>,
     source?: Pick<Message,'id'|'groupId'>,
   ) {
     const list = this.entries[channel];
@@ -100,7 +109,22 @@ export class AdminEvents {
     const storedLabel=channel==='log' ? redactCredentials(label) : label;
     const turnId=source ? undefined : currentTurnId();
     list.push({ ...(turnId && {turnId}), time: Date.now(), type, text: storedText.slice(0, 1600), label:storedLabel, images, nested, ...extra });
-    if (source) this.sources.set(list.at(-1)!,{group:source.groupId,id:source.id});
+    const item=list.at(-1)!;
+    if (source) this.sources.set(item,{group:source.groupId,id:source.id});
+    const scope=item.decision?.sample?.scope;
+    if (scope && item.decision?.score!=null) {
+      const rows=this.comparisons.get(scope)??[];
+      const {score,threshold,mode,reply,sample}=item.decision;
+      rows.push({turnId:item.turnId,decision:{score,threshold,mode,reply,sample},confirmed:false});
+      if (rows.length>50) rows.shift();
+      this.comparisons.set(scope,rows);
+    }
+    if (item.turnId && item.delivery==='result') {
+      for (const rows of this.comparisons.values()) {
+        const row=rows.findLast(r=>r.turnId===item.turnId);
+        if (row) {row.confirmed=true;break;}
+      }
+    }
     if (list.length > 50) list.shift();
     this.added.set(list.at(-1)!,++this.version);
   }
@@ -267,7 +291,9 @@ export class AdminEvents {
         ? ['门控输出未通过校验',gateIssues[gate.issue],gate.retries ? '已重试 '+gate.retries+' 次' : '未重试'].join(' · ')
         : explanations[task.error ?? ''] ?? failureLabels[safeFailureCode(task.error) ?? ''] ?? (task.error?.startsWith('QQ_SEND') ? 'QQ 未确认发送' : '任务失败');
       const stage = {command:'命令',direct:'直接回复',batch:'群聊批次',memory:'后台处理'}[task.kind];
-      this.record('live', 'error', [gateLabel(task.groupId), stage + ' #' + task.id, failure, task.error].join(' · '));
+      this.record('live', 'error', [gateLabel(task.groupId), stage + ' #' + task.id, failure, task.error].join(' · '),'',undefined,undefined,{
+        failureCode:task.error && Object.hasOwn(explanations,task.error) ? task.error : safeFailureCode(task.error),
+      });
     }
   }
 }

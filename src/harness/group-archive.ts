@@ -1,3 +1,6 @@
+import { TopicSources } from './topic-sources.js';
+import type { Echo } from './repeat.js';
+import { sourceKey } from '../shared/storage.js';
 import { quoteSource, type ArchivedQuote, type QuoteExcerpt } from './quote-context.js';
 import { inheritVisibility,installVisibility,recordWithdrawal } from './archive-visibility.js';
 import { cleanShareLinks } from '../shared/urls.js';
@@ -44,6 +47,7 @@ interface Entry {
   reply?: string;
   reference?: string;
   parent?: string;
+  repeatSources?: readonly string[];
   media: Media[];
 }
 
@@ -104,6 +108,10 @@ class RoomLog {
       db.exec(`CREATE TABLE IF NOT EXISTS archive_cursor (
           singleton INTEGER PRIMARY KEY CHECK(singleton=1), high INTEGER NOT NULL);
         INSERT OR IGNORE INTO archive_cursor SELECT 1, coalesce(max(seq),0) FROM messages;
+        CREATE TABLE IF NOT EXISTS last_repeat (
+          singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+          message TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+          caption TEXT NOT NULL, images TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS archive_receipts (
           id TEXT PRIMARY KEY, withdrawn INTEGER NOT NULL, expires INTEGER);
         CREATE INDEX IF NOT EXISTS receipts_expiry ON archive_receipts(expires);
@@ -178,6 +186,23 @@ class RoomLog {
         entry.media.forEach((m,i) => add.run(id, i, kind(m.kind), scoped(id, m.id), m.sha256 ?? null, Number(!!m.quoted)));
       }
       const hidden=inserted && reply ? inheritVisibility(db,id,reply) : undefined;
+      if (inserted && !hidden && entry.repeatSources) {
+        // Keep one fingerprint per room, atomically with its confirmed send.
+        // The archive may redact the body, so hash the original caption.
+        const images=new Set<string>();
+        const image=entry.media.find(m=>m.kind==='image')?.sha256;
+        if (image) {
+          images.add(image);
+          // Only the adjacent sources verified by GroupRepeater can supply
+          // alternate encodings. Never infer equality from a caption or URL.
+          const sources=entry.repeatSources.map(key=>scoped(entry.group,key));
+          const rows=db.prepare(`SELECT DISTINCT sha256 FROM media WHERE kind='image' AND quoted=0
+            AND sha256 IS NOT NULL AND message IN (SELECT value FROM json_each(?))`).all(JSON.stringify(sources));
+          for (const row of rows) images.add(String(row.sha256));
+        }
+        db.prepare('INSERT OR REPLACE INTO last_repeat(singleton,message,caption,images) VALUES(1,?,?,?)')
+          .run(id,sourceKey(entry.group,entry.text),JSON.stringify([...images]));
+      }
       db.exec('COMMIT');
       if (hidden) return hidden;
       return !!inserted;
@@ -278,6 +303,16 @@ class RoomLog {
 // The archive never feeds a received event back into the live chat pipeline.
 export class GroupArchive {
   private readonly rooms = new Map<string, RoomLog>();
+  readonly topicSources=new TopicSources((group,request,row)=>{
+    if (!isGroup(group) || !this.allowed(group) || this.blocked.has(group)) return;
+    try {
+      const room=this.room(group);
+      const hit=room.db.prepare(`SELECT m.body FROM model_messages m JOIN model_messages q ON q.id=?
+        WHERE m.id=? AND m.seq=? AND m.seq<q.seq AND m.at>=? AND q.at>=?`)
+        .get(request,row.id,row.seq,room.cutoff(),room.cutoff());
+      if (hit) return boundedText(redactCredentials(String(hit.body)).slice(row.start),240);
+    } catch { this.failure(); }
+  });
   // A consumer acknowledges only after all its durable invalidations succeed.
   onHidden?: (group:string,sources:readonly string[],owner?:string)=>boolean|void;
   onReplayBlocked?: (group:string,blocked:boolean)=>void;
@@ -627,8 +662,22 @@ export class GroupArchive {
     const stored=this.write({
       group:reply.groupId, id:confirmed.id, at:Date.now(), sender:null, text:text.join(''),
       reply:reply.replyToId??reply.taskOrigin, reference:confirmed.reference, media,
+      repeatSources:reply.repeat ? reply.sourceIds : undefined,
     });
     return stored===true ? confirmed : {...confirmed,modelHidden:true as const};
+  }
+
+  lastRepeat(group:string):Echo|undefined {
+    if (!isGroup(group) || !this.allowed(group)) return;
+    try {
+      const room=this.room(group);
+      const row=room.db.prepare(`SELECT r.caption,r.images FROM last_repeat r
+        JOIN model_messages m ON m.id=r.message WHERE r.singleton=1 AND m.at>=?`).get(room.cutoff());
+      if (!row) return;
+      const images:unknown=JSON.parse(String(row.images));
+      if (typeof row.caption==='string' && validHash.test(row.caption) && Array.isArray(images) &&
+          images.every(value=>typeof value==='string' && validHash.test(value))) return {caption:row.caption,images};
+    } catch { this.failure(); }
   }
 
   image(m: Message, asset: string, sha256: string) {
@@ -646,6 +695,7 @@ export class GroupArchive {
   }
 
   close(group?: string) {
+    this.topicSources.clear(group);
     if (group === undefined) {
       clearTimeout(this.replayTimer);
       this.replayTimer=undefined;

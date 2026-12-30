@@ -1,3 +1,6 @@
+import { lstatSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
 // Match the pinned Pi providers' environment-based authentication. Explicit
 // names keep unrelated credentials out of the bridge and its login process.
 const credentials = [
@@ -25,3 +28,21 @@ export const piKeys=['HOME','USERPROFILE','APPDATA','LOCALAPPDATA','XDG_CONFIG_H
   'POT_PI_BRIDGE','PI_OFFLINE','NODE_EXTRA_CA_CERTS','SSL_CERT_FILE','NODE_OPTIONS','NODE_USE_ENV_PROXY',
   ...credentials,
   ...['HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','NO_PROXY','WS_PROXY','WSS_PROXY'].flatMap(k=>[k,k.toLowerCase()])];
+
+// Only a local operator can extend the allowlist. Never read names from
+// prompts, browser-editable options, or arbitrary entries in models.json.
+export function piEnvironmentKeys(file=fileURLToPath(new URL('../../../../config/pi-environment.local.json',import.meta.url))) {
+  try {
+    const info=lstatSync(file,{throwIfNoEntry:false});
+    if (!info) return piKeys;
+    if (!info.isFile() || info.size>16384) throw Error();
+    const {names}=JSON.parse(readFileSync(file,'utf8'));
+    if (!Array.isArray(names) || !names.every(value=>typeof value==='string' &&
+        /^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(value) &&
+        !/^(?:ONEBOT_|QQ_|NODE_|LD_|DYLD_|POT_CONTROL_|POT_PI_)/i.test(value))) throw Error();
+    return [...new Set([...piKeys,...names])];
+  } catch {
+    console.error('Pi 自定义环境变量名配置无效，仅使用内置清单。');
+    return piKeys;
+  }
+}

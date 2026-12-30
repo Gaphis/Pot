@@ -16,10 +16,12 @@ export class JsonlBridge extends BridgeSupervisor<BridgeSelection> implements Mo
 
   async selection() {
     const worker = this.worker;
-    const result=await this.exchange('selection',undefined,AbortSignal.timeout(12000),12000,
+    const timeout=AbortSignal.timeout(12000);
+    const result=await this.exchange('selection',undefined,timeout,12000,
       data=>bridgeSelection.parse(data)).catch(error => {
         // An invalid startup handshake can leave a live but unusable process.
         if (!worker.pending.size && !(error instanceof BridgeError && error.code === 'BUSY')) worker.child.kill('SIGKILL');
+        if (timeout.aborted) throw new BridgeError('TIMEOUT','Selection timed out.');
         throw error;
       });
     this.enabled.clear();

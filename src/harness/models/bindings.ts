@@ -101,11 +101,20 @@ export class ModelBindings {
     return this.selected(role)?.tools!==false;
   }
 
+  unavailableReason(role:AgentRole) {
+    const target=this.selected(role);
+    if (!target) return;
+    if (!target.ready) return 'unconfigured';
+    if (this.pause(target.provider) || this.pause(target.provider,target.model)) return 'paused';
+    if (!this.usable(target.provider,target.model)) return 'offline';
+    if (role==='task' && !this.supportsTools(role)) return 'tools';
+    if (role==='stt' && target.audioInput===false) return 'audio';
+    if ((role==='vision' || role==='detail') && !target.images) return 'images';
+    if (role==='draw' && this.bridge && (!target.imageGeneration || !this.provider(target.provider)?.generate)) return 'drawing';
+  }
+
   roleReady(role: AgentRole) {
-    const selected = this.selected(role);
-    if (selected) return selected.ready && this.usable(selected.provider,selected.model) &&
-      (role!=='task' || this.supportsTools(role)) && (role!=='stt' || selected.audioInput!==false) &&
-      ((role !== 'vision' && role !== 'detail') || selected.images);
+    if (this.selected(role)) return this.unavailableReason(role)===undefined;
     // Legacy configurations have four routes. Original image requests
     // always use the legacy DeepSeek vision adapter.
     switch (role) {

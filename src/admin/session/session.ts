@@ -110,6 +110,7 @@ export class ChatSession {
     });
     this.archive.onReplayBlocked=(group,blocked)=>options.schedules.holdForRecall(group,blocked);
     this.archive.onHidden=(group,sources,owner)=>{
+      events.forgetSamples(gateLabel(group));
       const live=this.host?.purgeSources(group,sources)??[];
       const journal=this.ledger.revoke(group,sources);
       const stickers=this.stickers.withdrawSources(group,sources);
@@ -327,9 +328,10 @@ export class ChatSession {
     const granted=groups.filter(group=>!access.isBlocked(group));
     for (const group of granted) this.archive.replay(group);
     schedules.bind(
-      granted.filter(g=>access.allowedReply(g)),
+      granted.filter(g=>access.replyGranted(g)),
       this.host.runScheduled.bind(this.host),
-      !this.options.models.ready || this.options.models.recovering,
+      false,
+      this.options.models.roleReady('main'),
     );
   }
 
@@ -343,6 +345,7 @@ export class ChatSession {
   }
 
   forget(groupId: string) {
+    this.options.events.forgetSamples(gateLabel(groupId));
     this.archive.close(groupId);
     this.ledger.revoke(groupId);
     this.forgetSchedules(groupId);

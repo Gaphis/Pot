@@ -1,3 +1,4 @@
+import { locations } from './topic-sources.js';
 import { redactCredentials } from '../shared/sensitive-text.js';
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
@@ -116,8 +117,10 @@ export async function searchHistory(open:()=>{db:DatabaseSync; cutoff:number}, r
     let start=body===row.body && offset>96 && Buffer.byteLength(body)>496 ? offset-48 : 0;
     if (start && /[\uDC00-\uDFFF]/.test(body[start]!)) start--;
     const text=boundedText((start?'…':'')+body.slice(start),496);
-    return {time:beijing(row.at),sender,text,...(media.length && {media}),
+    const hit:HistoryHit={time:beijing(row.at),sender,text,...(media.length && {media}),
       ...(row.clipped || text!==row.body ? {clipped:true} : {})};
+    locations.set(hit,{id:row.id,seq:row.seq,start});
+    return hit;
   };
   if (request.name==='history_exact') {
     const {sender,from,to}=request.args;

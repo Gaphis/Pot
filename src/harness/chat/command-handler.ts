@@ -33,13 +33,15 @@ export class CommandHandler {
       [id],
       async (signal) => {
         if (this.ports.gateOnly?.(groupId) !== undefined) return 'observed';
+        // Recheck before any queued command can consume a draw credential
+        // or mutate a timer. Model health is separate from this grant.
+        if (this.ports.canReply?.(groupId)===false) return 'skipped';
         if (command.name === 'update')
           return this.updatePersonality(message, command.argument, permit, signal);
         if (command.name === 'draw' && /^result$/i.test(command.argument)) {
-          if (message.clipped || !(this.ports.canReply?.(groupId) ?? true)) return 'skipped';
+          if (message.clipped) return 'skipped';
           return this.drawing.retrieve(message, drawAccess, signal);
         }
-        if (command.name==='tool' && !(this.ports.canReply?.(groupId)??true)) return 'skipped';
         const result = await executeCommand(
           command,
           message,
@@ -64,7 +66,7 @@ export class CommandHandler {
           if (first?.type === 'text' && pending.length) first.text += '\n' + pending.join('\n');
         }
         if (this.ports.gateOnly?.(groupId) !== undefined) return 'observed';
-        if (command.name==='tool' && this.ports.canReply?.(groupId)===false) return 'skipped';
+        if (this.ports.canReply?.(groupId)===false) return 'skipped';
         await this.ports.output.send({ groupId, replyToId: id, sourceIds: [id], segments }, signal);
         return 'replied';
       },

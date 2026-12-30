@@ -1,5 +1,5 @@
 import { bridgeEnvironment } from '../../../shared/bridge-env.js';
-import { piKeys } from './environment.js';
+import { piEnvironmentKeys } from './environment.js';
 import { piEnvironment } from './network.js';
 import { fork, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -35,7 +35,7 @@ export class PiSession {
     if(!this.available)throw new Error('Missing Pi web bridge');
     await this.close();
     if(this.child)throw new Error('Pi session busy');
-    const env=piEnvironment(bridgeEnvironment(this.environment,piKeys));
+    const env=piEnvironment(bridgeEnvironment(this.environment,piEnvironmentKeys()));
     const child=this.child=fork(this.entry,[origin],{
       env,execArgv:[],stdio:['ignore','ignore','ignore','ipc'],
     });

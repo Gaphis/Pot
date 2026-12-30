@@ -28,7 +28,7 @@ function readSite() {
   for (const [filename, mime] of [
     ['index.html', 'text/html'], ['pot.svg', 'image/svg+xml'], ['landscape.svg','image/svg+xml'],
     ...['app','workspace','components'].map(name => [name + '.css', 'text/css'] as const),
-    ...['app', 'dom', 'access', 'client', 'connection', 'drawings', 'members', 'messages', 'panels', 'pi-login', 'bridges', 'schedules', 'usage',
+    ...['app', 'dom', 'access', 'client', 'connection', 'drawings', 'members', 'messages', 'trace-export', 'panels', 'pi-login', 'bridges', 'schedules', 'usage',
       'stickers', 'navigation', 'dashboard', 'interest', 'reboot', 'archive', 'tools', 'content', 'features']
       .map(name => [name + '.js', 'text/javascript'] as const),
   ] as const) {

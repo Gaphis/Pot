@@ -74,7 +74,7 @@ const server = createServer({ requestTimeout: importTransferMs, headersTimeout: 
     }
   };
   const header=req.headers['x-pot-view'];
-  const view=header==='compact'||header==='plugins' ? header : 'full';
+  const view=header==='compact'||header==='plugins'||header==='interest' ? header : 'full';
   try {
     if (req.method==='GET' && path==='/api/state') {
       if (!runtime.ready) return status();

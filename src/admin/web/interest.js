@@ -4,7 +4,7 @@ const fields = ['proactive', 'continuation', 'direct'].map(key => ({
   id: key + 'InterestThreshold', output: key + 'Value',
 }));
 const equal = (a,b) => fields.every(({id}) => a[id] === b[id]) &&
-  a.attentionNote===b.attentionNote && a.gateOutputRetries===b.gateOutputRetries;
+  JSON.stringify(a.mentionOnly)===JSON.stringify(b.mentionOnly) && a.attentionNote===b.attentionNote && a.gateOutputRetries===b.gateOutputRetries;
 
 function showScore(input, output) {
   const value = Number(input.value);
@@ -18,7 +18,7 @@ function showScore(input, output) {
 export function compareGates(live, scope, byGroup, limits) {
   const delivered=new Set(live.filter(e=>e.turnId && e.delivery==='result').map(e=>e.turnId));
   const result={count:0,more:0,less:0,confirmed:0,hints:0};
-  for (const {decision:d,turnId} of live) {
+  for (const {decision:d,turnId,confirmed} of live) {
     if (!d?.sample || d.score==null || (scope && d.sample.scope!==scope)) continue;
     const band=d.mode==='direct' || d.mode==='continuation' ? d.mode : 'proactive';
     const key=band+'InterestThreshold';
@@ -31,7 +31,7 @@ export function compareGates(live, scope, byGroup, limits) {
     } else if (passes && !d.reply) result.more++;
     else if (!passes && d.reply) {
       result.less++;
-      if (delivered.has(turnId)) result.confirmed++;
+      if (confirmed || delivered.has(turnId)) result.confirmed++;
     }
   }
   return result;
@@ -43,6 +43,18 @@ export function interestPanel(client,{scopeTitle=id=>id}={}) {
   let latest,signature,scope='',live=[];
   const chooser=$('gateScope'),note=$('attentionNote');
   const retries=$('gateOutputRetries');
+  const only=$('mentionOnly'), start=$('mentionStart'), end=$('mentionEnd');
+  const days=Array.from('一二三四五六日',name=>{
+    const button=element('button','周'+name,'outline');
+    button.type='button';
+    button.onclick=()=>{
+      button.setAttribute('aria-pressed',button.getAttribute('aria-pressed')!=='true');
+      paint();
+    };
+    $('mentionDays').append(button);
+    return button;
+  });
+  only.onchange=start.oninput=end.oninput=paint;
   const inherit=new Map();
   const overrides=new Set();
   const sample = $('sampleScore');
@@ -50,6 +62,10 @@ export function interestPanel(client,{scopeTitle=id=>id}={}) {
   function draftValues() {
     if (!scope) return {...read(),gateOutputRetries:Number(retries.value)};
     const values=Object.fromEntries([...overrides].map(id=>[id,Number($(id).value)]));
+    if (only.checked) values.mentionOnly={
+      weekdays:days.flatMap((button,i)=>button.getAttribute('aria-pressed')==='true'?[i+1]:[]),
+      start:start.value,end:end.value,
+    };
     if (note.value.trim()) values.attentionNote=note.value.trim().replace(/[\r\n\u2028\u2029]+/gu,' ');
     return values;
   }
@@ -93,7 +109,11 @@ export function interestPanel(client,{scopeTitle=id=>id}={}) {
       if (scope && !overrides.has(id)) $(id).value=String(latest.values[id]);
       showScore($(id),$(output));
     }
-    $('gateSave').disabled = saving || !editable || !editing || conflict;
+    $('mentionWindow').disabled=!scope || !editable || saving;
+    $('mentionTimes').hidden=!only.checked;
+    const invalid=draft.mentionOnly && (!draft.mentionOnly.weekdays.length || !start.value || !end.value || start.value===end.value);
+    $('mentionSpan').textContent=invalid?'请选择星期和不同的起止时间':end.value<start.value?'次日结束':'当天结束';
+    $('gateSave').disabled = saving || !editable || !editing || conflict || !!invalid;
     $('gateSave').textContent = saving ? '保存中…' : '保存设置';
     $('gateDefault').disabled = saving || !editable || equal(draft,defaults);
     $('gateDefault').textContent=scope?'清除本群设置':'恢复默认';
@@ -112,6 +132,10 @@ export function interestPanel(client,{scopeTitle=id=>id}={}) {
       if (scope && values[id]!==undefined) overrides.add(id);
       $(id).value = String(values[id] ?? latest.values[id]);
     }
+    only.checked=!!values.mentionOnly;
+    start.value=values.mentionOnly?.start??'22:00';
+    end.value=values.mentionOnly?.end??'07:00';
+    days.forEach((button,i)=>button.setAttribute('aria-pressed',values.mentionOnly?.weekdays.includes(i+1)??true));
     note.value=values.attentionNote??'';
     if (!scope) retries.value=String(values.gateOutputRetries);
     paint();
@@ -140,7 +164,7 @@ export function interestPanel(client,{scopeTitle=id=>id}={}) {
   $('gateUndo').onclick = () => set(current);
   $('gateForm').onsubmit = async event => {
     event.preventDefault();
-    if (!editing || !editable || saving || client.busy || !equal(original,current)) return;
+    if ($('gateSave').disabled || !editing || !editable || saving || client.busy || !equal(original,current)) return;
     const next = draftValues();
     saving = true;
     paint();
@@ -151,8 +175,8 @@ export function interestPanel(client,{scopeTitle=id=>id}={}) {
       paint();
     }
   };
-  return ({interest,archiveGroups=[],entries}) => {
-    live=entries?.live ?? [];
+  return ({interest,archiveGroups=[],entries,gateSamples}) => {
+    live=gateSamples ?? entries?.live ?? [];
     if (!interest) return;
     latest=interest;
     const groups=archiveGroups.map(g=>[g.scope,g.label||scopeTitle(g.scope)]);

@@ -23,8 +23,8 @@ function setup(t, { allowSend = false, privateOnly = true } = {}) {
   t.mock.method(QQGateway.prototype, 'start', async function() {
     connections.push({ login: this.account, hooks: this.hooks });
   });
-  const panel = () => new Controller(config, join(dir, 'admin.local.json'),
-    directRouter(config), allowSend, 'ws://127.0.0.1:6700/', privateOnly);
+  const panel = (router=directRouter(config)) => new Controller(config, join(dir, 'admin.local.json'),
+    router, allowSend, 'ws://127.0.0.1:6700/', privateOnly);
   return { dir, file, store, connections, panel };
 }
 
@@ -280,5 +280,33 @@ test('QQ only accepts /tool in a conversation with an active reply grant',async 
     assert.match(reply.segments[0].text,/当前会话/);
     assert.equal(reply.segments[0].text.includes('群内 @ 回复'),reply.replyToId==='one');
   }
+  assert.equal(bot.snapshot().usage.session.calls,0);
+});
+
+test('local commands retain reply grants while models are offline but cannot bypass revocation',async t=>{
+  const {panel,connections}=setup(t,{allowSend:true,privateOnly:false});
+  const sent=[];
+  t.mock.method(QQGateway.prototype,'send',async reply=>{sent.push(reply);});
+  const router=directRouter(config);
+  const bot=panel(router);
+  t.after(()=>bot.shutdown());
+  await bot.action('qq-connect',first);
+  const {hooks}=connections[0];
+  hooks.online('A');
+  await bot.action('qq-access',{groups:['G'],friends:[]});
+  await bot.action('send-mode',{enabled:true});
+  Object.defineProperty(router,'ready',{get:()=>false});
+  bot.bridgeStatus(false);
+  const ask=(text,id=text)=>hooks.receive({kind:'group',id:'G'},{
+    groupId:'qq:'+first.appId+':group:G',userId:'F',id,text,mentionedBot:true,
+  });
+  for (const name of ['/status','/tasks','/help','/tool','/model','/draw test']) ask(name);
+  await bot.live.flush();
+  assert.deepEqual(sent.map(r=>r.replyToId).sort(),['/help','/status','/tasks','/tool']);
+  assert.match(sent.find(r=>r.replyToId==='/status').segments[0].text,/不可用/);
+  await bot.action('send-mode',{enabled:false});
+  ask('/help','revoked');
+  await bot.live.flush();
+  assert.equal(sent.length,4);
   assert.equal(bot.snapshot().usage.session.calls,0);
 });

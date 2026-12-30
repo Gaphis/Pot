@@ -592,7 +592,7 @@ async function ftnTransport(t,proxy) {
   const root=mkdtempSync(fileURLToPath(new URL('../../bin/ftn-test-',import.meta.url)));
   t.after(()=>rmSync(root,{recursive:true,force:true}));
   const entry='plugin/onebot11/files.js';
-  for (const name of [entry,'network/qq.js','shared/documents.js','shared/sensitive-text.js']) {
+  for (const name of [entry,'network/qq.js','shared/bridge-env.js','shared/documents.js','shared/sensitive-text.js']) {
     const dest=join(root,'bin',name);
     mkdirSync(dirname(dest),{recursive:true});
     copyFileSync(new URL('../../bin/'+name,import.meta.url),dest);

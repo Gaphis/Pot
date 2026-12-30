@@ -16,7 +16,7 @@ const alice='synthetic-member-001', bob='synthetic-member-002';
 const at=Date.parse('2026-12-01T12:00:00+08:00');
 const msg=(id,text,extra={})=>({groupId:group,userId:alice,id:String(id),text,timestamp:at,attachments:[],...extra});
 const exact={sender:'me',from:'2026-12-01 12:00',to:'2026-12-01 12:05'};
-function setup(t,{choice,rank,days,overrides,needRag=false}={}) {
+function setup(t,{choice,rank,days,overrides,needRag=false,answer}={}) {
   const config=loadConfig(new URL('../../config/harness.json',import.meta.url));
   config.tools={byModel:{},byGroup:{},providers:{},disabled:['recall_memory']};
   const dir=mkdtempSync(join(tmpdir(),'pot-search-'));
@@ -28,7 +28,8 @@ function setup(t,{choice,rank,days,overrides,needRag=false}={}) {
     if (r.role==='interest')return {text:JSON.stringify({reply:true,reason:'直接请求',needRag})};
     if (r.role==='rag')return {text:JSON.stringify(await rank?.(data) ?? {indexes:[0]})};
     if (needRag && !data.followUp && !data.toolFeedback) return tool('recall_memory',{});
-    if (!data.toolFeedback && choice) return choice;
+    if (!data.toolFeedback && choice) return typeof choice==='function'?choice(data):choice;
+    if (answer && data.toolFeedback) return {text:JSON.stringify({text:answer(data.toolFeedback.data)})};
     return {text:'{"text":"查好了"}'};
   }}});
   const host=new Harness(config,{models,archive,output:{async send(r){sent.push(r);}},onTask:t=>tasks.push(t),...overrides});
@@ -53,7 +54,7 @@ test('history_exact is a scoped native tool with a Beijing half-open interval, o
   archive.close();
   await ask();
   assert.deepEqual(calls.map(r=>r.role),['interest','main','main']);
-  assert.deepEqual(calls[1].tools.map(s=>s.name),['history_exact','history_fuzzy']);
+  assert.deepEqual(calls[1].tools.map(s=>s.name),['history_exact','history_fuzzy','topic_summary']);
   assert.ok(calls[1].data.now);
   assert.equal(calls[2].tools,undefined);
   const {items,status}=calls[2].data.toolFeedback.data;
@@ -251,4 +252,61 @@ test('periodic retention cleanup cancels an active history consumer only for the
   release.resolve();
   await assert.rejects(work[0],{name:'AbortError'});
   assert.equal(await work[1],'ok');
+});
+
+test('topic summaries use grounded, temporary, requester-only source references, with no raw IDs',async t=>{
+  let choice=tool('topic_summary',{query:'露营'});
+  const {archive,ask,sent,calls}=setup(t,{choice:()=>choice,rank:()=>({indexes:[0,1]}),
+    answer:data=>{
+      assert.equal(data.items.length,2);
+      assert.doesNotMatch(JSON.stringify(data),/synthetic|secret|撤回|其他群/);
+      return '已决定｜改到周日 [2]\n仍有分歧｜地点 [1][2]\n待确认｜虚构依据 [8]';
+    }});
+  archive.receive(msg('a','露营暂定周六，东门或南门'));
+  archive.receive(msg('b','露营已经改到周日，地点未定',{userId:bob,timestamp:at+60000}));
+  archive.receive(msg('c','露营撤回'));
+  archive.withdraw(group,'c');
+  archive.receive(msg('d','露营其他群',{groupId:'qq:1:group:other'}));
+  archive.receive(msg('e','露营 api_key=secret-test-value'));
+  await ask();
+  assert.deepEqual(calls.map(c=>c.role),['interest','main','rag','main']);
+  assert.equal(sent.length,2);
+  const reply=sent.at(-1).segments[0].text;
+  assert.match(reply,/已决定.*改到周日/);
+  assert.match(reply,/仍有分歧.*地点/);
+  assert.doesNotMatch(reply,/虚构依据/);
+  const source=reply.match(/T[a-f0-9]{8}-2/)[0];
+  assert.equal(archive.topicSources.lookup(msg('z','',{userId:bob}),source),undefined);
+  assert.equal(archive.topicSources.lookup(msg('z','',{groupId:'qq:1:group:other'}),source),undefined);
+  choice=tool('topic_summary',{source});
+  await ask({id:'follow',text:'这个编号的原话是什么？'+source});
+  assert.match(sent.at(-1).segments[0].text,/露营已经改到周日/);
+  archive.withdraw(group,'b');
+  await ask({id:'recheck',text:'再核对'+source});
+  assert.match(sent.at(-1).segments[0].text,/失效/);
+  const first=source.replace('-2','-1');
+  assert.match(archive.topicSources.lookup(msg('z',''),first),/暂定周六/);
+  t.mock.timers.enable({apis:['Date'],now:Date.now()+31*60000});
+  assert.equal(archive.topicSources.lookup(msg('z',''),first),undefined);
+});
+
+test('a fabricated or ungrounded topic summary is never delivered as a decision',async t=>{
+  const {archive,ask,sent}=setup(t,{choice:tool('topic_summary',{query:'活动'}),
+    answer:()=> '已决定｜改到明天 [7]\n未经证实的内容'});
+  archive.receive(msg('old','活动还在讨论'));
+  await ask();
+  assert.match(sent.at(-1).segments[0].text,/依据/);
+  assert.doesNotMatch(sent.at(-1).segments[0].text,/改到明天|未经证实/);
+});
+
+test('topic summary is never offered against a denied search or an out-of-group request',async t=>{
+  const {config,ask,calls}=setup(t);
+  config.tools.disabled.push('history_fuzzy');
+  await ask();
+  const offered=()=>calls.filter(c=>c.role==='main').at(-1).tools?.some(tool=>tool.name==='topic_summary')??false;
+  assert.equal(offered(),false);
+  config.tools.disabled.pop();
+  await ask({id:'dm',groupId:'qq:1:friend:private',explicit:true});
+  assert.equal(calls.filter(c=>c.role==='main').length,2);
+  assert.equal(offered(),false);
 });

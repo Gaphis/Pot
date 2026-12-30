@@ -23,6 +23,8 @@ export class ImageSummaries {
   private readonly dirty=new Set<string>();
   private timer?:NodeJS.Timeout;
   private closed=false;
+  private writing?:Promise<void>;
+  private retryMs=0;
 
   constructor(private readonly root:string,files:string[],ttl:number,
       private readonly warning:()=>void,forget:(scope:string,digest:string)=>void) {
@@ -68,7 +70,7 @@ export class ImageSummaries {
     if (row && !this.closed && row.lastUsed!==Date.now()) {
       row.lastUsed=Date.now();
       this.dirty.add(id);
-      this.timer??=setTimeout(()=>this.flush(),1000).unref();
+      this.schedule();
     }
     return row;
   }
@@ -79,7 +81,8 @@ export class ImageSummaries {
     const row={...value,lastUsed:Date.now()};
     this.cache.set(id,row);
     this.dirty.add(id);
-    await this.persist(id,row);
+    if (!this.retryMs) await this.flush();
+    else this.schedule();
   }
 
   private async persist(id:string,row:Summary) {
@@ -91,16 +94,39 @@ export class ImageSummaries {
         renameSync(tmp,path);
         this.dirty.delete(id);
       }
-    } catch { this.warning(); }
-    finally { try { rmSync(tmp,{force:true}); } catch { this.warning(); } }
+      return true;
+    } catch { return false; }
+    finally { try { rmSync(tmp,{force:true}); } catch { /* The next sweep removes abandoned files. */ } }
+  }
+
+  private schedule() {
+    if (this.closed || this.timer || !this.dirty.size || this.writing) return;
+    this.timer=setTimeout(()=>{this.timer=undefined;void this.flush();},this.retryMs || 1000).unref();
+  }
+
+  private async drain() {
+    const ids=[...this.dirty];
+    let failed=false;
+    for (let i=0;i<ids.length && !this.closed;i+=4) {
+      const saved=await Promise.all(ids.slice(i,i+4).map(id=>{
+        const row=this.cache.peek(id);
+        return row && this.dirty.has(id) ? this.persist(id,row) : true;
+      }));
+      if (saved.includes(false)) failed=true;
+    }
+    if (this.closed) return;
+    if (failed && !this.retryMs) this.warning();
+    this.retryMs=failed ? Math.min(60000,this.retryMs*2 || 1000) : 0;
   }
 
   private flush() {
+    if (this.writing) return this.writing;
+    clearTimeout(this.timer);
     this.timer=undefined;
-    for (const id of this.dirty) {
-      const row=this.cache.peek(id);
-      if (row) void this.persist(id,row);
-    }
+    return this.writing=this.drain().finally(()=>{
+      this.writing=undefined;
+      this.schedule();
+    });
   }
 
   close() {

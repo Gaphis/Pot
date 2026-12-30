@@ -1,3 +1,4 @@
+import { tracePreview } from './trace-export.js';
 import { adminFetch } from './access.js';
 import { $, element, notice, stamp } from './dom.js';
 async function openImage(view, button) {
@@ -63,6 +64,7 @@ function renderTranscript(nested) {
 
 export function messagePanel({ act }, labels) {
   const { labelText } = labels;
+  const preview=tracePreview();
   let lastDisplay = '';
   $('photoClose').onclick = () => $('photoPanel').close();
   $('clear').onclick = () => {
@@ -100,6 +102,7 @@ export function messagePanel({ act }, labels) {
       (trace || !query || (entry.turnId && ('#'+entry.turnId).includes(query)) ||
         (labelText(entry.label || '')+' '+entry.text).toLowerCase().includes(query)));
     $('turnTrace').hidden=!trace;
+    preview(state,trace);
     if (trace) {
       const calls=(state.usage?.recent??[]).filter(r=>r.turnId===trace);
       const sum=key=>calls.reduce((total,row)=>total+(row[key]??0),0);

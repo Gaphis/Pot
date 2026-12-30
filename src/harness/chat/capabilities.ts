@@ -22,6 +22,7 @@ export function turnCapabilities(
   const enabled = (name:string) => permitted(policy,last.groupId,name,toolModel(models));
   context.historyEnabled = replying && !!ports.archive && isGroup(last.groupId);
   context.fuzzyEnabled = context.historyEnabled && models.roleReady('rag');
+  context.topicEnabled = context.fuzzyEnabled && !!ports.archive?.topicSources;
   context.profileEnabled = enabled('recall_memory') && ports.profileEnabled?.(last.groupId);
   context.ragEnabled = replying && enabled('recall_memory') &&
     ((!!profiles && context.profileEnabled !== false &&

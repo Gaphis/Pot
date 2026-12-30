@@ -104,7 +104,7 @@ globalThis.fetch = async (url, options) => {
     const system = body.messages[0].content;
     if (system.includes('自然回复') && body.response_format?.type!=='json_object') {
       const tools=body.tools?.map(t=>t.function?.name);
-      const permitted=/^(?:schedule_(?:create|list|cancel|result|update)|history_(?:exact|fuzzy)|document_(?:create|read|send)|profile_read|recall_memory|reply_mention)$/;
+      const permitted=/^(?:schedule_(?:create|list|cancel|result|update)|history_(?:exact|fuzzy)|topic_summary|document_(?:create|read|send)|profile_read|recall_memory|reply_mention)$/;
       if(!tools?.length || !tools.every(name=>permitted.test(name)))
         throw Error('Missing JSON mode or unexpected chat tool');
       for(const name of tools.filter(n=>['profile_read','recall_memory','reply_mention'].includes(n))) {
@@ -121,6 +121,14 @@ globalThis.fetch = async (url, options) => {
         if (spec.additionalProperties!==false || Object.keys(spec.properties).sort().join()!==fields.join() ||
             (name!=='document_create' && (!data.documents?.length || !spec.required.includes('id'))))
           throw Error('Invalid document tool declarations');
+      }
+      if(tools.includes('topic_summary')) {
+        const spec=body.tools.find(t=>t.function.name==='topic_summary').function.parameters;
+        if (!tools.includes('history_fuzzy') || spec.additionalProperties!==false ||
+            Object.keys(spec.properties).sort().join()!=='query,source,terms' ||
+            spec.properties.query.type!=='string' || spec.properties.terms.type!=='array' ||
+            spec.properties.source.pattern!=='^T[a-f0-9]{8}-[1-8]$')
+          throw Error('Invalid topic summary declaration');
       }
       if(tools.includes('history_exact') || tools.includes('history_fuzzy')) {
         const schema=name=>body.tools.find(t=>t.function.name===name)?.function.parameters;

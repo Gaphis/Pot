@@ -106,16 +106,23 @@ export class ModelExecutor {
     return this.routesByRole ? this.instances.get(this.routesByRole[role])! : this.current;
   }
   get targets() {
-    if (!this.routesByRole) return this.current.targets;
+    if (!this.routesByRole && !this.current.targets) return;
     const merged={} as NonNullable<ModelBindings['targets']>;
-    for (const role of agentRole.options) Object.assign(merged,{[role]:this.binding(role).selected(role)});
+    for (const role of agentRole.options) {
+      const binding=this.binding(role);
+      const target=binding.selected(role)!;
+      const reason=this.routesByRole?.[role].recovering ? 'recovering' : binding.unavailableReason(role);
+      // Keep the identity of usable targets for in-flight vision guards.
+      Object.assign(merged,{[role]:reason ? {...target,ready:false,reason} : target});
+    }
     return merged;
   }
   private get active() { return this.routesByRole ? [...this.instances.values()] : [this.current]; }
   get pauses() { return this.active.flatMap(b=>b.pauses.map(p=>b.bridge?{...p,bridge:b.bridge}:p)); }
   get recovering() {
-    return this.routesByRole ? Object.values(this.routesByRole).some(route=>route.recovering)
-      : this.current.recovering;
+    if (!this.routesByRole) return this.current.recovering;
+    const blocked=(['main','interest'] as const).filter(role=>!this.binding(role).admitted(role));
+    return blocked.length>0 && blocked.every(role=>this.routesByRole![role].recovering);
   }
 
   bindBridges(routes:BridgeRoutes) {

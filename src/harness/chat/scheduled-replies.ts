@@ -193,12 +193,19 @@ export class ScheduledReplies {
     check();
     let reply:PreparedReply = {segments:[{type:'text',text:job.text}]};
     if (job.kind === 'agent') {
+      // The public task result carries a code only. Preserve the sanitized
+      // provider classification locally for the schedule retry decision.
+      let failure:BridgeError|undefined;
       const work = this.background.schedule('direct', groupId, [], async (abort) => {
         check();
         // Timers are scoped by their persisted job ID, never an artificial
         // shared chat user, even when recurring executions opt into reuse.
         reply=await this.agents.run('schedule_create',{groupId,userId:job.id},AbortSignal.any([signal,abort]),
-          (active,execution)=>this.timedAnswer(job,active,beginEffect,execution?.session));
+          (active,execution)=>this.timedAnswer(job,active,beginEffect,execution?.session))
+          .catch(error=>{
+            if (error instanceof BridgeError) failure=error;
+            throw error;
+          });
         return 'observed';
       },{turnId:currentTurnId()});
       const stop = () => this.background.cancel(work.id);
@@ -211,7 +218,7 @@ export class ScheduledReplies {
           // only before any external operation or delivery has started.
           signal.throwIfAborted();
           const code=result.state==='cancelled' ? 'BUSY' : result.error ?? 'TASK_FAILED';
-          throw new BridgeError(code, 'Scheduled inference failed.');
+          throw new BridgeError(code, 'Scheduled inference failed.', undefined, failure?.code===code ? failure.transport : undefined);
         }
       } finally {
         signal.removeEventListener('abort', stop);

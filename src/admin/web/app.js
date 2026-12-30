@@ -88,7 +88,7 @@ setupNavigation(client, page => {
   active = page;
   if (!latest) return;
   stickers(latest,page);
-  if (page === 'sessions' || page === 'plugins') void client.poll();
+  if (page === 'sessions' || page === 'plugins' || page === 'interest') void client.poll();
   pages[page]?.(latest);
   overview(latest);
 }, page => page !== 'models' || pi.leaveRoles());

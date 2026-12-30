@@ -70,8 +70,12 @@ export class MessageIngress {
           return events.record('live','note',label+' · 未识别或格式不支持，已忽略');
         }
         const title = label + ' · /' + command.name;
-        if (!(command.name==='tool' ? policy.replyGranted(message.groupId) : policy.allowedReply(message.groupId)))
+        const local = ['tool','status','help','tasks'].includes(command.name) ||
+          (command.name==='draw' && /^(?:result$|auth(?:\s|$))/i.test(command.argument));
+        if (!policy.replyGranted(message.groupId))
           return events.record('live', 'note', title + ' · 未授权回复，已跳过');
+        if (!local && !ready())
+          return events.record('live', 'note', title + ' · 模型未就绪，已跳过');
         if (command.name === 'update') {
           if (!personality?.permit(message))
             return events.record('live', 'note', title + ' · 未授权或重复更新，已跳过');

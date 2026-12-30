@@ -38,6 +38,7 @@ export function initLocalConfig(folder: string) {
   createMissing(resolve(folder,'task-agents.local.json'),{types:{}});
   createMissing(resolve(folder,'search.local.json'), Object.fromEntries(services.filter(s=>s.localSearch).map(s=>[s.id,null])));
   createMissing(resolve(folder, 'bridges.local.json'), {enabled:['pi'],roles:{},options:{}});
+  createMissing(resolve(folder, 'pi-environment.local.json'), { names:[] });
   createMissing(resolve(folder, 'pi-network.local.json'), { proxy: 'inherit' });
   createMissing(resolve(folder, 'qq-network.json'), { proxy: 'direct' });
   for (const {settings} of services) if (settings) createMissing(resolve(folder,settings.file),settings.defaults);

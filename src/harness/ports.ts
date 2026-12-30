@@ -46,7 +46,8 @@ export interface HarnessPorts {
   repeatImage?: Original;
   cachedEcho?: CachedEcho;
   messages?: MessageStore;
-  archive?: Pick<import('./group-archive.js').GroupArchive, 'quote' | 'references' | 'groupProfile' | 'prepareGroup' | 'commitGroup' | 'withHistory'>;
+  archive?: Pick<import('./group-archive.js').GroupArchive, 'quote' | 'references' | 'groupProfile' | 'prepareGroup' | 'commitGroup' | 'withHistory'> &
+    Partial<Pick<import('./group-archive.js').GroupArchive, 'lastRepeat'|'topicSources'>>;
   archivedImages?: (source: Message, digests: (string | undefined)[]) => Message | undefined;
   mainHistories?: Map<string, GateHistory>;
   gateHistories?: Map<string, GateHistory>;

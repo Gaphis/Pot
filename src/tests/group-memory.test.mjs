@@ -516,3 +516,19 @@ test('an opaque quote keeps its visible direct ref when no ancestor fits',async(
   }
   assert.equal(fitQuotes(missingQuotes([quote],visible),100),undefined);
 });
+
+test('two opaque links fit exactly 99 bytes in either order and take priority over ancestors',async()=>{
+  const {missingQuotes,fitQuotes,quoteSource}=await import('../../bin/harness/quote-context.js');
+  const ids=['#123456789abc','p'];
+  const rows=ids.map((id,i)=>({[quoteSource]:hash(id),text:'body',self:false,sameSender:false,media:[],
+    clipped:false,triggerId:i?'q':'#abcdefghijkl'}));
+  const refs=(items,limit)=>fitQuotes(missingQuotes(items,new Map(ids.map(id=>[hash(id),id])),
+    new Set(rows.map(r=>r.triggerId))),limit);
+  for (const items of [rows,rows.toReversed()]){
+    const output=refs(items,99);
+    assert.deepEqual(output.map(r=>r.triggerId),items.map(r=>r.triggerId));
+    assert.equal(Buffer.byteLength(',"archivedQuotes":'+JSON.stringify(output)),99);
+    assert.equal(refs(items,98).length,1);
+    assert.equal(refs(items.map(row=>({...row,parents:[{...row,[quoteSource]:hash('older'),text:'a'.repeat(192)}]})),99).length,2);
+  }
+});

@@ -25,6 +25,7 @@ export interface TurnData {
   groupProfile?: string;
   historyEnabled?: boolean;
   fuzzyEnabled?: boolean;
+  topicEnabled?: boolean;
   archivedQuotes?: import('./quote-context.js').TurnQuote[];
   toolHints?: string[];
   toolFeedback?: {name:string; data:unknown};

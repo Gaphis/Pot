@@ -32,6 +32,45 @@ function open(t,dir,allowed=()=>true) {
   return archive;
 }
 
+test('the last repeat stores scoped fingerprints only and follows archive visibility, retention and clearing',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:at});
+  let allowed=true;
+  const archive=new GroupArchive(folder(t),()=>allowed,()=>assert.fail('archive failure'),1);
+  const first=message('one','caption',{attachments:[{kind:'image/png',id:'original'}]});
+  const second=message('two','caption',{attachments:[{kind:'image/jpeg',id:'copy'}],userId:'bob'});
+  const output=Buffer.from('second encoding');
+  const echo={groupId:group,repeat:true,sourceIds:['one','two'],replyToId:'two',
+    segments:[{type:'text',text:'caption'},{type:'image',data:output}]};
+  try {
+    archive.receive(first);
+    archive.receive(second);
+    archive.image(first,'original',fingerprint(image));
+    archive.image(second,'copy',fingerprint(output));
+    archive.sent(echo,{id:'echo1'});
+    archive.close();
+    allowed=false;
+    assert.equal(archive.lastRepeat(group),undefined);
+    allowed=true;
+    assert.deepEqual(archive.lastRepeat(group),{
+      caption:sourceKey(group,'caption'),images:[fingerprint(output),fingerprint(image)],
+    });
+    archive.withdraw(group,'two');
+    assert.equal(archive.lastRepeat(group),undefined);
+    archive.sent(echo,{id:'late'});
+    assert.equal(archive.lastRepeat(group),undefined);
+    archive.receive(message('three','new'));
+    const next={...echo,replyToId:'three',sourceIds:['three'],segments:[{type:'text',text:'new'}]};
+    archive.sent(next,{id:'echo2'});
+    assert.deepEqual(archive.lastRepeat(group),{caption:sourceKey(group,'new'),images:[]});
+    const count=()=>archive.rooms.get(group).db.prepare('SELECT count(*) AS n FROM last_repeat').get().n;
+    assert.equal(count(),1);
+    t.mock.timers.tick(86400001);
+    assert.equal(archive.lastRepeat(group),undefined);
+    await archive.clear(group);
+    assert.equal(count(),0);
+  } finally { archive.close(); }
+});
+
 test('group history survives restart, paginates beyond the live window and scopes identity and reply links',t=>{
   const dir=folder(t);
   const first=open(t,dir);

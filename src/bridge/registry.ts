@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { bridgeEnvironment } from '../shared/bridge-env.js';
 import { lstatSync, readFileSync } from 'node:fs';
-import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 import type { BridgePlugin, BridgeRoute, BridgeRoutes, ModelBridge } from '../shared/bridge-contract.js';
 import { agentRole, bridgeSelection, inheritFrom, targetFor, type AgentRole } from '../shared/model-contract.js';
@@ -18,6 +18,7 @@ const config=z.strictObject({
 type Settings=z.infer<typeof config>;
 type Entry=BridgeRoute & {connection:ModelBridge};
 // A handshake can be superseded while other candidates are still starting.
+type Offline={route:BridgeRoute;failure:string;timer?:NodeJS.Timeout};
 type Candidate={entry:Entry;valid:boolean};
 const unavailable=(id:string):BridgeRoute=>({id,selection:{
   model:'unconfigured',provider:'unconfigured',reasoning:'none',ready:false,images:false,search:false,
@@ -27,10 +28,13 @@ export class BridgeRegistry {
   private readonly plugins=new Map<string,BridgePlugin>();
   private readonly environments=new Map<string,NodeJS.ProcessEnv>();
   private readonly entries=new Map<string,Entry>();
+  private readonly offline=new Map<string,Offline>();
   private readonly retained=new Map<string,Record<string,string>>();
   private readonly pending=new Set<Promise<void>>();
   private readonly closing=new Set<Promise<void>>();
   private settings:Settings;
+  private disk?:string;
+  private healthRevision=0;
   private stopped=false;
   private readonly stop=new AbortController();
   private changing=false;
@@ -46,23 +50,35 @@ export class BridgeRegistry {
       this.plugins.set(key,plugin);
       this.environments.set(key,bridgeEnvironment(env,plugin.environment));
     }
-    const info=lstatSync(file,{throwIfNoEntry:false});
-    if (info && (!info.isFile() || info.size>65536)) throw Error('Invalid bridge settings.');
-    const saved=config.parse(info ? JSON.parse(readFileSync(file,'utf8')) : {enabled:['pi']});
+    this.disk=this.readDisk();
+    const saved=config.parse(this.disk===undefined ? {enabled:['pi']} : JSON.parse(this.disk));
     // A dormant plugin may have been removed since the last save. Do not
     // expose its options or accept new values for an uninstalled plugin.
     for (const [key,values] of Object.entries(saved.options)) {
-      if (this.plugins.has(key) || saved.enabled.includes(key)) continue;
-      this.retained.set(key,values);
-      delete saved.options[key];
+      const plugin=this.plugins.get(key);
+      // Fields that disappeared in an upgrade are never passed to the new
+      // plugin. Retain them separately from current settings until cleanup.
+      const known=new Set(plugin?.fields?.map(field=>field.key));
+      const old=Object.fromEntries(Object.entries(values).filter(([field])=>!known.has(field)));
+      if (!plugin || Object.keys(old).length) this.retained.set(key,old);
+      for (const field of Object.keys(old)) delete values[field];
+      if (!Object.keys(values).length) delete saved.options[key];
     }
-    this.settings=this.validate(saved);
+    this.settings=this.validate(saved,true);
   }
 
-  private validate(raw:unknown) {
+  private readDisk() {
+    const info=lstatSync(this.file,{throwIfNoEntry:false});
+    if (!info) return;
+    if (!info.isFile() || info.size>65536) throw new InputError('模型桥配置文件无效。');
+    return readFileSync(this.file,'utf8');
+  }
+
+  private validate(raw:unknown,boot=false) {
     const settings=config.parse(raw);
     for (const key of [...settings.enabled,...Object.keys(settings.options)]) {
       const plugin=this.plugins.get(key);
+      if (!plugin && boot) continue;
       if (!plugin) throw new InputError('未安装指定的模型桥。');
       const fields=new Set(plugin.fields?.map(field=>field.key));
       for (const name of Object.keys(settings.options[key]??{}))
@@ -75,10 +91,13 @@ export class BridgeRegistry {
 
   private persist(settings:Settings,remove?:string) {
     const options={...settings.options};
-    for (const [key,values] of this.retained) if (key!==remove) options[key]=values;
+    for (const [key,values] of this.retained) if (key!==remove) options[key]={...values,...options[key]};
     const value=JSON.stringify({...settings,options},null,2)+'\n';
     if (Buffer.byteLength(value)>65536) throw new InputError('模型桥设置过大。');
+    if (this.readDisk()!==this.disk)
+      throw new InputError('磁盘上的模型桥设置已变化，请重启机器人重新载入后再修改。');
     atomicText(this.file,value);
+    this.disk=value;
     if (remove) this.retained.delete(remove);
   }
 
@@ -95,14 +114,15 @@ export class BridgeRegistry {
     const slots=new Map<string,BridgeRoute>();
     for (const role of agentRole.options) {
       const key=this.assigned(role);
-      if (!slots.has(key)) slots.set(key,this.entries.get(key)??unavailable(key));
+      if (!slots.has(key)) slots.set(key,this.entries.get(key)??this.offline.get(key)?.route??unavailable(key));
       routes[role]=slots.get(key)!;
     }
     return routes;
   }
 
-  private notify(key:string,ready:boolean) {
-    this.revision=randomUUID();
+  private notify(key:string,ready:boolean,healthOnly=false) {
+    if (healthOnly) this.healthRevision++;
+    else this.revision=randomUUID();
     this.onChange?.(this.routes(),key,ready);
   }
 
@@ -118,37 +138,33 @@ export class BridgeRegistry {
       // this generation alone and invalidate old calls on this bridge.
       if (this.entries.get(id)?.connection!==connection) return;
       this.entries.set(id,candidate.entry);
-      this.notify(id,candidate.valid);
+      this.notify(id,candidate.valid,true);
     };
     return candidate;
   }
 
   private async open(key:string,settings:Settings):Promise<Candidate> {
     const plugin=this.plugins.get(key)!;
-    for (let attempt=0;;attempt++) {
-      if (this.stopped) throw new BridgeError('CANCELLED','Bridge registry closed.');
-      let connection:ModelBridge|undefined;
-      try {
-        connection=plugin.create({
-          environment:{...this.environments.get(key)},imageCache:this.imageCache,
-          options:Object.freeze({...settings.options[key]}),
-        });
-        const candidate=this.watch(key,connection);
-        const initial=candidate.entry;
-        const signal=AbortSignal.any([this.stop.signal,AbortSignal.timeout(13_000)]);
-        const selection=await untilAborted(signal,()=>connection!.selection());
-        if (candidate.entry===initial) {
-          initial.selection=bridgeSelection.parse(selection);
-          candidate.valid=true;
-        }
-        if (this.stopped || !connection.ready || !candidate.valid) throw new BridgeError('BRIDGE_EXIT','Bridge offline.');
-        return candidate;
-      } catch (error) {
-        if (connection) await this.retire(connection);
-        if (attempt || this.changing || !this.retry || !(error instanceof BridgeError) ||
-            !['BRIDGE_EXIT','TIMEOUT'].includes(error.code)) throw error;
-        await delay(400);
+    if (this.stopped) throw new BridgeError('CANCELLED','Bridge registry closed.');
+    let connection:ModelBridge|undefined;
+    try {
+      connection=plugin.create({
+        environment:{...this.environments.get(key)},imageCache:this.imageCache,
+        options:Object.freeze({...settings.options[key]}),
+      });
+      const candidate=this.watch(key,connection);
+      const initial=candidate.entry;
+      const signal=AbortSignal.any([this.stop.signal,AbortSignal.timeout(13_000)]);
+      const selection=await untilAborted(signal,()=>connection!.selection());
+      if (candidate.entry===initial) {
+        initial.selection=bridgeSelection.parse(selection);
+        candidate.valid=true;
       }
+      if (this.stopped || !connection.ready || !candidate.valid) throw new BridgeError('BRIDGE_EXIT','Bridge offline.');
+      return candidate;
+    } catch (error) {
+      if (connection) await this.retire(connection);
+      throw error;
     }
   }
 
@@ -165,23 +181,59 @@ export class BridgeRegistry {
   }
 
   private async startAll() {
-    await Promise.all(this.settings.enabled.map(async key=>{
-      try {
-        const {entry,valid}=await this.open(key,this.settings);
-        if (this.stopped || !valid || !entry.connection.ready) this.retire(entry.connection);
-        else this.entries.set(key,entry);
-      } catch { /* Keep the other bridges and management UI usable. */ }
-    }));
+    await Promise.all(this.settings.enabled.map(key=>this.bootstrap(key)));
+  }
+
+  // Retry an early process exit once before publishing the initial health.
+  // Slow handshakes and subsequent attempts must not hold up the console.
+  // After publication the bridge owns recovery.
+  private async bootstrap(key:string,previous?:Offline,attempt=0) {
+    const current=()=>!this.stopped && !this.entries.has(key) &&
+      this.settings.enabled.includes(key) && this.offline.get(key)===previous;
+    if (!current()) return;
+    try {
+      if (!this.plugins.has(key)) throw new BridgeError('MISSING_PLUGIN','Bridge not installed.');
+      const started=Date.now();
+      const candidate=await this.open(key,this.settings).catch(async error=>{
+        if (previous || !this.retry || !(error instanceof BridgeError) || error.code!=='BRIDGE_EXIT' ||
+            Date.now()-started>5000 || !current()) throw error;
+        await delay(400,undefined,{signal:this.stop.signal});
+        return this.open(key,this.settings);
+      });
+      if (!current()) return void this.retire(candidate.entry.connection);
+      if (!candidate.valid || !candidate.entry.connection.ready) {
+        this.retire(candidate.entry.connection);
+        throw new BridgeError('BRIDGE_EXIT','Bridge offline.');
+      }
+      this.offline.delete(key);
+      this.entries.set(key,candidate.entry);
+    } catch (error) {
+      if (!current()) return;
+      const code=error instanceof BridgeError ? error.code :
+        error instanceof DOMException && error.name==='TimeoutError' ? 'TIMEOUT' : 'INVALID_SELECTION';
+      const failure=['TIMEOUT','BRIDGE_EXIT','MISSING_PLUGIN'].includes(code)?code:'INVALID_SELECTION';
+      const recovering=this.retry && (failure==='BRIDGE_EXIT' || failure==='TIMEOUT');
+      const item:Offline={route:{...unavailable(key),recovering},failure};
+      this.offline.set(key,item);
+      if (recovering) item.timer=setTimeout(()=>{
+        this.track(this.bootstrap(key,item,attempt+1));
+      },Math.min(60000,1000*2**Math.min(6,attempt))).unref();
+    }
+    if (previous) this.notify(key,this.entries.has(key),true);
   }
 
   snapshot() {
-    const plugins=[...this.plugins.values()].map(plugin=>{
-      const entry=this.entries.get(plugin.id);
+    const ids=new Set([...this.plugins.keys(),...this.settings.enabled]);
+    const plugins=[...ids].map(id=>{
+      const plugin=this.plugins.get(id);
+      const offline=this.offline.get(id);
+      const entry=this.entries.get(id);
       const roles=entry && agentRole.options.filter(role=>targetFor(entry.selection,role).ready);
-      return {id:plugin.id,label:plugin.label,fields:plugin.fields,roles,recovering:!!entry?.recovering,
+      return {id,label:plugin?.label??id,fields:plugin?.fields,roles,failure:offline?.failure,
+        recovering:!!(entry?.recovering || offline?.route.recovering),
         ready:!!entry?.connection.ready && !!roles?.length};
     });
-    return {revision:this.revision,settings:structuredClone(this.settings),retainedOptions:[...this.retained.keys()],
+    return {revision:this.revision,healthRevision:this.healthRevision,settings:structuredClone(this.settings),retainedOptions:[...this.retained.keys()],
       plugins,roles:agentRole.options,inheritFrom};
   }
 
@@ -214,14 +266,22 @@ export class BridgeRegistry {
     }
     const next='settings' in request ? this.validate(request.settings) : this.settings;
     const restart='restart' in request ? request.restart : undefined;
-    if (restart && !next.enabled.includes(restart)) throw new InputError('此模型桥未启用。');
+    if (restart && (!next.enabled.includes(restart) || !this.plugins.has(restart))) throw new InputError('此模型桥未启用。');
     this.changing=true;
     const replacements=new Map<string,Candidate>();
     try {
       const starts=next.enabled.filter(key=>key===restart || !this.settings.enabled.includes(key) ||
         JSON.stringify(next.options[key])!==JSON.stringify(this.settings.options[key]));
+      const affected=new Set([...starts,...this.settings.enabled.filter(key=>!next.enabled.includes(key))]);
+      for (const role of agentRole.options) {
+        const parent=inheritFrom[role];
+        const target=next.roles[role] ?? (parent && next.roles[parent]) ?? next.enabled[0]!;
+        if (target!==this.assigned(role)) {affected.add(this.assigned(role));affected.add(target);}
+      }
+      const original=Array.from(affected,key=>[key,this.entries.get(key)] as const);
       const results=await Promise.allSettled(starts.map(async key=>replacements.set(key,await this.open(key,next))));
       if (results.some(r=>r.status==='rejected') || this.stopped || request.revision!==this.revision ||
+          original.some(([key,entry])=>this.entries.get(key)!==entry) ||
           [...replacements.values()].some(c=>!c.valid || !c.entry.connection.ready) ||
           (deadline && Date.now()>=deadline))
         throw new InputError('模型桥启动失败或状态已变化，原配置未改动。');
@@ -230,6 +290,12 @@ export class BridgeRegistry {
         if (!next.enabled.includes(key) || replacements.has(key)) {
           this.entries.delete(key);
           this.retire(entry.connection);
+        }
+      }
+      for (const [key,item] of this.offline) {
+        if (!next.enabled.includes(key) || replacements.has(key)) {
+          clearTimeout(item.timer);
+          this.offline.delete(key);
         }
       }
       this.settings=next;
@@ -245,6 +311,8 @@ export class BridgeRegistry {
   async close() {
     this.stopped=true;
     this.stop.abort();
+    for (const item of this.offline.values()) clearTimeout(item.timer);
+    this.offline.clear();
     this.onChange=undefined;
     for (const {connection} of this.entries.values()) this.retire(connection);
     this.entries.clear();

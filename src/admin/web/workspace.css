@@ -319,3 +319,20 @@ body[data-page=interest] .homeGrid { grid-template-columns:repeat(2,minmax(0,1fr
 #bridgeSettings label span {width:78px;color:var(--dim)}
 #bridgeSettings select,#bridgeSettings input {flex:1;min-width:0;padding:9px;border:1px solid var(--line);border-radius:9px;background:var(--paper)}
 #bridgeFeedback {margin-top:10px}
+
+#mentionWindow {margin:12px 0 18px}
+#mentionWindow label {display:flex;align-items:center;gap:8px;cursor:pointer}
+#mentionDays {margin-top:10px;display:grid;gap:4px;grid-template-columns:repeat(7,minmax(0,1fr));max-width:440px}
+#mentionDays button {padding:6px 0;min-height:36px;font-size:13px;background:var(--paper);color:var(--dim);border-color:var(--line)}
+#mentionDays [aria-pressed=true] {background:var(--brand);color:#fff;border-color:var(--brand)}
+#mentionDays button:focus-visible {outline-offset:2px}
+#mentionTimes .actions {margin:10px 0;align-items:center}
+#mentionTimes input {width:auto;max-width:124px;border:1px solid var(--line);border-radius:8px;padding:7px}
+#mentionSpan {font-size:12px;color:var(--dim)}
+
+.schedulePreview summary {font-size:13px;color:var(--deep);margin-top:8px;display:inline-flex}
+.schedulePreview small {display:block;margin:6px 0;font-variant-numeric:tabular-nums}
+.schedulePreview .chip {margin-left:10px}
+#tracePreview {width:min(580px,95vw)}
+#traceJson {font-size:12px;line-height:1.55;max-height:48vh;overflow:auto;background:var(--bg);padding:16px;border-radius:12px}
+#turnTrace {flex-wrap:wrap;gap:10px}

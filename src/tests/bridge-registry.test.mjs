@@ -274,3 +274,144 @@ test('registry close waits for unpublished candidates during both startup and ed
     assert.ok(closed);
   }
 });
+
+test('retired fields stay isolated after a disabled plugin upgrade, with current fields intact',async t=>{
+  const {file,base,make,apply}=temporaryRegistry(t);
+  const first=make([{...base,id:'aux',fields:[{key:'model'},{key:'retired'}]}]);
+  await first.start();
+  const options={aux:{model:'A',retired:'old-value'}};
+  for (const enabled of [['pi','aux'],['pi']]) await apply(first,{settings:{enabled,options}});
+  await first.close();
+  const next=make([{...base,id:'aux',fields:[{key:'model'},{key:'replacement'}]}]);
+  t.after(()=>next.close());
+  await next.start();
+  const state=next.snapshot();
+  assert.deepEqual(state.retainedOptions,['aux']);
+  assert.equal(next.routes().main.selection.ready,true);
+  assert.doesNotMatch(JSON.stringify(state),/old-value/);
+  assert.deepEqual(state.settings.options,{aux:{model:'A'}});
+  await assert.rejects(apply(next,{settings:{enabled:['pi'],options}}));
+  await apply(next,{settings:{enabled:['pi','aux'],options:{aux:{model:'B'}}}});
+  assert.deepEqual(JSON.parse(readFileSync(file)).options,{aux:{model:'B',retired:'old-value'}});
+  await apply(next,{removeOptions:'aux'});
+  assert.deepEqual(JSON.parse(readFileSync(file)).options,{aux:{model:'B'}});
+});
+
+test('edits and targeted cleanup never overwrite external edits, including a new file',async t=>{
+  const {file,make,apply}=temporaryRegistry(t);
+  const first=make();
+  await first.start();
+  writeFileSync(file,JSON.stringify({enabled:['pi'],options:{retired:{x:'keep'}}}));
+  await assert.rejects(apply(first,{settings:first.snapshot().settings}),/磁盘/);
+  await first.close();
+  const next=make();
+  t.after(()=>next.close());
+  await next.start();
+  const handEdited=JSON.stringify({enabled:['pi'],roles:{memory:'pi'},options:{retired:{x:'keep'}}});
+  writeFileSync(file,handEdited);
+  await assert.rejects(apply(next,{removeOptions:'retired'}),/磁盘/);
+  await assert.rejects(apply(next,{settings:next.snapshot().settings}),/磁盘/);
+  assert.equal(readFileSync(file,'utf8'),handEdited);
+});
+
+test('an auxiliary outage preserves drafts and cannot mask missing main or unsupported roles',async t=>{
+  const {make,base,apply}=temporaryRegistry(t);
+  const registry=make([{...base,id:'aux'}]);
+  t.after(()=>registry.close());
+  await registry.start();
+  await apply(registry,{settings:{enabled:['pi','aux'],roles:{memory:'aux'}}});
+  const models=new ModelRouter(config,'deepseek',{});
+  registry.onChange=routes=>models.bindBridges(routes);
+  const main=registry.connection('pi'),other=registry.connection('aux');
+  main.onHealth(true,{...demoTarget('text'),tools:false});
+  for (const role of ['vision','detail','task']) {
+    assert.equal(models.agentModels[role].ready,false);
+    assert.equal(models.roleReady(role),false);
+  }
+  assert.equal(models.agentModels.task.reason,'tools');
+  assert.equal(models.agentModels.main.ready,true);
+  main.onHealth(true,{...demoTarget('missing'),ready:false});
+  const draft=registry.snapshot();
+  other.onHealth(false);
+  assert.equal(registry.snapshot().revision,draft.revision);
+  assert.notEqual(registry.snapshot().healthRevision,draft.healthRevision);
+  assert.equal(models.agentModels.memory.reason,'recovering');
+  assert.equal(models.ready,false);
+  assert.equal(models.recovering,false);
+  await registry.change({revision:draft.revision,settings:{...draft.settings,roles:{memory:'aux',main:'pi'}}});
+});
+
+test('Pi user-declared key names enable custom offline selection only for Pi',async t=>{
+  const {dir,file,base}=temporaryRegistry(t);
+  const {piEnvironmentKeys}=await import('../../bin/plugin/bridge/pi/environment.js');
+  const keyFile=join(dir,'pi-environment.local.json');
+  writeFileSync(keyFile,JSON.stringify({names:['POT_DEMO_LOCAL_KEY']}));
+  writeFileSync(join(dir,'settings.json'),JSON.stringify({defaultProvider:'local-demo',defaultModel:'demo'}));
+  writeFileSync(join(dir,'models.json'),JSON.stringify({providers:{'local-demo':{
+    baseUrl:'http://127.0.0.1:1/v1',api:'openai-completions',apiKey:'$POT_DEMO_LOCAL_KEY',models:[{id:'demo',name:'Demo'}],
+  }}}));
+  writeFileSync(file,JSON.stringify({enabled:['pi','second']}));
+  const environment={PI_OFFLINE:'1',PI_CODING_AGENT_DIR:dir,HOME:dir,USERPROFILE:dir,
+    PATH:process.env.PATH,SystemRoot:process.env.SystemRoot,POT_DEMO_LOCAL_KEY:'test-only-value'};
+  let received;
+  const other={...base,id:'second',create(ctx){received=ctx.environment;return base.create();}};
+  const registry=new BridgeRegistry([{...pi,environment:piEnvironmentKeys(keyFile)},other],file,undefined,environment);
+  t.after(()=>registry.close());
+  await registry.start();
+  const target=registry.routes().main.selection;
+  assert.deepEqual([target.provider,target.model,target.ready],['local-demo','demo',true]);
+  assert.equal(received.POT_DEMO_LOCAL_KEY,undefined);
+  assert.doesNotMatch(JSON.stringify(registry.snapshot()),/POT_DEMO_LOCAL_KEY|test-only-value/);
+});
+
+test('initial timeout recovers automatically without retrying malformed selections or reviving a disabled bridge',async t=>{
+  const {file,base,apply}=temporaryRegistry(t);
+  writeFileSync(file,JSON.stringify({enabled:['pi','broken','removed']}));
+  t.mock.timers.enable({apis:['setTimeout']});
+  const tries={},closed=[];
+  const plugins=['pi','broken','removed'].map(id=>({...base,id,create:()=>({
+    ready:true,async selection(){
+      tries[id]=(tries[id]??0)+1;
+      if(id==='broken')return {};
+      if(tries[id]<3)throw new DOMException('fixture','TimeoutError');
+      return demoTarget(id);
+    },async close(){closed.push(id);},
+  })}));
+  const registry=new BridgeRegistry(plugins,file);
+  t.after(()=>registry.close());
+  await registry.start();
+  const state=registry.snapshot();
+  assert.equal(registry.routes().main.recovering,true);
+  assert.deepEqual(state.plugins.map(p=>p.failure),['TIMEOUT','INVALID_SELECTION','TIMEOUT']);
+  assert.equal(closed.length,3);
+  await apply(registry,{settings:{enabled:['pi','broken']}});
+  const revision=registry.snapshot().revision;
+  const turn=()=>new Promise(resolve=>setImmediate(resolve));
+  t.mock.timers.tick(1000);await turn();
+  assert.equal(tries.pi,2);
+  t.mock.timers.tick(1999);await turn();
+  assert.equal(tries.pi,2);
+  t.mock.timers.tick(1);await turn();
+  assert.deepEqual(tries,{pi:3,broken:1,removed:1});
+  assert.equal(registry.routes().main.selection.ready,true);
+  assert.equal(registry.snapshot().revision,revision);
+  assert.equal(registry.snapshot().plugins[0].failure,undefined);
+});
+
+test('a missing enabled plugin isolates its assigned roles and remains removable in the console',async t=>{
+  const {file,make,apply}=temporaryRegistry(t);
+  writeFileSync(file,JSON.stringify({...roleMap,options:{second:{model:'old-private-value'}}}));
+  const registry=make();
+  t.after(()=>registry.close());
+  await registry.start();
+  assert.equal(registry.routes().main.selection.ready,true);
+  assert.equal(registry.routes().interest.selection.ready,false);
+  assert.equal(registry.routes().interest.id,'second');
+  const view=registry.snapshot();
+  assert.equal(view.plugins.find(p=>p.id==='second').failure,'MISSING_PLUGIN');
+  assert.doesNotMatch(JSON.stringify(view),/old-private-value/);
+  await assert.rejects(apply(registry,{settings:roleMap}));
+  await apply(registry,{settings:{enabled:['pi']}});
+  assert.equal(registry.routes().interest.id,'pi');
+  assert.equal(JSON.parse(readFileSync(file)).options.second.model,'old-private-value');
+});

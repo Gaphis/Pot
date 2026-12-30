@@ -34,12 +34,12 @@ function read(file:string):Data {
 // Each editor sees a separate projection. Optimistic checks cover only the
 // relevant slice. Unrelated settings and private workflow details stay on disk.
 export class FeatureSettings {
-  private readonly editors=new Map<string,{view:Data;save:(version:string,values:Data)=>void}>();
+  private readonly editors=new Map<string,{view:Data;refresh?:()=>void;save:(version:string,values:Data)=>void}>();
 
   constructor(root:string,config:Config,reload:(kind:'voice'|'search')=>void) {
     const harness=join(root,'harness.json');
     const add=<T extends Data>(key:string,file:string,schema:z.ZodType<T>,project:(d:Data)=>T,
-        patch:(d:Data,v:T)=>void,apply?:(v:T)=>void)=>{
+        patch:(d:Data,v:T)=>void,apply?:(v:T)=>void,live?:()=>T)=>{
       try {
         let value=project(read(file));
         const view:Data={values:value,version:revision(value),restart:!apply};
@@ -52,7 +52,13 @@ export class FeatureSettings {
           view.profiles=entries;
         };
         profiles();
+        // The gate editor shares its retry count with the timing editor.
+        const refresh=live && (()=>{
+          value=live();
+          Object.assign(view,{values:value,version:revision(value)});
+        });
         const save=(previous:string,raw:Data)=>{
+          refresh?.();
           const next=schema.parse(raw);
           updateConfig(file,{previous,current:revision(value),read:d=>revision(project(d)),
             patch:d=>patch(d,next),conflict:'该项设置已变更，请刷新后重试。',
@@ -63,7 +69,7 @@ export class FeatureSettings {
               Object.assign(view,{values:value,version:revision(value),pending:!apply});
             }});
         };
-        this.editors.set(key,{view,save});
+        this.editors.set(key,{view,refresh,save});
       } catch { this.editors.set(key,{view:{invalid:true},save:()=>{throw new InputError('请先检查本机配置。');}}); }
     };
     add('voice',join(root,'voice.local.json'),speech,d=>{
@@ -98,7 +104,7 @@ export class FeatureSettings {
     add('drawing',harness,drawing,d=>configSchema.shape.drawing.parse(d.drawing),
       (d,v)=>{d.drawing=v;},v=>Object.assign(config.drawing,v));
     add('timing',harness,timing,d=>timing.strip().parse(d),
-      (d,v)=>Object.assign(d,v),v=>Object.assign(config,v));
+      (d,v)=>Object.assign(d,v),v=>Object.assign(config,v),()=>timing.strip().parse(config));
     add('history',harness,history,d=>({
       ...configSchema.shape.historyWindowKiB.parse(d.historyWindowKiB),
       ambientMinutes:configSchema.shape.ambientMinutes.parse(d.ambientMinutes),
@@ -122,7 +128,10 @@ export class FeatureSettings {
     }
   }
 
-  snapshot() { return Object.fromEntries([...this.editors].map(([name,item])=>[name,item.view])); }
+  snapshot() {
+    for (const editor of this.editors.values()) editor.refresh?.();
+    return Object.fromEntries([...this.editors].map(([name,item])=>[name,item.view]));
+  }
   save(raw:unknown) {
     const {key,version,values}=request.parse(raw);
     const editor=this.editors.get(key);
