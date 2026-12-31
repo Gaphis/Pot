@@ -93,13 +93,17 @@ async function instance(t, extra = [], fixture = false, terminal = false, option
     assert.doesNotMatch(body, /demo-access/);
     return JSON.parse(body);
   }
-  async function until(check) {
-    for (let n = 0; n < 120; n++) {
-      const state = await api();
+  async function until(check,timeoutMs) {
+    const deadline=timeoutMs===undefined ? undefined : performance.now()+timeoutMs;
+    let state;
+    for (let n=0;deadline===undefined ? n<120 : performance.now()<deadline;n++) {
+      state=await api();
       if (check(state)) return state;
-      await delay(15);
+      await delay(deadline===undefined?15:40);
     }
-    assert.fail('Timed out waiting for state');
+    assert.fail('Timed out waiting for state · '+JSON.stringify({
+      phase:state.phase,counts:state.counts,sending:state.sending,modelReady:state.modelReady,
+    }));
   }
   return { cwd, url, raw, api, until, proc };
 }
@@ -631,7 +635,10 @@ test('admin usage includes interest and main through the SDK with simulated Deep
 });
 
 test('reverse Universal requires a token, confirms identity, disarms on disconnect', async t => {
-  const { api, raw, until } = await instance(t, ['--onebot-send','--enable-deepseek'], true);
+  const { api, raw, until:poll } = await instance(t, ['--onebot-send','--enable-deepseek'], true,
+    false,{timeout:45000});
+  // Socket handoff, the six-second probe and cleanup may overlap on CI.
+  const until=check=>poll(check,9000);
   const body = { ...prefs, mode: 'reverse' };
   assert.equal((await raw('connect', { ...body, token: '' })).status, 400);
   const { reverse } = await api('connect', body);
@@ -1181,6 +1188,7 @@ test('an actual twenty-second drain deadline cancels unfinished work, saves stat
     const {api,instanceId,calls}=await heldRestart(t);
     const start=Date.now();
     let state;
+    let attempts=0;
     do {
       await delay(200);
       state=await api('health');
