@@ -68,6 +68,7 @@ export type ChatHost = LookupHost & {
 // A timed invocation has no access to current chat history.
 type Research = {research:(task:ResearchTask)=>Promise<Outcome>};
 export type ToolHost = ChatHost
+  | {phase:'activity';activities:import('../activities.js').Activities}
   | {phase:'watch';fetch:import('../../shared/web-contract.js').PageFetch}
   | {phase:'verification';turn:ToolTurn;verify:(query:string,task:string|undefined,signal:AbortSignal)=>Promise<unknown>}
   | (LookupHost & Research & {

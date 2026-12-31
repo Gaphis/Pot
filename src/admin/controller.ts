@@ -146,6 +146,9 @@ export class Controller {
           ].join(' · '),
         );
       else events.changed();
+    },(id,status,unconfirmed)=>{
+      events.trace?.scheduled(id,status,unconfirmed);
+      events.changed();
     });
     this.schedules.configure(config.background.parallel);
     this.research = new Research(events, models, webAgent, web);
@@ -221,14 +224,14 @@ export class Controller {
         },
         'watch-create':(body:unknown)=>{
           const {group,...settings}=z.strictObject({group:z.string(),url:z.string(),title:z.string(),minutes:z.int()}).parse(body);
-          const room=this.access.dialogues().find(row=>row.key===group && row.reply);
+          const room=this.access.watchTargets().find(row=>row.key===group && row.reply);
           if (!room || !webAgent?.available(true) || !permitted(config.tools,room.groupId,'page_watch',toolModel(models)))
             throw new InputError('请先启用此会话的网页订阅和联网能力。');
           this.schedules.subscribe(room.groupId,settings);
         },
         'watch-cancel':(body:unknown)=>{
           const {group,id}=z.strictObject({group:z.string(),id:z.string().regex(/^[a-f0-9]{10}$/)}).parse(body);
-          const room=this.access.dialogues().find(row=>row.key===group && row.read);
+          const room=this.access.watchTargets().find(row=>row.key===group && row.read);
           if (!room) throw new InputError('会话不可用。');
           this.schedules.unsubscribe(room.groupId,id);
         },
@@ -317,6 +320,13 @@ export class Controller {
   }
 
   retainedArchives(input: unknown) { return this.archives.retainedArchives(input); }
+  activityHistory(input:unknown) {
+    const {group,before}=z.strictObject({group:z.string(),before:z.int().positive().optional()}).parse(input);
+    const room=this.access.dialogues().find(row=>row.key===group && row.kind==='group' && row.read);
+    if (!room || !this.chat.activityEnabled) throw new InputError('群活动不可用。');
+    return this.chat.activities.history(room.groupId,before);
+  }
+
   groupMessages(input: unknown) { return this.archives.groupMessages(input); }
 
   async readImage(digest: string) {

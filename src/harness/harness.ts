@@ -1,3 +1,5 @@
+import { activityInstruction,activityContext } from './tools/activity.js';
+import type { ActivityAction } from './activities.js';
 import { currentTurnId } from './turn.js';
 import { TaskAgents } from './tasks/agent.js';
 import { mainTools } from './main-tools.js';
@@ -46,7 +48,8 @@ export class Harness {
     private readonly config: Config,
     private readonly ports: HarnessPorts,
   ) {
-    ports = {...ports,forwardFor:m=>this.forwards.get(m),output:reviewedOutput(config.tools,ports)};
+    this.ports = {...ports,forwardFor:m=>this.forwards.get(m),output:reviewedOutput(config.tools,ports)};
+    ports=this.ports;
     this.conversations = new Conversations(config.botId, ports);
     this.agents=new TaskAgents(config.tools,ports.models,ports.taskTypes??[],(ports.tools??mainTools).agentDefaults(),config.background,ports.onProgress,ports.connectionBudget);
     this.delegations = new Delegations(ports.onTask,ports.onProgress,this.agents,ports.ledger,config.background);
@@ -158,6 +161,13 @@ export class Harness {
       const parent=this.messages.get(groupId,message.replyToId);
       if (parent?.isSelf || (!parent && this.ports.archive?.quote(message)?.self)) message.repliesToBot=true;
     }
+    const action=this.ports.activities && activityInstruction(message);
+    if (action) {
+      message.noRepeat=true;
+      this.repeater.interrupt(groupId);
+      if (!this.conversations.append(message)) return {status:'duplicate'};
+      return this.participate(message,action);
+    }
     if (forward) this.forwards.set(message,forward);
     if (!this.conversations.append(message)) return { status: 'duplicate' };
     if (this.ports.documents && !message.isSelf && this.ports.gateOnly?.(groupId)===undefined &&
@@ -172,6 +182,31 @@ export class Harness {
       return {status:'observed',...update};
     }
     return this.batches.accept(message, prepare, drawAccess);
+  }
+
+  private participate(message:Message,action:ActivityAction) {
+    const {groupId,id}=message;
+    const {activities,models,tools}=this.ports;
+    const allowed=()=>this.ports.gateOnly?.(groupId)===undefined && this.ports.canReply?.(groupId)!==false &&
+      (message.mentionedBot || !mentionsOnly(this.config,groupId)) && !this.withdrawn.has(sourceKey(groupId,id));
+    if (!activities || !allowed()) return {status:'observed'};
+    const context={kind:'direct' as const,triggers:[message],activities:activityContext(activities,message)};
+    const registry=(tools??mainTools).resolve(context,this.config.tools,()=>toolModel(models));
+    if (!registry.has('group_activity')) return {status:'observed'};
+    const item=context.activities[0]!;
+    if (action.action==='join' && (item.detail.kind==='poll' ? !action.choice || action.choice>item.detail.options.length : !!action.choice))
+      return {status:'observed'};
+    const invocation=registry.bind({name:'group_activity',arguments:action});
+    const taskId=this.scheduler.enqueue('command',groupId,[id],async signal=>{
+      if (!allowed() || !invocation.active()) return 'skipped';
+      const result=await invocation.invoke({groupId,triggers:[message],allowed,signal,host:{phase:'activity',activities}});
+      if (result.kind!=='deliver' || !message.mentionedBot) return 'observed';
+      await this.ports.output.send({groupId,replyToId:id,sourceIds:[id],segments:result.segments},signal,()=>{
+        if (!allowed() || !invocation.active()) throw new BridgeError('QQ_DENIED','Activity access revoked.');
+      });
+      return 'replied';
+    });
+    return {status:'queued',taskId};
   }
 
   // A disabled model never sees this message. Use the normal queue so a

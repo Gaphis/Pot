@@ -19,7 +19,10 @@ export default {
   id:'public-query',
   capabilities:{verify_public:{default:true,run(proposal,evidence) {
     const selected=new Set(proposal.toLowerCase().split(/\s+/u));
-    const allowed=new Set(evidence.toLowerCase().split(/[^\p{L}\d_.-]+/u));
+    // Han characters delimit English product names. Keep identifiers and
+    // numeric codes intact so a longer name never matches a shorter token.
+    const allowed=new Set(evidence.toLowerCase().split(/[^\p{Script=Latin}\d_.-]+/u)
+      .map(word=>word.replace(/^[.-]+|[.-]+$/g,'')));
     const terms=vocabulary.filter(term=>{
       const key=term.toLowerCase();
       if (!selected.has(key)) return false;

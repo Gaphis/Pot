@@ -321,6 +321,7 @@
     </div></details></div>
     <section class="card" data-pages="tasks" hidden>
       <details id="activityPanel" hidden><summary>OneBot 群投票与接龙</summary>
+        <p id="activityWarning" class="warning" role="status" hidden></p>
         <form id="activityForm" class="actions">
           <label>群聊<select id="activityRoom" required></select></label>
           <label>类型<select id="activityKind"><option value="poll">投票</option><option value="signup">接龙</option></select></label>
@@ -329,6 +330,14 @@
           <button class="primary" type="submit">创建群活动</button>
         </form>
         <div id="activityRows"></div>
+        <details id="activityHistory"><summary>已结束的活动</summary>
+          <div class="actions">
+            <label>群聊<select id="historyRoom"></select></label>
+            <button type="button" class="outline" id="activityLatest">最新</button>
+            <button type="button" class="outline" id="activityOlder" hidden>更早</button>
+          </div>
+          <div id="activityHistoryRows"></div>
+        </details>
       </details>
       <details><summary>网页变化提醒</summary>
         <form id="watchForm" class="actions">

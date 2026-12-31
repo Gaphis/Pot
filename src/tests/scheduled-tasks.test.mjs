@@ -1183,3 +1183,28 @@ test('console subscriptions persist the baseline, ignore spacing, and send once 
   restored.unsubscribe(room,id);
   assert.deepEqual(restored.snapshot().rows,[]);
 });
+
+test('timer completion persists separately from a transport receipt and survives process restart',async t=>{
+  const {TurnIndex}=await import('../../bin/admin/turn-index.js');
+  const {currentTurnId}=await import('../../bin/harness/turn.js');
+  const dir=workspace(t);
+  const file=join(dir,'trace.json');
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:start});
+  const index=new TurnIndex(file,()=>{});
+  const tasks=new ScheduledTasks(join(dir,'tasks.sqlite'),()=>{},index.scheduled.bind(index));
+  tasks.bind([room],async(job,signal,save)=>{
+    save(job.text);
+    if (job.text==='uncertain') throw new BridgeError('QQ_SEND','unconfirmed');
+    index.delivery(currentTurnId(),'result');
+  });
+  tasks.invoke(sender(1),create({afterSeconds:2}));
+  tasks.invoke(sender(2),create({afterSeconds:2},'reminder','uncertain'));
+  t.mock.timers.tick(2000);
+  await tasks.idle();
+  await tasks.close();
+  await index.close();
+  const restored=new TurnIndex(file,()=>{});
+  t.after(()=>restored.close());
+  assert.deepEqual(restored.snapshot().map(row=>[row.timer,row.state,row.delivery]),
+    [['sent','completed','result'],['unconfirmed','failed',undefined]]);
+});

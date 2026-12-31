@@ -7,13 +7,22 @@ import type { TurnData } from '../turn-data.js';
 import type { MainToolRegistry } from './host.js';
 import { serviceTool } from './services.js';
 
+const lookupAction=/(?:联网|上网|网上|在线|外部|用\s*(?:MCP|Web|Google)|通过\s*(?:MCP|Web))\s*(?:帮我|帮忙|去|再|进行|做)?\s*(?:查|搜|检索|核实|验证|查证|核对)|查(?:查|一下)?(?:官方|公开|网络|文档)|核实(?:来源|真伪)|(?:帮我|麻烦|请|去|再|然后|接着|并|顺便)\s*(?:搜索|搜一下|联网查|上网查|外查)|^(?:搜索|搜一下|检索|查一下|查查|search\b|google\b)/iu;
+const aboutLookup=/(?:解释|介绍|说明|是什么|什么意思|怎么用|如何使用|为什么|能否|能不能|是否|会不会).{0,20}(?:联网|搜索|检索|MCP|Web|查证)|(?:搜索|联网|检索|MCP|Web).{0,16}(?:是什么|什么意思|怎么用|工作原理|如何使用)/iu;
+
 export function requestedSearch(turn:TurnData) {
   const {triggers}=turn;
   if (!triggers.every(m=>m.userId===triggers[0]?.userId && !m.isSelf && !m.clipped) ||
       !triggers.some(actionSource)) return false;
   const request=triggers.map(userText).join(' ');
-  return /联网|上网|网上|在线查|搜索|搜一下|查(?:查|一下)?(?:官方|公开|网络|文档)|核实(?:来源|真伪)|\b(?:search|google|web|mcp)\b/iu.test(request) &&
-    !/(?:别|不要|不用|无需|禁止|不许|不准|不能|不想|不需要|勿|不)(?:再|去|用|要|进行)?(?:联网|上网|网上|在线|查|搜|外发|上传|使用)|仅本地|只看本地|offline|no search/iu.test(request);
+  // A product name or a question about an operation is not an instruction
+  // to send data to it. Require a directed lookup in the live author text.
+  if (/(?:别|不要|不用|无需|禁止|不许|不准|不能|不想|不需要|勿|不)(?:再|去|用|要|进行)?(?:联网|上网|网上|在线|查|搜|外发|上传|使用)|仅本地|只看本地|offline|no search/iu.test(request)) return false;
+  const parts=request.split(/[，。！？；,;!?\n]/u);
+  return parts.some(part=>{
+    const clause=part.trim().replace(/^<@!?\w+>\s*/,'');
+    return lookupAction.test(clause) && !aboutLookup.test(clause);
+  });
 }
 
 export function registerVerify(tools:MainToolRegistry) {

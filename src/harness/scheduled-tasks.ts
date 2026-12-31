@@ -1,7 +1,7 @@
 import { watchConfig } from './tools/watch.js';
 import { containsCredentials } from '../shared/sensitive-text.js';
 import { InputError } from '../shared/errors.js';
-import { inTurn, newTurnId } from './turn.js';
+import { currentTurnId,inTurn, newTurnId } from './turn.js';
 import { sourceKey } from '../shared/storage.js';
 import { openDatabase } from './sqlite.js';
 import {createHash,randomBytes} from 'node:crypto';
@@ -98,7 +98,8 @@ export class ScheduledTasks {
   private warning='';
 
   constructor(private readonly file:string,
-    private readonly notify:(event?:{groupId:string;id:string;status:string})=>void=()=>{}) {}
+    private readonly notify:(event?:{groupId:string;id:string;status:string})=>void=()=>{},
+    private readonly finished?:(id:string,status:string,unconfirmed:boolean)=>void) {}
 
   private open(){
     if(this.db)return this.db;
@@ -540,10 +541,12 @@ export class ScheduledTasks {
 
   private async run(job:TimedJob,signal:AbortSignal,runner:TimedRunner,when:Timing,attempt:number){
     let status='sent',startedEffect=false,retryable=false,retryMs=60000;
+    let sending=false;
     const beginEffect=()=>{signal.throwIfAborted();startedEffect=true;};
     try{
       await runner(job,signal,value=>{
         beginEffect();
+        sending=true;
         this.open().prepare('UPDATE jobs SET result=? WHERE id=?').run(value.slice(0,4000),job.id);
       },beginEffect);
       if (job.watch && !startedEffect) status='unchanged';
@@ -569,6 +572,10 @@ export class ScheduledTasks {
           retry ? job.replyTo ?? null : null,retry ? job.expires ?? null : null,job.id,'running');
       if(changed.changes)this.notify({groupId:job.groupId,id:job.id,status});
     }catch{this.storageError();}
+    finally {
+      const id=currentTurnId();
+      if (id) this.finished?.(id,status,sending && status!=='sent');
+    }
   }
 
   async idle(){while(this.running.size)await Promise.all([...this.running.values()].map(r=>r.done));}

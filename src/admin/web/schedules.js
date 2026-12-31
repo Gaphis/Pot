@@ -1,3 +1,4 @@
+import { adminFetch } from './access.js';
 import { $, element } from './dom.js';
 const scheduledTime = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Shanghai',
@@ -13,11 +14,17 @@ export function showScheduledTasks(state, { scopeTitle },client) {
   const panel=$('activityPanel');
   panel.hidden=!state.activities;
   if (!panel.hidden) showActivities(state.activities,rooms,scopeTitle,client);
+  activityHistory(panel.hidden?[]:rooms.filter(r=>r.kind==='group' && r.read),scopeTitle);
+  const warningNode=$('activityWarning');
+  warningNode.textContent=(state.activityWarnings??[]).map(row=>scopeTitle(row.scope)+' · '+row.warning).join(' ');
+  warningNode.hidden=!warningNode.textContent;
+  if (!warningNode.hidden) panel.open=true;
   const chooser=$('watchRoom');
   const selected=chooser.value;
-  const available=rooms.filter(room=>room.reply);
+  const targets=state.watchTargets??rooms;
+  const available=targets.filter(room=>room.reply);
   const options=available.map(room=>{
-    const option=element('option',room.name||scopeTitle(room.scope));
+    const option=element('option',room.name||(room.kind==='friend'?'私聊 · '+room.scope:scopeTitle(room.scope)));
     option.value=room.key;
     return option;
   });
@@ -90,7 +97,7 @@ export function showScheduledTasks(state, { scopeTitle },client) {
       line.append(detail);
       if (row.kind==='watch') {
         detail.append(element('small',row.url));
-        const room=rooms.find(r=>r.scope===row.group);
+        const room=targets.find(r=>r.scope===row.group);
         if (room && client) {
           const cancel=element('button','取消订阅','outline');
           cancel.type='button';
@@ -132,21 +139,75 @@ function showActivities(activities,rooms,scopeTitle,client) {
       options.value='';
     }
   };
-  $('activityRows').replaceChildren(...activities.map(({id,group,scope,detail})=>{
-    const row=element('div','','drawItem');
-    const poll=detail.kind==='poll';
-    const info=element('div','');
-    info.append(element('b',scopeTitle(scope)+' · '+detail.title+' · #'+id));
-    info.append(element('small',poll?detail.options.map((label,i)=>(i+1)+'. '+label+'（'+detail.counts[i]+' 票）').join(' · '):
-      detail.counts[0]+' 人参加'));
-    info.append(element('small',detail.closed?'已结束':(poll?'投票 #'+id+' 1':'接龙 #'+id)+' · 退出 #'+id));
-    row.append(info);
-    if (!detail.closed) {
-      const close=element('button','结束活动','outline');
-      close.type='button';
-      close.onclick=()=>client.act('activity-close',{group,id},'已结束活动');
-      row.append(close);
-    }
-    return row;
-  }));
+  $('activityRows').replaceChildren(...activities.map(item=>activityRow(item,scopeTitle,client)));
+}
+
+function activityRow({id,group,scope,detail},scopeTitle,client) {
+  const row=element('div','','drawItem');
+  const poll=detail.kind==='poll';
+  const info=element('div','');
+  info.append(element('b',scopeTitle(scope)+' · '+detail.title+' · #'+id));
+  info.append(element('small',poll?detail.options.map((label,i)=>(i+1)+'. '+label+'（'+detail.counts[i]+' 票）').join(' · '):
+    detail.counts[0]+' 人参加'));
+  info.append(element('small',detail.closed?'已结束':(poll?'投票 #'+id+' 1':'接龙 #'+id)+' · 退出 #'+id));
+  row.append(info);
+  if (!detail.closed) {
+    const close=element('button','结束活动','outline');
+    close.type='button';
+    close.onclick=async()=>{
+      if (await client.act('activity-close',{group,id},'已结束活动') && $('activityHistory').open)
+        $('activityLatest').click();
+    };
+    row.append(close);
+  }
+  return row;
+}
+
+let historyRequest;
+let historyCursor;
+let historyRooms;
+function activityHistory(rooms,scopeTitle) {
+  const select=$('historyRoom'),panel=$('activityHistory'),rows=$('activityHistoryRows'),older=$('activityOlder');
+  const signature=JSON.stringify(rooms.map(r=>[r.key,r.scope,r.name]));
+  const reset=()=>{
+    historyRequest?.abort();
+    rows.replaceChildren();
+    historyCursor=undefined;
+    older.hidden=true;
+  };
+  const read=async before=>{
+    reset();
+    const room=rooms.find(r=>r.key===select.value);
+    if (!room || !panel.open) return;
+    const request=historyRequest=new AbortController();
+    rows.textContent='正在读取…';
+    try {
+      const response=await adminFetch('/api/activity-history',{
+        method:'POST',headers:{'Content-Type':'application/json'},
+        signal:AbortSignal.any([request.signal,AbortSignal.timeout(8000)]),
+        body:JSON.stringify({group:room.key,before}),
+      });
+      if (!response.ok) throw Error();
+      const data=await response.json();
+      if (request.signal.aborted) return;
+      historyCursor=data.before;
+      older.hidden=!historyCursor;
+      rows.replaceChildren(...data.items.map(item=>activityRow({...item,scope:room.scope},scopeTitle)));
+      if (!data.items.length) rows.textContent='暂无已结束的活动。';
+    } catch {if (!request.signal.aborted) rows.textContent='读取失败，请检查群权限或活动存储。';}
+  };
+  if (signature!==historyRooms) {
+    historyRooms=signature;
+    const old=select.value;
+    select.replaceChildren(...rooms.map(room=>{
+      const option=element('option',room.name||scopeTitle(room.scope));
+      option.value=room.key;
+      return option;
+    }));
+    if (rooms.some(room=>room.key===old)) select.value=old;
+    else select.value=rooms[0]?.key??'';
+    void read();
+  }
+  select.onchange=panel.ontoggle=$('activityLatest').onclick=()=>read();
+  older.onclick=()=>read(historyCursor);
 }

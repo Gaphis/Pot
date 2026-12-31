@@ -116,6 +116,9 @@ export function messagePanel({ act }, labels) {
         const gate={passed:'门控通过',declined:'门控未选择参与',threshold:'兴趣未达门槛',closed:'续聊已结束',observed:'仅门控',skipped:'门控跳过'};
         const status={running:'处理中',completed:'已结束',cancelled:'已取消',failed:'失败',interrupted:'重启中断'};
         const delivery={receipt:'已发回执',result:'已发结果',repeat:'已复读'};
+        const timers={sent:'定时投递成功',unchanged:'已检查，无需提醒',cancelled:'定时任务取消',
+          retrying:'等待重试',failed:'定时执行失败',unconfirmed:'投递未确认'};
+        stats.push(timers[saved.timer]);
         stats.push(new Date(saved.time).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'}),status[saved.state],gate[saved.gate],saved.silent?'主模型静默':'',delivery[saved.delivery],saved.failure);
         if (!calls.length) stats.push('留存 '+saved.calls+' 次调用 · '+saved.tokens+' tokens');
       }

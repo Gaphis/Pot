@@ -47,6 +47,7 @@ export class ConversationAccess {
   peers: Peer[] = [];
   readonly scopes = new Map<string, ReceiveScope>();
   private onebotRooms:PeerPolicy[]=[];
+  private onebotFriends:PeerPolicy[]=[];
   private readonly blocked = new Set<string>();
   private readonly groupNames = new IdleCache<string, { name?: string; refreshAt: number }>(24*hour);
   private readonly index = new Map<string, PeerPolicy>();
@@ -107,6 +108,7 @@ export class ConversationAccess {
     }
     this.gateway = undefined;
     this.onebotRooms=[];
+    this.onebotFriends=[];
     this.groupNames.clear();
     this.scopes.clear();
     this.peers = [];
@@ -163,12 +165,16 @@ export class ConversationAccess {
   // Only install destinations after the protocol endpoint has proved its
   // identity. Keep them separate from the saved official QQ grants.
   setOneBotRooms(destinations:readonly string[]) {
-    this.onebotRooms=destinations.flatMap(groupId=>{
-      const match=/^ob11:\d+:group:(\d+)$/.exec(groupId);
-      if (!match) return [];
+    this.onebotFriends=[];
+    this.onebotRooms=[];
+    for (const groupId of destinations) {
+      const match=/^ob11:\d+:(group|private):(\d+)$/.exec(groupId);
+      if (!match) continue;
       const key=hash(groupId);
-      return [{kind:'group' as const,id:match[1]!,groupId,key,scope:key.slice(0,12),read:true,requestedReply:false}];
-    });
+      const kind=match[1]==='group'?'group':'friend';
+      const target=kind==='group'?this.onebotRooms:this.onebotFriends;
+      target.push({kind,id:match[2]!,groupId,key,scope:key.slice(0,12),read:true,requestedReply:false});
+    }
   }
 
   canRead(groupId: string) {
@@ -193,6 +199,15 @@ export class ConversationAccess {
         name: this.groupNames.peek(row.groupId)?.name,
       };
     });
+  }
+
+  // Friends are subscription destinations, never group profile or archive scopes.
+  watchTargets() {
+    const rooms=this.dialogues().filter(row=>row.read);
+    if (this.official || this.privateOnly) return rooms;
+    return [...rooms,...this.onebotFriends.filter(row=>!this.isBlocked(row.groupId)).map(row=>({
+      ...row,reply:this.allowedReply(row.groupId),name:undefined,
+    }))];
   }
 
   activeGroups() {

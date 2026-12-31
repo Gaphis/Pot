@@ -81,31 +81,43 @@ async function instance(t, extra = [], fixture = false, terminal = false, option
   const url = await Promise.race([once(proc.stdout, 'data').then(([chunk]) => chunk.toString().trim().split(' ')[1]),
     closed.then(() => { throw new Error('Admin did not start'); })]);
   const origin = new URL(url).origin;
-  const raw = (name, data, override = {}) => fetch(origin + '/api/' + name, {
+  const raw = (name, data, override = {},signal) => fetch(origin + '/api/' + name, {
+    signal,
     method: data ? 'POST' : 'GET',
     headers: { 'X-Pot': 'admin', Authorization:owner(url), Origin: origin, 'Content-Type': 'application/json', ...override },
     body: data ? JSON.stringify(data) : undefined,
   });
-  async function api(name = 'state', data) {
-    const response = await raw(name, data);
+  async function api(name = 'state', data,signal) {
+    const response = await raw(name, data,{},signal);
     const body = await response.text();
     assert.equal(response.status, 200, body);
     assert.doesNotMatch(body, /demo-access/);
     return JSON.parse(body);
   }
-  async function until(check,timeoutMs) {
-    const deadline=timeoutMs===undefined ? undefined : performance.now()+timeoutMs;
-    let state;
-    for (let n=0;deadline===undefined ? n<120 : performance.now()<deadline;n++) {
-      state=await api();
-      if (check(state)) return state;
-      await delay(deadline===undefined?15:40);
-    }
-    assert.fail('Timed out waiting for state · '+JSON.stringify({
-      phase:state.phase,counts:state.counts,sending:state.sending,modelReady:state.modelReady,
-    }));
-  }
+  const until=(check,timeoutMs)=>waitForState(signal=>api('state',undefined,signal),check,timeoutMs);
   return { cwd, url, raw, api, until, proc };
+}
+
+async function waitForState(read,check,timeoutMs) {
+  const deadline=timeoutMs===undefined ? undefined : performance.now()+timeoutMs;
+  let state;
+  for (let n=0;deadline===undefined ? n<120 : performance.now()<deadline;n++) {
+    const remaining=deadline===undefined?undefined:Math.ceil(deadline-performance.now());
+    if (remaining!==undefined && remaining<=0) break;
+    const signal=remaining===undefined?undefined:AbortSignal.timeout(remaining);
+    try {
+      state=await read(signal);
+    } catch(error) {
+      if (signal?.aborted) break;
+      throw error;
+    }
+    if (check(state) && (deadline===undefined || performance.now()<deadline)) return state;
+    if (deadline!==undefined && performance.now()>=deadline) break;
+    await delay(deadline===undefined?15:Math.min(40,Math.max(0,deadline-performance.now())));
+  }
+  assert.fail('Timed out waiting for state · '+JSON.stringify({
+    phase:state?.phase,counts:state?.counts,sending:state?.sending,modelReady:state?.modelReady,
+  }));
 }
 
 async function newInstance(api,previous) {
@@ -921,7 +933,10 @@ test('a connected group can override interest through Web Control without rewrit
   const created=await api('activity-create',create);
   assert.equal(created.activities[0].detail.title,'周末徒步');
   const closed=await api('activity-close',{group,id:created.activities[0].id});
-  assert.equal(closed.activities[0].detail.closed,true);
+  assert.deepEqual(closed.activities,[]);
+  const history=await api('activity-history',{group});
+  assert.equal(history.items[0].detail.closed,true);
+  assert.equal((await raw('activity-history',{group:'unknown'})).status,400);
   const next={continuationInterestThreshold:2,attentionNote:'留意技术讨论'};
   const config=readFileSync(cwd+'/config/harness.json','utf8');
   const updated=await api('interest-settings',{scope,previous:{},next});
@@ -1656,4 +1671,29 @@ test('edited OneBot endpoint or peer list prevents automatic reuse of a worker t
   assert.equal(state.phase,'idle');
   assert.equal(state.sending,false);
   assert.doesNotMatch(JSON.stringify(state),/demo-access/);
+});
+
+test('a late HTTP response body cannot satisfy the reverse handshake deadline',async t=>{
+  const server=createServer((req,res)=>{
+    res.writeHead(200,{'Content-Type':'application/json'});
+    res.write('{"phase":');
+    const timer=setTimeout(()=>res.end('"online"}'),500);
+    res.once('close',()=>clearTimeout(timer));
+  });
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  t.after(()=>{server.closeAllConnections();server.close();});
+  const url='http://127.0.0.1:'+server.address().port;
+  let calls=0,signal;
+  await assert.rejects(waitForState(async current=>{
+    signal=current;
+    if (++calls===1) return {phase:'waiting'};
+    return (await fetch(url,{signal})).json();
+  },state=>state.phase==='online',160),/Timed out waiting for state.*waiting/);
+  assert.equal(signal.aborted,true);
+  assert.equal(calls,2);
+  await assert.rejects(waitForState(async()=>{
+    await delay(35);
+    return {phase:'online'};
+  },state=>state.phase==='online',10),/Timed out waiting for state/);
 });

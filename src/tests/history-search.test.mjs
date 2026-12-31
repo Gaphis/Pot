@@ -313,7 +313,7 @@ test('topic summary is never offered against a denied search or an out-of-group 
 
 test('recap is limited to the requested interval, current group and visible messages',async t=>{
   const {ask,archive,calls,sent}=setup(t,{choice:tool('group_recap',{from:exact.from,to:exact.to}),
-    answer:()=> '话题｜周末出游 [1]\n话题｜版本发布 [2]\n话题｜虚构 [9]'});
+    answer:()=> '话题｜版本发布 [2]\n话题｜周末出游 [1]\n话题｜虚构 [9]'});
   archive.receive(msg('old','过早',{timestamp:at-1}));
   archive.receive(msg('one','准备出游'));
   archive.receive(msg('two','版本发布',{userId:bob,timestamp:at+60000}));
@@ -323,7 +323,17 @@ test('recap is limited to the requested interval, current group and visible mess
   archive.receive(msg('late','过晚',{timestamp:at+300000}));
   await ask();
   assert.deepEqual(calls.at(-1).data.toolFeedback.data.items.map(i=>i.text),['准备出游','版本发布']);
-  assert.match(sent.at(-1).segments[0].text,/周末出游/);
+  assert.match(sent.at(-1).segments[0].text,/周末出游[\s\S]*版本发布/);
   assert.doesNotMatch(sent.at(-1).segments[0].text,/虚构/);
   assert.equal(calls.at(-1).tools,undefined);
+});
+
+test('a valid citation to a pending proposal cannot turn it into a confirmed decision',async t=>{
+  const {archive,ask,sent}=setup(t,{choice:tool('topic_summary',{query:'露营'}),
+    answer:()=> '已决定｜露营定在周五 [1]'});
+  archive.receive(msg('old','露营时间待讨论，尚未确定'));
+  await ask();
+  const raw=sent.at(-1).segments[0].text;
+  assert.match(raw,/待确认.*露营时间待讨论/);
+  assert.doesNotMatch(raw,/已决定|周五/);
 });

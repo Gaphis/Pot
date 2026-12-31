@@ -44,13 +44,13 @@ test('the failed stage alone retries, tools run once and no rejected text reache
     }
     if(++mains===1)return {text:'{"text":"rejected secret","bad":1}',usage};
     if(mains===2)return {text:'',usage,toolCall:{name:'inspect_image',arguments:{source:1,images:'all'}}};
-    if(mains===3)return {text:'',usage,toolCall:{name:'web_research',arguments:{prompt:'public example'}}};
+    if(mains===3)return {text:'',usage,toolCall:{name:'verify_public',arguments:{keywords:'Python SyntaxError'}}};
     return answer;
   });
   const bot=new Harness(cfg,{models,output:{async send(reply){sent.push(reply);}},
-    inspect:async()=>{details++;return {status:'observed',basis:'detail evidence'};},
-    web:async()=>{searches++;return {status:'found',sources:[{title:'site',site:'example.org',summary:'web evidence'}]};}});
-  bot.receive({...trigger(),attachments:[{id:'a',kind:'image'}]},async()=>{prepared++;});
+    inspect:async()=>{details++;return {status:'observed',basis:'Python SyntaxError'};},
+    research:async(_group,request)=>{assert.deepEqual(request,{prompt:'Python SyntaxError'});searches++;return {status:'found',sources:[{title:'site',site:'example.org',summary:'web evidence'}]};}});
+  bot.receive({...trigger(),text:'请联网核实截图',attachments:[{id:'a',kind:'image'}]},async()=>{prepared++;});
   await bot.flush();
   assert.deepEqual(attempts.map(a=>a[0]),['interest','interest','main','main','main','main']);
   for (const i of [0,2]){
@@ -70,7 +70,7 @@ test('the failed stage alone retries, tools run once and no rejected text reache
   assert.equal(session.totalTokens,624);
   assert.equal(session.chat.hitRate,0.9);
   bot.receive(trigger('m2'));await bot.flush();
-  assert.deepEqual(attempts.at(-1)[1].messages.map(m=>m.text),['测试提问',sent[0].segments[0].text,'有效回答','测试提问']);
+  assert.deepEqual(attempts.at(-1)[1].messages.map(m=>m.text),['请联网核实截图',sent[0].segments[0].text,'有效回答','测试提问']);
   assert.doesNotMatch(JSON.stringify([attempts,events,sent]),/rejected secret|should not be repeated/);
 });
 

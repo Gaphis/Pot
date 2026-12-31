@@ -1,3 +1,4 @@
+import { activityContext } from '../tools/activity.js';
 import { mainTools } from '../main-tools.js';
 import { taskKey } from '../tasks/api.js';
 import { taskPageSize } from '../tasks/ledger.js';
@@ -68,9 +69,7 @@ export class ChatReplies {
     const live=history;
     prepareReply(turn,this.ports,this.delegations,this.drawing.queues);
     if (this.ports.activities && channelFor(groupId).scopeKind==='group' && context.triggers.length===1) {
-      const entries=this.ports.activities.list(groupId);
-      const selected=entries.filter(item=>last.text.includes('#'+item.id));
-      context.activities=(selected.length?selected:entries.filter(item=>!item.detail.closed)).slice(0,6);
+      context.activities=activityContext(this.ports.activities,last);
     }
     const forwards=context.triggers.filter(m=>this.ports.forwardFor?.(m) && m.attachments.some(a=>a.kind==='forward' && !a.quoted && !a.path));
     const forwardSource=forwards.length===1 ? forwards[0] : undefined;

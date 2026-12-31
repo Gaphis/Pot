@@ -1559,3 +1559,32 @@ test('a high-volume room cannot displace another room’s threshold samples',()=
   events.clear('live');
   assert.equal(events.gateSamples(['busy']).length,0);
 });
+
+test('activity history pages stay separate from open polls and are cleared on revocation',async t=>{
+  page(t);
+  const calls=[];
+  const original=globalThis.fetch;
+  t.after(()=>{globalThis.fetch=original;});
+  globalThis.fetch=async(path,options)=>{
+    assert.equal(path,'/api/activity-history');
+    const request=JSON.parse(options.body);
+    calls.push(request);
+    return Response.json({items:[{id:'deadbeef',detail:{kind:'signup',title:'已结束',closed:true,counts:[1]}}],
+      before:request.before?undefined:22});
+  };
+  const state={dialogues:[{kind:'group',key:'room',scope:'scope',read:true,reply:true}],
+    activities:[{id:'open',group:'room',scope:'scope',detail:{kind:'signup',title:'进行中',counts:[1]}}]};
+  const render=()=>showScheduledTasks(state,{scopeTitle:()=> '测试群'},{act:()=>assert.fail()});
+  render();
+  $('activityHistory').open=true;
+  await $('activityHistory').ontoggle();
+  assert.match($('activityRows').textContent,/进行中/);
+  assert.match($('activityHistoryRows').textContent,/已结束/);
+  render();
+  await $('activityOlder').onclick();
+  assert.deepEqual(calls,[{group:'room'},{group:'room',before:22}]);
+  state.dialogues=[];
+  state.activities=[];
+  render();
+  assert.equal($('activityHistoryRows').textContent,'');
+});

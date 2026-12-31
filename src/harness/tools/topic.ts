@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { containsCredentials, maskMentions } from '../../shared/sensitive-text.js';
 import { fuzzyArgs, type HistoryHit } from '../history-search.js';
 import { lookup, type MainToolRegistry } from './host.js';
+import { boundedText } from '../gate-summary.js';
 import { BridgeError } from '../../shared/errors.js';
 
 const name='topic_summary';
@@ -71,6 +72,22 @@ export function registerTopic(tools:MainToolRegistry) {
             host.check(name,current);
             const lines=claims(parts.map(p=>p.type==='text'?p.text:'').join('\n'),items.length);
             if (!lines.length) return text(missing);
+            // A valid source number proves provenance only. Require a
+            // supporting passage for a positive decision and show it.
+            for (const line of lines) {
+              if (line.section!=='已决定') continue;
+              const evidence=line.refs.map(i=>items[i-1]!);
+              const confirmed=evidence.filter(row=>!row.clipped).flatMap(row=>row.text.split(/[，,。；;！!\n]/u))
+                .find(clause=>clause.includes(line.body) &&
+                  /已决定|确定|定在|敲定|确认|改到|改为|就按|决定|最终/.test(clause) &&
+                  !/待讨论|待确认|未定|尚未|还没|暂定|未确定|不确定|待定|可能|取消|不再|[?？]/.test(clause));
+              if (confirmed) {
+                line.body+='（原话「'+boundedText(confirmed,120)+'」）';
+              } else {
+                line.section='待确认';
+                line.body='现有记录不足以确认，原话「'+boundedText(evidence[0]!.text,120)+'」';
+              }
+            }
             const refs=new Set(lines.flatMap(line=>line.refs));
             const code=sources.issue(last,hits,refs);
             if (!code) return text(missing);

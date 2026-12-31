@@ -37,6 +37,7 @@ async function handle(query:Query,commandId:number):Promise<Result> {
       if (query.action==='sticker-retained') return {kind:'data',data:manager.stickers.retained(query.body)};
       if (query.action==='sticker-list') return {kind:'data',data:manager.stickers.list(query.body)};
       if (query.action==='archive-retained') return {kind:'data',data:await manager.retainedArchives(query.body)};
+      if (query.action==='activity-history') return {kind:'data',data:manager.activityHistory(query.body)};
       if (query.action==='group-messages') return {kind:'data',data:manager.groupMessages(query.body)};
       if (query.action==='profile-read') return {kind:'data',data:manager.profileDetail(query.body)};
       await manager.action(query.action,query.body,query.deadline,commandId);

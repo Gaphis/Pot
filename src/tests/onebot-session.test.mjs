@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
-import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {mkdtempSync,rmSync,writeFileSync,mkdirSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createRequire} from 'node:module';
@@ -57,7 +57,7 @@ test('OneBot routes granted group tools, reads a safe image, sends voice, honors
     rmSync(root,{recursive:true,force:true});
   });
   const next=once(server,'connection');
-  await panel.action('connect',{mode:'forward',url:address,groups:['22'],friends:[],token:'demo'});
+  await panel.action('connect',{mode:'forward',url:address,groups:['22'],friends:['11'],token:'demo'});
   const [peer]=await next;
   peer.on('message',line=>{
     const {echo,action,params}=JSON.parse(line);
@@ -99,11 +99,46 @@ test('OneBot routes granted group tools, reads a safe image, sends voice, honors
   await panel.live.flush();
   assert.equal(sent.at(-1).at(-1).data.text,'复读');
   assert.equal(calls.length,before);
+  const {dialogues,watchTargets}=panel.snapshot();
+  assert.deepEqual(dialogues.map(d=>d.kind),['group']);
+  const friend=watchTargets.find(r=>r.kind==='friend');
+  assert.ok(friend.reply);
+  await panel.action('watch-create',{group:friend.key,title:'公告',url:'https://example.com/notice',minutes:60});
+  const watch=panel.snapshot().scheduledTasks.rows.find(r=>r.kind==='watch');
+  assert.equal(watch.group,friend.scope);
+  await panel.action('watch-cancel',{group:friend.key,id:watch.id});
+  assert.equal(panel.snapshot().scheduledTasks.rows.some(r=>r.kind==='watch'),false);
+  const group=dialogues[0].key;
+  const path=join(root,'memory','activities.sqlite');
+  mkdirSync(path,{recursive:true});
+  assert.equal(panel.snapshot().activityWarnings.length,1);
+  await push(6,[at,text('普通群问题')]);
+  await panel.live.flush();
+  assert.equal(sent.at(-1).at(-1).data.text,'好的');
+  rmSync(path,{recursive:true});
+  await panel.action('activity-create',{group,spec:{kind:'poll',title:'选一天',options:['周一','周二']}});
+  assert.deepEqual(panel.snapshot().activityWarnings,[]);
+  const id=panel.snapshot().activities[0].id;
+  const prior=calls.length;
+  const vote=choice=>[text('投票 #'+id+' '+choice)];
+  await push(7,vote(2),11);
+  await push(8,vote(2),12);
+  await panel.live.flush();
+  assert.deepEqual(panel.snapshot().activities[0].detail.counts,[0,2]);
+  await push(9,vote(1),11);
+  await push(10,vote(2),13);
+  await panel.live.flush();
+  assert.deepEqual(panel.snapshot().activities[0].detail.counts,[1,2]);
+  assert.equal(calls.length,prior);
+  assert.ok(!sent.some(parts=>parts.at(-1).data.text?.startsWith('投票 #')));
+  peer.send(JSON.stringify({post_type:'notice',notice_type:'group_recall',time:123456,
+    self_id:88,user_id:11,group_id:22,message_id:9,operator_id:11}));
+  await until(()=>panel.snapshot().activities[0].detail.counts[0]===0);
   await panel.action('send-mode',{enabled:false});
-  await push(6,[at,picture,text('已撤销')]);
+  await push(11,[at,picture,text('已撤销')]);
   assert.equal(downloads.length,1);
-  assert.equal(calls.length,before);
-  assert.equal(panel.live.messages.get(room,'6'),undefined);
+  assert.equal(calls.length,prior);
+  assert.equal(panel.live.messages.get(room,'11'),undefined);
 });
 
 test('out-of-order worker snapshots cannot reinstate revoked sending or a disconnected OneBot grant',async()=>{

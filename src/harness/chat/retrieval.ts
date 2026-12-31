@@ -239,9 +239,15 @@ export class Retrieval {
             checks.verify();
             writing=true;
             progress('writing');
-            if (request?.image && context.detail && ['observed','candidate','album'].includes(context.detail.status) && !request.memory &&
-                context.imageOptions?.find(row=>row.source===request.image?.source)?.from==='current') {
-              enableVerification('inspect_image');
+            if (request?.image) {
+              // A screenshot may only initiate the restricted public lookup.
+              // A disabled verifier must not open the unrestricted web tool.
+              context.researchEnabled=false;
+              context.webEnabled=false;
+              if (context.detail && ['observed','candidate','album'].includes(context.detail.status) && !request.memory &&
+                  context.imageOptions?.find(row=>row.source===request.image?.source)?.from==='current') {
+                enableVerification('inspect_image');
+              }
             }
             let final = await askMain(view, abort, true);
             if (context.externalCheck) final=await finishEvidence(view,abort,final);

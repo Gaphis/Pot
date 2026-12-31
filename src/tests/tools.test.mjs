@@ -813,3 +813,70 @@ test('a transfer followed by the same sender’s question uses the bound forward
   assert.equal(reads,1);
   assert.deepEqual(sent.map(reply=>reply.sequence),[1,2]);
 });
+
+test('technical terms alone do not authorize web search after reading a screenshot',async t=>{
+  const cfg=config(),queries=[],offered=[];
+  const models=new ModelRouter(cfg,'deepseek',{deepseek:{async complete(req){
+    const data=JSON.parse(req.content);
+    if (req.role==='interest') return gate(true,'直接请求',false,9);
+    if (!data.imageDetail) return tool('inspect_image',{source:1,images:[1]});
+    if (!data.toolFeedback) {
+      offered.push(req.tools?.map(s=>s.name)??[]);
+      if (req.tools?.some(s=>s.name==='verify_public')) return tool('verify_public',{keywords:'Python SyntaxError'});
+    }
+    return {text:'{"text":"已解释"}'};
+  }}});
+  const host=new Harness(cfg,{models,inspect:async()=>({status:'observed',basis:'使用Python时出现SyntaxError'}),
+    research:async(group,task)=>{queries.push(task.prompt);return {status:'found',sources:[]};},
+    output:{async send(){}}});
+  t.after(()=>host.stop());
+  for (const [i,text] of ['请解释截图里的 MCP 是什么意思','Web 搜索是什么','请联网核实截图。不要搜索','请联网核实截图'].entries()) {
+    host.receive({...input.triggers[0],id:String(i),text,mentionedBot:true,attachments:[{kind:'image',id:'photo'}]});
+    await host.flush();
+  }
+  assert.equal(offered.length,4);
+  for (const names of offered.slice(0,3)) {
+    assert.ok(!names.includes('verify_public') && !names.includes('web_research'));
+  }
+  assert.deepEqual(queries,['Python SyntaxError']);
+  const {default:provider}=await import('../../bin/plugin/providers/public-query/index.js');
+  const extract=provider.capabilities.verify_public.run;
+  assert.equal(extract('Python','使用Python时遇到错误'),'Python');
+  assert.equal(extract('Python','Python.'),'Python');
+  assert.equal(extract('Python','使用Python3或PythonExtension'),'');
+});
+
+test('closed activity history cannot hide active ballots and a malformed row cannot disable other rooms',async t=>{
+  const {Activities}=await import('../../bin/harness/activities.js');
+  const {openDatabase}=await import('../../bin/harness/sqlite.js');
+  const dir=mkdtempSync(join(tmpdir(),'pot-activities-'));
+  const file=join(dir,'db');
+  const activities=new Activities(file,()=>{});
+  t.after(()=>{activities.close();rmSync(dir,{recursive:true,force:true});});
+  const room='ob11:88:group:22';
+  const id=activities.create(room,{kind:'poll',title:'出行',options:['上午','下午']});
+  const old=activities.create(room,{kind:'signup',title:'历史'});
+  activities.closeActivity(room,old);
+  for(let i=0;i<21;i++) {
+    const key=activities.create(room,{kind:'signup',title:'活动'+i});
+    activities.closeActivity(room,key);
+  }
+  assert.equal(activities.list(room)[0].id,id);
+  assert.equal(activities.get(room,old).detail.closed,true);
+  const page=activities.history(room);
+  assert.equal(page.items.length,20);
+  assert.deepEqual(activities.history(room,page.before).items.map(row=>row.id).at(-1),old);
+  assert.deepEqual(activities.act(room,'a','1',{action:'join',id,choice:1}).detail.counts,[1,0]);
+  const db=openDatabase(file);
+  try{
+    db.prepare('UPDATE activities SET spec=? WHERE id=?').run('invalid',activities.list(room)[1].id);
+    assert.equal(activities.list(room)[0].id,id);
+    assert.match(activities.warning(room),/无法读取/);
+    assert.deepEqual(activities.list('other'),[]);
+    assert.equal(activities.warning('other'),undefined);
+    db.exec("CREATE TRIGGER fail_vote BEFORE INSERT ON votes BEGIN SELECT RAISE(ABORT,'write failed'); END");
+    assert.throws(()=>activities.act(room,'b','2',{action:'join',id,choice:1}),/存储暂不可用/);
+    db.exec('DROP TRIGGER fail_vote');
+    assert.deepEqual(activities.get(room,id).detail.counts,[1,0]);
+  } finally {db.close();}
+});

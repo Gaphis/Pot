@@ -38,6 +38,7 @@ export function traceExport(state,trace) {
   return {
     format:'pot-turn-v1',
     retained:saved && {
+      timer:from(['sent','unchanged','cancelled','retrying','failed','unconfirmed'],saved.timer),
       state:from(['running','completed','cancelled','failed','interrupted'],saved.state),
       gate:from(['passed','declined','closed','threshold','observed','skipped'],saved.gate),
       silent:!!saved.silent,delivery:from(['repeat','result','receipt'],saved.delivery),

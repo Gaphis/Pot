@@ -81,11 +81,13 @@ export function registerRecap(tools:MainToolRegistry) {
               if (!match || !safe(match[1]!)) return [];
               const refs=Array.from(match[2]!.matchAll(/\[(\d+)\]/g),m=>Number(m[1]));
               if (refs.some(index=>!items[index-1])) return [];
-              return [items[refs[0]!-1]!.time.slice(5,16)+' · '+match[1]];
+              const first=Math.min(...refs);
+              return [{first,text:items[first-1]!.time.slice(5,16)+' · '+match[1]}];
             });
             if (!statements.length) return unavailable;
             if (!valid()) throw new BridgeError('QQ_DENIED','History changed.');
-            return text([...statements,partial?'仅回顾部分可用记录。':'根据本群可见文字记录整理。'].join('\n'));
+            const ordered=statements.sort((a,b)=>a.first-b.first).map(item=>item.text);
+            return text([...ordered,partial?'仅回顾部分可用记录。':'根据本群可见文字记录整理。'].join('\n'));
           });
         }};
     }),

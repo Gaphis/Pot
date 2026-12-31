@@ -54,6 +54,9 @@ export function projectState(view:StateSources,includeMembers:boolean,cursor?:Po
   const { phase, detail, identity } = view.connection;
   const { access, events } = view;
   const timers = view.schedules.snapshot();
+  const activityRooms=view.chat.activityEnabled ? access.dialogues().filter(room=>room.kind==='group' && room.read) : undefined;
+  const activities=activityRooms?.flatMap(room=>view.chat.activities.list(room.groupId,false)
+    .map(item=>({...item,group:room.key,scope:room.scope})));
   return {
     version: events.version,
     phase,
@@ -73,8 +76,12 @@ export function projectState(view:StateSources,includeMembers:boolean,cursor?:Po
     usage: cursor?.usage===view.meter.version ? undefined : view.meter.snapshot(),
     usageRevision:view.meter.version,
     scheduling: view.config.scheduling,
-    activities:view.chat.activityEnabled ? access.dialogues().filter(room=>room.kind==='group' && room.read)
-      .flatMap(room=>view.chat.activities.list(room.groupId).map(item=>({...item,group:room.key,scope:room.scope}))) : undefined,
+    activities,
+    activityWarnings:activityRooms?.flatMap(room=>{
+      const warning=view.chat.activities.warning(room.groupId);
+      return warning?[{scope:room.scope,warning}]:[];
+    }),
+    watchTargets:access.watchTargets().map(({key,scope,kind,name,reply})=>({key,scope,kind,name,reply})),
     scheduledTasks: {
       warning: timers.warning,
       rows: timers.rows.map(({ group, ...r }) => ({ ...r, group: gateLabel(group) })),

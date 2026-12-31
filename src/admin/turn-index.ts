@@ -18,6 +18,7 @@ const entry=z.strictObject({
   delivery:z.enum(['receipt','result','repeat']).optional(),
   failure:z.string().refine(code=>!!safeFailureCode(code)).optional(),
   silent:z.boolean().optional(),
+  timer:z.enum(['sent','unchanged','cancelled','retrying','failed','unconfirmed']).optional(),
   calls:z.int().min(0),
   tokens:z.int().min(0),
 });
@@ -89,6 +90,15 @@ export class TurnIndex {
     const gate=observing?'observed':data.reply?'passed':data.sample?.blocked??
       (data.score!==undefined && data.threshold!==undefined && data.score<data.threshold?'threshold':'skipped');
     this.update(id,{gate,score:data.score,threshold:data.threshold});
+  }
+
+  scheduled(id:string,status:string,unconfirmed:boolean) {
+    const timer:Row['timer']=unconfirmed?'unconfirmed':status==='sent' || status==='unchanged' ||
+      status==='cancelled' || status==='retrying' ? status : 'failed';
+    const state=timer==='sent' || timer==='unchanged' ? 'completed' : timer==='cancelled'?'cancelled':'failed';
+    this.update(id,{state,timer,failure:safeFailureCode(status),
+      outcome:timer==='sent'?'replied':timer==='unchanged'?'observed':undefined,
+      ...(timer==='sent' && {delivery:'result'})});
   }
 
   delivery(id:string|undefined,delivery:Row['delivery']) {this.update(id,{delivery});}
