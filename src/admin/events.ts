@@ -35,6 +35,15 @@ type Entry = {
 };
 
 export class AdminEvents {
+  trace?:import('./turn-index.js').TurnIndex;
+  private readonly gateCost=new Map<string,number>();
+  private readonly shortCosts=new Map<string,Map<string,number>>();
+  shortPreview(scopes:string[]) {
+    return Object.fromEntries(scopes.map(scope=>{
+      const values=[...(this.shortCosts.get(scope)?.values()??[])];
+      return [scope,{count:values.length,tokens:values.reduce((sum,n)=>sum+n,0)}];
+    }));
+  }
   version = Date.now();
   // Buffered messages have no logical turn until the scheduler has finished
   // merging them. Keep source identifiers out of snapshots and persisted logs.
@@ -66,7 +75,10 @@ export class AdminEvents {
   // Decision-only samples keep busy rooms from evicting quiet rooms. Never
   // copy the text, room label, attachments or sender into this buffer.
   private readonly comparisons=new Map<string,{turnId?:string;decision:Entry['decision'];confirmed:boolean}[]>();
-  forgetSamples(scope:string) { if (this.comparisons.delete(scope)) this.changed(); }
+  forgetSamples(scope:string) {
+    this.shortCosts.delete(scope);
+    if (this.comparisons.delete(scope)) this.changed();
+  }
   gateSamples(scopes:readonly string[]) {
     return scopes.flatMap(scope=>this.comparisons.get(scope)??[]);
   }
@@ -78,7 +90,7 @@ export class AdminEvents {
 
   clear(channel: keyof AdminEvents['entries']) {
     this.entries[channel] = [];
-    if (channel==='live') this.comparisons.clear();
+    if (channel==='live') {this.comparisons.clear();this.shortCosts.clear();}
     this.changed();
   }
 
@@ -119,6 +131,7 @@ export class AdminEvents {
       if (rows.length>50) rows.shift();
       this.comparisons.set(scope,rows);
     }
+    if (item.delivery) this.trace?.delivery(item.turnId,item.delivery);
     if (item.turnId && item.delivery==='result') {
       for (const rows of this.comparisons.values()) {
         const row=rows.findLast(r=>r.turnId===item.turnId);
@@ -153,6 +166,13 @@ export class AdminEvents {
   }
 
   usage(event: UsageEvent) {
+    this.trace?.usage(event);
+    if (event.turnId && event.role==='interest') {
+      const usage=event.usage;
+      const tokens=usage?.totalTokens??((usage?.input??0)+(usage?.output??0)+(usage?.cacheRead??0)+(usage?.cacheWrite??0));
+      this.gateCost.set(event.turnId,(this.gateCost.get(event.turnId)??0)+tokens);
+      if (this.gateCost.size>256) this.gateCost.delete(this.gateCost.keys().next().value!);
+    }
     const stages:Record<string,string>={
       outbound:'出站检查',personality:'人格更新',interest:'门控',main:'主回复',web:'WebFetch',
       task:'后台任务',stt:'语音转写',vision:'原图识别',detail:'原图补查',memory:'记忆',rag:'检索',compact:'门控压缩',mainCompact:'主回复压缩',draw:'普通绘图',
@@ -222,6 +242,14 @@ export class AdminEvents {
     reply, reason, count, gateGroup, interestScore, threshold, interest, sample,
   }) => {
     const decision = {reply, reason, score: interestScore, threshold, mode: interest?.mode, ...(sample && {sample})};
+    const id=currentTurnId();
+    this.trace?.decision(id,decision,!!gateGroup);
+    if (sample?.short && id) {
+      const costs=this.shortCosts.get(sample.scope)??new Map<string,number>();
+      costs.set(id,this.gateCost.get(id)??0);
+      if (costs.size>50) costs.delete(costs.keys().next().value!);
+      this.shortCosts.set(sample.scope,costs);
+    }
     const score = threshold === undefined ? undefined
       : interestScore === undefined ? '未评分'
       : `兴趣 ${interestScore}/10（${interest?.mode === 'direct' ? '提示线' : '门槛'} ${threshold}）`;
@@ -260,6 +288,7 @@ export class AdminEvents {
   };
 
   task(task: Task) {
+    this.trace?.task(task);
     if (/^\d+$/.test(task.id) && (task.state==='running' || task.state==='cancelled')) {
       const ids=new Set(task.sourceIds);
       for (const entry of this.entries.live) {

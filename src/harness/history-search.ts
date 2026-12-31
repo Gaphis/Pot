@@ -15,7 +15,7 @@ const dated = /^\d{4}-\d\d-\d\d[ T]\d\d:\d\d(?::\d\d)?$/;
 
 // Both clocks without dates mean the day of the question in Beijing, even
 // if a queued lookup runs after midnight. A cross-day range needs both dates.
-function bounds(from:string,to:string,at:number) {
+export function bounds(from:string,to:string,at:number) {
   if (clock.test(from) && clock.test(to)) {
     const day=beijing(at).slice(0,10)+' ';
     return [parseTime(day+from),parseTime(day+to)] as const;
@@ -39,6 +39,7 @@ export const fuzzyArgs = z.strictObject({
   limit,
 });
 export type HistoryRequest =
+  | {name:'group_recap';args:{from:string;to:string}}
   | {name:'history_exact'; args:z.infer<typeof exactArgs>}
   | {name:'history_fuzzy'; args:z.infer<typeof fuzzyArgs>};
 export type HistoryHit = {time:string; sender:string; text:string; clipped?:boolean; media?:string[]};
@@ -104,7 +105,7 @@ export async function searchHistory(open:()=>{db:DatabaseSync; cutoff:number}, r
     return {items:[],status:'unknown_sender'};
   if (!anchor || anchor.model_hidden) throw new BridgeError('HISTORY_UNAVAILABLE','Missing archive boundary.');
   const until=Number(anchor.seq);
-  const count=request.args.limit ?? 6;
+  const count=request.name==='group_recap' ? 500 : request.args.limit ?? 6;
   const self=scoped(requester.groupId,requester.userId);
   const project=(row:Row,offset=0):HistoryHit=>{
     const sender=row.sender===null ? 'bot' : row.sender===self ? 'me' :
@@ -131,6 +132,17 @@ export async function searchHistory(open:()=>{db:DatabaseSync; cutoff:number}, r
       'AND at>=? AND at<? AND seq<? ORDER BY at DESC,seq DESC LIMIT ?')
       .all(key,Math.max(cutoff,start),end,until,count+1) as unknown as Row[];
     return {items:rows.slice(0,count).reverse().map(row=>project(row)),status:rows.length>count?'partial':'complete'};
+  }
+  if (request.name==='group_recap') {
+    const [start,end]=bounds(request.args.from,request.args.to,requester.timestamp);
+    const rows=db.prepare("SELECT seq,id,at,sender,body,clipped FROM model_messages WHERE sender IS NOT NULL "+
+      "AND at>=? AND at<? AND seq<? AND body<>'' ORDER BY at DESC,seq DESC LIMIT 501")
+      .all(Math.max(cutoff,start),end,until) as unknown as Row[];
+    const items=rows.slice(0,500).reverse().map(row=>({
+      time:beijing(row.at),sender:'member',text:boundedText(redactCredentials(row.body),360),
+      clipped:!!row.clipped || Buffer.byteLength(row.body)>360,
+    }));
+    return {items,status:rows.length>500 || cutoff>start || items.some(row=>row.clipped)?'partial':'complete'};
   }
   const score=ranker(request.args);
   const best:{row:Row; score:number; offset:number}[]=[];

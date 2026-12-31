@@ -134,7 +134,7 @@ function chat(t,answer,options={}) {
     return answer(input,request);
   }}});
   const store=new SessionDocuments(options.load??(async()=>Buffer.from('文档内容')));
-  const host=new Harness(cfg,{models,documents:store,canSendMedia:options.canSendMedia,onTask:task=>tasks.push(task),
+  const host=new Harness(cfg,{models,documents:store,research:options.research,canSendMedia:options.canSendMedia,onTask:task=>tasks.push(task),
     output:{async send(r,abort){
       sent.push(r);
       return options.send?options.send(r,abort):{id:'sent-'+sent.length};
@@ -760,4 +760,24 @@ test('OneBot renews a refused private FTN link once and keeps both capabilities 
   await assert.rejects(incoming('401').load(signal()),/ONEBOT_FILE_LINK_EXPIRED/);
   assert.equal(actions.length,3);
   assert.deepEqual(paths.slice(-3),['/410','/401','/403']);
+});
+
+test('only the requested public terms can leave a document verification turn',async t=>{
+  const queries=[];
+  const {sent,requests,ask}=chat(t,(data,request)=>{
+    if (!data.toolFeedback) return tool('document_read',{id:data.documents[0].id});
+    if (data.toolFeedback.name==='document_read' && request.tools)
+      return tool('verify_public',{keywords:'Node.js EADDRINUSE confidential password 12345678'});
+    return {text:'{"text":"已核对"}'};
+  },{load:async()=>Buffer.from('Node.js EADDRINUSE confidential 12345678 password=abc'),
+    research:async(group,task)=>{queries.push(task);return {status:'found',sources:[],summary:'端口已占用'};}});
+  await ask(msg('verification',{text:'阅读文档并联网查一下解决办法',attachments:[{id:'asset',kind:'file'}]}),[source]);
+  assert.deepEqual(queries,[{prompt:'Node.js EADDRINUSE'}]);
+  assert.deepEqual(sent.map(r=>r.sequence),[1,2]);
+  assert.deepEqual(requests.at(-2).tools.map(s=>s.name),['verify_public']);
+  assert.equal(requests.at(-1).tools,undefined);
+  assert.equal(requests.at(-1).input.toolFeedback.name,'verify_public');
+  await ask(msg('offline',{text:'阅读这份文件，不要联网',attachments:[{id:'asset',kind:'file'}]}),[source]);
+  assert.equal(queries.length,1);
+  assert.equal(requests.at(-1).tools,undefined);
 });

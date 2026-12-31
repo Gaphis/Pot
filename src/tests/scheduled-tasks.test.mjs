@@ -1143,3 +1143,43 @@ for(const [code,kind,retryable] of [['PROVIDER_ERROR','overload',true],['NETWORK
   assert.equal(row.status,retryable?'retrying':code);
   assert.equal(row.due,retryable?start+92000:null);
 });
+
+test('console subscriptions persist the baseline, ignore spacing, and send once per change',async t=>{
+  const {tasks,path}=fixture(t);
+  let content='first page';
+  const sent=[];
+  const host=new Harness(cfg,{
+    models:{mainModelKey:'demo'},output:{async send(reply){sent.push(reply);}},
+    bindResearch:()=>({valid:()=>true,tools:{fetch:async url=>({
+      title:'Updates',url,format:'text',contentType:'text/plain',truncated:false,content,
+    })}}),
+  });
+  t.after(()=>host.stop());
+  const run=host.runScheduled.bind(host);
+  tasks.bind([room],run);
+  tasks.subscribe(room,{url:'https://example.com/news',title:'公告',minutes:15});
+  const id=tasks.snapshot().rows[0].id;
+  tasks.tick();
+  await tasks.idle();
+  assert.equal(tasks.snapshot().rows[0].status,'unchanged');
+  assert.equal(sent.length,0);
+  await tasks.close();
+  const restored=new ScheduledTasks(path);
+  t.after(()=>restored.close());
+  restored.bind([room],run);
+  content='first     page';
+  t.mock.timers.tick(900000);
+  await restored.idle();
+  assert.equal(sent.length,0);
+  content='new page';
+  t.mock.timers.tick(900000);
+  await restored.idle();
+  assert.deepEqual(sent.map(r=>r.segments[0].text),['网页内容有更新 · 公告']);
+  assert.equal(sent[0].proactive,true);
+  t.mock.timers.tick(900000);
+  await restored.idle();
+  assert.equal(sent.length,1);
+  assert.throws(()=>restored.unsubscribe('other',id));
+  restored.unsubscribe(room,id);
+  assert.deepEqual(restored.snapshot().rows,[]);
+});

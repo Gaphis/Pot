@@ -242,7 +242,7 @@ export class OneBotConnection {
           { ...this.prefs, selfId: identity.id },
           socket,
           (m,documents,images,sender) => {
-            if (this.socket === socket) this.link.chat.receive(m,images,{...sender,...(documents && {documents})});
+            if (this.socket === socket) this.link.chat.receive(m,images,{...sender,forward:sender?.forward,...(documents && {documents})});
           },
           () => fail('协议端报告账号已离线。'),
           (group,id,user)=>{

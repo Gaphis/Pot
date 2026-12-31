@@ -39,3 +39,31 @@ jobs:
           node src/ci/check-upgrade.mjs
       - name: Verify PDF and DOCX extraction from an unpacked Lite installation
         run: node src/ci/check-lite.mjs
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22.x'
+          cache: npm
+          cache-dependency-path: config/package-lock.json
+      - name: Build and verify module boundaries
+        run: |
+          node src/build.mjs
+          node --experimental-vm-modules src/ci/check-imports.mjs
+      - name: Test native launchers, process cleanup and OneBot sessions
+        run: >-
+          node --test --test-concurrency=2
+          src/tests/admin.test.mjs
+          src/tests/runtime-health.test.mjs
+          src/tests/onebot.test.mjs
+          src/tests/onebot-session.test.mjs
+          src/tests/onebot-lifecycle.test.mjs
+          src/tests/bridge-registry.test.mjs
+          src/tests/task-agents.test.mjs
+          src/tests/mcp-transport.test.mjs

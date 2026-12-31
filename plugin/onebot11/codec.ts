@@ -3,6 +3,9 @@ import { z } from 'zod';
 import { createHash } from 'node:crypto';
 import type { ImageSource,Message,Reply,SenderInfo } from '../../shared/channel.js';
 import type { AudioSource } from '../../shared/audio.js';
+import { activityText,GroupActivity,type ActivityDecoder } from '../../shared/group-activity.js';
+import { decodeActivity } from './activity.js';
+import { ForwardSource } from '../../shared/tool-services.js';
 import { mediaType } from '../../shared/content.js';
 import { attachmentName,attachmentSize,inputFormat,validDocument,type DocumentSource } from '../../shared/documents.js';
 import { maxVoiceBytes } from '../../shared/media.js';
@@ -41,6 +44,8 @@ const event = z.object({
 export type OneBotDiagnostic='CQ_STRING';
 export type MentionRoute={sender:string; mentioned?:string};
 export type DecodeHooks={
+  activity?:ActivityDecoder;
+  forward?:(key:string)=>(signal:AbortSignal)=>Promise<unknown>;
   diagnostic?:(code:OneBotDiagnostic)=>void;
   route?:(message:Message,target:MentionRoute)=>void;
   images?:ImageSource[];
@@ -175,6 +180,14 @@ export function decode(config: Settings, frame: unknown,documents?:DocumentSourc
     }
     result.text = m.message;
   } else {
+    const forwards=m.message.filter(part=>part.type==='forward');
+    const key=forwards[0]?.data.id;
+    if (forwards.length===1 && typeof key==='string' && /^[\w+/=-]{1,512}$/.test(key) &&
+        hooks?.sender && hooks.forward && !result.isSelf) {
+      Object.defineProperty(hooks.sender,'forward',{value:new ForwardSource(
+        result.groupId,result.userId,result.id,hooks.forward(key))});
+    }
+    let activity:GroupActivity|undefined;
     let card:ReturnType<typeof parseCard>|undefined;
     let cardText:string|undefined;
     const mediaSegments:Extract<NonNullable<Message['segments']>[number],{assetId:string}>[]=[];
@@ -199,7 +212,12 @@ export function decode(config: Settings, frame: unknown,documents?:DocumentSourc
         const ref = id.safeParse(data.id);
         if (ref.success) result.replyToId = ref.data;
       }
-      if (type==='json' && !card && typeof data.data==='string') {
+      if (!direct && !cardText && ['poll','vote','signup','solitaire'].includes(type)) {
+        const parsed=(hooks?.activity??decodeActivity)(type,data);
+        if (parsed) activity=new GroupActivity(parsed);
+        cardText=parsed ? activityText(parsed) : '〔群活动不支持解析〕';
+      }
+      if (type==='json' && !card && !cardText && typeof data.data==='string') {
         card=legacyCard(data.data,true) ?? parseCard(data.data,'legacy');
         cardText=cardLink(card) ?? (card?.publicSummaryAllowed ? '〔分享卡片〕' : '〔卡片不支持解析〕');
       }
@@ -227,6 +245,10 @@ export function decode(config: Settings, frame: unknown,documents?:DocumentSourc
         {type:'text',origin:'author',previewLength:cardText.length},
         {type:'card',origin:'platform',previewLength:cardText.length,...(card && {card})},
       ] : [{type:'card',origin:'platform',...(card && {card})}];
+      if (activity) {
+        const segment=body.find(s=>s.type==='card');
+        if (segment?.type==='card') segment.activity=activity;
+      }
       result.segments=[...body,...mediaSegments];
       result.noRepeat=true;
     }

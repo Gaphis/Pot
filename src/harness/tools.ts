@@ -51,7 +51,7 @@ export interface ToolDefinition<T,A = object> {
   promptHint?: string;
   timeoutMs?: number;
   internal?: boolean;
-  phases?: readonly ('initial'|'scheduled'|'followUp'|'schedule')[];
+  phases?: readonly ('initial'|'scheduled'|'followUp'|'schedule'|'verification')[];
   isAvailable?: (turn: TurnData) => boolean;
   // Opt in to a supplementary text block only after the native call
   // validates. The resulting arguments must still pass the same schema.
@@ -100,6 +100,8 @@ export class ToolRegistry<A = object> {
       spec, fields:definition.fields, agent:definition.agent,title:definition.title, providers:definition.providerIds ??
         (backend instanceof Providers ? ()=>backend.ids() : undefined), hint:promptHint,internal:!!definition.internal, available: (input,provider)=>{
         if (definition.execute instanceof Providers && !definition.execute.has(provider ?? 'default')) return false;
+        if (input.externalCheck)
+          return !definition.internal && !!definition.phases?.includes('verification') && (definition.isAvailable?.(input)??true);
         if (definition.internal) return definition.isAvailable?.(input) ?? true;
         if (input.scheduleFeedback) {
           const {action,purpose}=input.scheduleFeedback;
@@ -189,7 +191,7 @@ export class ToolRegistry<A = object> {
     // to the caller's draft. Registration and policy remain live.
     input={...input};
     const group=input.triggers[0]!.groupId;
-    const eligible=(entry:Registered<A>)=>entry.internal===internal && (internal || (!input.textOnly && !input.toolFeedback && !input.web)) &&
+    const eligible=(entry:Registered<A>)=>entry.internal===internal && (internal || (!input.textOnly && (!input.toolFeedback || !!input.externalCheck) && !input.web)) &&
       permitted(policy,group,entry.spec.name,typeof model==='function' ? model() : model) && entry.available(input,policy.providers[entry.spec.name]);
     const entries=[...this.entries.values()].filter(eligible);
     if (!internal && entries.length>maxTurnTools)

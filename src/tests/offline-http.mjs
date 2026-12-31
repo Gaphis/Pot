@@ -104,7 +104,7 @@ globalThis.fetch = async (url, options) => {
     const system = body.messages[0].content;
     if (system.includes('自然回复') && body.response_format?.type!=='json_object') {
       const tools=body.tools?.map(t=>t.function?.name);
-      const permitted=/^(?:schedule_(?:create|list|cancel|result|update)|history_(?:exact|fuzzy)|topic_summary|document_(?:create|read|send)|profile_read|recall_memory|reply_mention)$/;
+      const permitted=/^(?:schedule_(?:create|list|cancel|result|update)|history_(?:exact|fuzzy)|topic_summary|group_recap|forward_read|group_activity|verify_public|document_(?:create|read|send)|profile_read|recall_memory|reply_mention)$/;
       if(!tools?.length || !tools.every(name=>permitted.test(name)))
         throw Error('Missing JSON mode or unexpected chat tool');
       for(const name of tools.filter(n=>['profile_read','recall_memory','reply_mention'].includes(n))) {

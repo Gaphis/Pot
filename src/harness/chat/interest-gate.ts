@@ -19,6 +19,20 @@ import { shortId } from '../gate-history.js';
 import { TopicInterest, type InterestPolicy } from '../topic-interest.js';
 import { addressed, notifyUnavailable } from './model-failure.js';
 
+export function shortOnly(turn:ContextInput) {
+  if (turn.kind!=='batch' || turn.triggers.length!==1) return false;
+  const m=turn.triggers[0]!;
+  if (m.isSelf || m.mentionedBot || m.explicit || m.replyToId || m.repliesToBot || m.unresolvedQuote ||
+      m.mentionTarget || m.clipped || m.attachments.length || m.embedded?.length) return false;
+  const text=m.text.trim();
+  if (!text || text.length>64) return false;
+  if (m.segments?.some(s=>s.type!=='text' || s.origin!=='author')) return false;
+  const inline=m.segments?.flatMap(s=>s.type==='text'?s.inline??[]:[]);
+  if (inline?.length) return inline.length===1 && inline[0]?.type==='face';
+  return /^(?:\p{L}|\p{N})$/u.test(text) ||
+    /^(?:\p{Extended_Pictographic}[\uFE0F\p{Emoji_Modifier}]*(?:\u200D\p{Extended_Pictographic}[\uFE0F\p{Emoji_Modifier}]*)*|\p{Regional_Indicator}{2})$/u.test(text);
+}
+
 type GatePorts = Pick<
   HarnessPorts,
   | 'archive'
@@ -140,7 +154,7 @@ export class InterestGate {
       ...(interest.hint && { interest: interest.hint }),
       gateGroup,
       ...(gateGroup===undefined && isGroup(last.groupId) && allowed() && {
-        sample:{scope:recognitionScope(last.groupId),raw:result.interestScore,blocked:interest.blocked,kind:context.kind},
+        sample:{scope:recognitionScope(last.groupId),...(shortOnly(context) && {short:true}),raw:result.interestScore,blocked:interest.blocked,kind:context.kind},
       }),
     });
     suggest(decision.profileHints, gate.sourceIds);

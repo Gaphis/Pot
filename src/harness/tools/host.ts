@@ -21,7 +21,7 @@ interface ToolTurn {
 export interface LookupHost {
   readonly turn: ToolTurn;
   readonly ports: {
-    archive?:Pick<GroupArchive,'withHistory'> & Partial<Pick<GroupArchive,'topicSources'>>;
+    archive?:Pick<GroupArchive,'withHistory'> & Partial<Pick<GroupArchive,'topicSources'|'historyGuard'>>;
     prepareProfileRead?:(target:string)=>import('../profile-read.js').ProfileReadPlan;
     lookupProfile?:(topic:string)=>string[] | undefined;
     readCard?:(group:string,url:string,signal:AbortSignal)=>ReturnType<WebAgent['readCard']>;
@@ -53,6 +53,8 @@ export type ChatHost = LookupHost & {
   lookup:(request:LookupRequest)=>Promise<Outcome>;
   voice?:VoiceProvider;
   stickers?:StickerProvider;
+  activities?:import('../activities.js').Activities;
+  forward?:import('../../shared/tool-services.js').ForwardSource;
   documents?:import('../documents/store.js').SessionDocuments;
   canSendDocument?:()=>boolean;
   onVoiceFallback?:(group:string,reason:string)=>void;
@@ -66,6 +68,8 @@ export type ChatHost = LookupHost & {
 // A timed invocation has no access to current chat history.
 type Research = {research:(task:ResearchTask)=>Promise<Outcome>};
 export type ToolHost = ChatHost
+  | {phase:'watch';fetch:import('../../shared/web-contract.js').PageFetch}
+  | {phase:'verification';turn:ToolTurn;verify:(query:string,task:string|undefined,signal:AbortSignal)=>Promise<unknown>}
   | (LookupHost & Research & {
       phase:'followUp'; stickers?:StickerProvider; active:()=>boolean;
       textOnly:(signal:AbortSignal)=>Promise<Segment[]>;

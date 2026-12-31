@@ -40,7 +40,7 @@ export function compareGates(live, scope, byGroup, limits) {
 export function interestPanel(client,{scopeTitle=id=>id}={}) {
   let current, defaults, original, mentionBonus;
   let editing = false, saving = false, editable = false;
-  let latest,signature,scope='',live=[];
+  let latest,signature,scope='',live=[],shortPreview={};
   const chooser=$('gateScope'),note=$('attentionNote');
   const retries=$('gateOutputRetries');
   const only=$('mentionOnly'), start=$('mentionStart'), end=$('mentionEnd');
@@ -73,6 +73,10 @@ export function interestPanel(client,{scopeTitle=id=>id}={}) {
     showScore(sample, $('sampleValue'));
     const value = Number(sample.value);
     const limits = read();
+    const samples=scope?[shortPreview[scope]]:Object.values(shortPreview);
+    const count=samples.reduce((sum,item)=>sum+(item?.count??0),0);
+    const tokens=samples.reduce((sum,item)=>sum+(item?.tokens??0),0);
+    $('shortPreview').textContent=count?'单字和单个表情 · 最近每群最多 50 轮 · '+count+' 轮门控 · 已报告 '+tokens+' tokens · 仅试算':'';
     const stats=compareGates(live,scope,latest.byGroup,limits);
     $('gateComparison').textContent=stats.count
       ? stats.count+' 轮 · 多放行 '+stats.more+' 轮 · 少放行 '+stats.less+' 轮（其中已发结果 '+stats.confirmed+' 轮） · 仅改变低兴趣提示 '+stats.hints+' 轮'
@@ -175,7 +179,8 @@ export function interestPanel(client,{scopeTitle=id=>id}={}) {
       paint();
     }
   };
-  return ({interest,archiveGroups=[],entries,gateSamples}) => {
+  return ({interest,archiveGroups=[],entries,gateSamples,shortPreview:previewData}) => {
+    shortPreview=previewData ?? {};
     live=gateSamples ?? entries?.live ?? [];
     if (!interest) return;
     latest=interest;

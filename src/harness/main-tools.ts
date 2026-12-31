@@ -1,3 +1,7 @@
+import { registerRecap,registerForward } from './tools/reading.js';
+import { registerVerify } from './tools/verify.js';
+import { registerWatch } from './tools/watch.js';
+import { registerActivity } from './tools/activity.js';
 import { registerTask } from './tools/task.js';
 import { registerContext } from './tools/context.js';
 import { ToolRegistry } from './tools.js';
@@ -21,6 +25,9 @@ export function createMainTools() {
   registerSchedule(tools);
   registerHistory(tools);
   registerTopic(tools);
+  registerRecap(tools);
+  registerForward(tools);
+  registerVerify(tools);
   registerProfile(tools);
   registerVoice(tools);
   registerMention(tools);
@@ -31,6 +38,8 @@ export function createMainTools() {
   registerDocuments(tools);
   registerContext(tools);
   registerTask(tools);
+  registerWatch(tools);
+  registerActivity(tools);
   return tools;
 }
 

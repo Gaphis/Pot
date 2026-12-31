@@ -3,23 +3,23 @@ import { $,element } from './dom.js';
 const features={
   chat:{name:'对话与门控',icon:'chat',title:'对话节奏与判断',description:'调整消息合并、接话判断、回复与出站检查。',
     roles:{main:'主回复',interest:'兴趣门控',outbound:'出站检查',personality:'人格更新'},
-    tools:['reply_mention'],settings:['timing'],related:['interest','兴趣阈值']},
+    tools:['reply_mention','group_activity','forward_read'],settings:['timing'],related:['interest','兴趣阈值']},
   images:{name:'图片与绘图',icon:'image',title:'识图、补查与绘图',description:'分别选择图片摘要、原图核对和绘图使用的服务。',
     roles:{vision:'图片摘要',detail:'原图补查',draw:'普通绘图'},tasks:['image','detail'],
     tools:['inspect_image','draw','reply_sticker'],settings:['drawing','originals'],related:['draw','绘图授权']},
   speech:{name:'语音',icon:'mic',title:'语音收发',description:'收到语音时转写为文字。发送语音时由本机合成服务朗读回复。',
     roles:{stt:'转写插件的模型',main:'回复决策'},tasks:['audio'],tools:['reply_voice'],settings:['voice']},
   web:{name:'联网与卡片',icon:'globe',title:'搜索、网页与分享链接',description:'主模型决定何时搜索。联网模型负责查找和归纳。',
-    roles:{web:'联网检索'},tasks:['card'],tools:['web_research','parse_share_card'],settings:['search']},
+    roles:{web:'联网检索'},tasks:['card'],tools:['web_research','verify_public','parse_share_card'],settings:['search']},
   files:{name:'文档',icon:'layers',title:'附件读取与文件生成',description:'只有当前会话中本人提供的文件可以读取。生成的文件仅能发回原会话。',
     roles:{main:'文档问答与生成'},tasks:['document'],tools:['document_read','document_create','document_send']},
   memory:{name:'记忆与检索',icon:'search',title:'记忆与群消息检索',description:'管理画像更新、历史查找、近期原话和上下文压缩。',
     roles:{memory:'画像与记忆',rag:'检索排序',compact:'门控压缩',mainCompact:'主回复压缩'},
-    tools:['history_exact','history_fuzzy','topic_summary','recall_memory','profile_lookup','profile_read'],settings:['history'],related:['sessions','成员画像']},
+    tools:['history_exact','history_fuzzy','topic_summary','group_recap','recall_memory','profile_lookup','profile_read'],settings:['history'],related:['sessions','成员画像']},
   workers:{name:'后台任务',icon:'layers',title:'后台任务与 MCP',description:'主回复只选择任务类型。工具目录、参数和中间结果仅在后台使用。',
     roles:{task:'任务执行与工具选择'},tools:['delegate_task','task_control'],settings:['background']},
   tasks:{name:'定时任务',icon:'clock',title:'定时任务',description:'群友只能管理本人在当前会话创建的任务。已创建的任务按原计划执行。',
-    roles:{main:'任务编排与执行'},tools:['schedule_create','schedule_list','schedule_update','schedule_cancel','schedule_result'],related:['tasks','任务列表']},
+    roles:{main:'任务编排与执行'},tools:['page_watch','schedule_create','schedule_list','schedule_update','schedule_cancel','schedule_result'],related:['tasks','任务列表']},
 };
 const port=['本机端口',1,65535];
 const editors={

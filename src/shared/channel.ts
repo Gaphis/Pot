@@ -1,3 +1,4 @@
+import { GroupActivity } from './group-activity.js';
 import { z } from 'zod';
 import { ParsedCard } from './cards.js';
 
@@ -33,6 +34,7 @@ export const isGroup=(id:string)=>channelFor(id).scopeKind==='group';
 export interface ImageSource { id:string; url:string; size?:number }
 export interface MessageReferences { current?:string; parent?:string }
 export type SenderInfo = {
+  forward?:import('./tool-services.js').ForwardSource;
   documents?:import('./documents.js').DocumentSource[];
   audio?:import('./audio.js').AudioSource[];
   replyIndex?:string;
@@ -58,6 +60,7 @@ const incomingSegment = z.union([
     type:z.enum(['text','parallel','forward','quote','card','nudge','unknown']), path:path.optional(),
     origin,
     card:z.instanceof(ParsedCard).optional(),
+    activity:z.instanceof(GroupActivity).optional(),
     inline:z.array(z.union([
       z.strictObject({type:z.literal('text')}),
       z.strictObject({type:z.literal('mention'),target:z.enum(['all','member'])}),
@@ -140,5 +143,6 @@ export interface Delivery { id:string; reference?:string; voiceFallback?:true; m
 // The host runs commit exactly once after outbound review. Transports
 // receive only the repeatable check, including after uploads/token refresh.
 export interface OutputAdapter {
+  readonly groupActivities?:boolean;
   send(reply:Reply,signal:AbortSignal,check?:()=>void,commit?:()=>void):Promise<void|Delivery>;
 }

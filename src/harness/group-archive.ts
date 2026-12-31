@@ -371,12 +371,22 @@ export class GroupArchive {
   }
   private warned = false;
   private readonly searches = new Map<string, Set<AbortController>>();
+  private readonly revisions=new Map<string,object>();
+
+  historyGuard(group:string) {
+    const key=digest(group);
+    const revision=this.revisions.get(key)??{};
+    this.revisions.set(key,revision);
+    return ()=>this.revisions.get(key)===revision && this.allowed(group) && !this.blocked.has(group);
+  }
 
   private invalidate(group?:string) {
     this.invalidateKey(group && digest(group));
   }
 
   private invalidateKey(key?:string) {
+    if (key) this.revisions.delete(key);
+    else this.revisions.clear();
     for (const [id,controllers] of this.searches)
       if (!key || key===digest(id)) for (const controller of controllers) controller.abort();
   }
@@ -696,6 +706,7 @@ export class GroupArchive {
 
   close(group?: string) {
     this.topicSources.clear(group);
+    this.invalidate(group);
     if (group === undefined) {
       clearTimeout(this.replayTimer);
       this.replayTimer=undefined;

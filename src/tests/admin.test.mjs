@@ -901,6 +901,15 @@ test('a connected group can override interest through Web Control without rewrit
   await api('connect',{...prefs,url:'ws://127.0.0.1:'+server.address().port+'/'});
   const state=await until(s=>s.phase==='online' && s.archiveGroups?.length);
   const {scope}=state.archiveGroups[0];
+  const group=state.dialogues[0].key;
+  const create={group,spec:{kind:'signup',title:'周末徒步'}};
+  assert.equal((await raw('activity-create',create)).status,400);
+  await api('send-mode',{enabled:true});
+  assert.equal((await raw('activity-create',{...create,group:'unknown'})).status,400);
+  const created=await api('activity-create',create);
+  assert.equal(created.activities[0].detail.title,'周末徒步');
+  const closed=await api('activity-close',{group,id:created.activities[0].id});
+  assert.equal(closed.activities[0].detail.closed,true);
   const next={continuationInterestThreshold:2,attentionNote:'留意技术讨论'};
   const config=readFileSync(cwd+'/config/harness.json','utf8');
   const updated=await api('interest-settings',{scope,previous:{},next});
@@ -971,7 +980,10 @@ test('tool settings persist global choices and reject stale changes, fake groups
   const state=await api();
   const {version,names}=state.toolSettings;
   assert.ok(names.includes('web_research') && names.includes('recall_memory'));
-  assert.deepEqual(state.toolSettings.choices,{reply_voice:[],web_research:[],draw:[]});
+  assert.deepEqual(state.toolSettings.choices,{
+    reply_voice:[],web_research:[],draw:[],group_recap:['timeline'],forward_read:['onebot-forward'],
+    verify_public:['public-query'],page_watch:['page-watch'],group_activity:['group-activity'],
+  });
   const update={version,disabled:['draw'],providers:{}};
   for (const providers of [{reply_voice:'openai-compatible'},{web_research:'searxng'}])
     assert.equal((await raw('tool-settings',{...update,providers})).status,400);

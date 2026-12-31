@@ -48,7 +48,7 @@ export function createChatModel(
       documentOptions:documentOptions?.length ? documentOptions : undefined,
       voiceEnabled:tools.has('reply_voice'),
       drawEnabled:tools.has('draw'),
-      researchEnabled:tools.has('web_research') || (!!input.web && input.researchEnabled),
+      researchEnabled:tools.has('verify_public') || tools.has('web_research') || (!!input.web && input.researchEnabled),
       scheduleEnabled:tools.specs?.some(t=>t.name.startsWith('schedule_')),
     };
     const minimum =

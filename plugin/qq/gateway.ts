@@ -39,6 +39,7 @@ export type ReceiveScope = z.infer<typeof receiveScope> | 'restricted' | 'unknow
 export type Peer = { kind: 'group' | 'friend'; id: string };
 export type { SenderInfo as QQSender } from '../../shared/channel.js';
 export type Hooks = {
+  decodeActivity?:import('../../shared/group-activity.js').ActivityDecoder;
   online: (name: string) => void;
   receive: (peer: Peer, message: Message, images?: QQImage[], sender?: QQSender) => void;
   interruptRepeat?: (groupId: string) => void;
@@ -227,7 +228,7 @@ export class QQGateway implements OutputAdapter {
             if (group.success) this.hooks.membership(group.data, f.t === 'GROUP_ADD_ROBOT');
             return;
           }
-          const event = translate(this.account.appId, f.t, f.d);
+          const event = translate(this.account.appId, f.t, f.d,this.hooks.decodeActivity);
           if (event) {
             if (this.hooks.allowReply?.(event.message.groupId)) this.targets.observe(event.message,event.sender);
             this.hooks.receive(event.peer, event.message, event.images, event.sender);

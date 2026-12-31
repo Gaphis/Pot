@@ -20,6 +20,11 @@ export function toolPanel({act},{scopeTitle}) {
   const keyFor=data=>JSON.stringify([data.toolSettings.version,data.toolSettings.choices,data.toolSettings.reuse,data.toolSettings.taskTypes,data.toolSettings.models,data.dialogues.map(d=>[d.key,d.name])]);
   let switches=[],providers=[],reuse=[],taskOptions=[],visible,chat=true;
   const hints={
+    group_activity:'OneBot 群内查询和参与管理台创建的投票、接龙',
+    page_watch:'由管理台创建，按周期检查公开网页，仅变化时提醒',
+    verify_public:'仅按请求提取公开关键词，查证文档、截图或卡片',
+    group_recap:'按北京时间回顾群内多个话题',
+    forward_read:'读取当前 OneBot 转发中的文字',
     delegate_task:'按类型委派，回执确认后才连接服务',inspect_image:'按需检查本轮图片中的细节',reply_voice:'将回复合成为 QQ 语音',reply_mention:'在当前群中提及发言人',
     reply_sticker:'收集并发送适合当前语境的表情',draw:'生成图片或编辑引用图',web_research:'搜索网页并整理来源',
     parse_share_card:'提取 B 站、X 分享链接的信息',document_read:'读取本人上传的附件',

@@ -23,6 +23,7 @@ export type DrawBundle={
 // The host passes bounded transports or existing model capabilities, not
 // credentials. More than one capability may be provided by one plugin.
 export interface ServicePlugin {
+  capabilities?:import('../shared/tool-services.js').ServiceBindings;
   id:string;
   settings?:{
     key:string;file:string;defaults:Record<string,unknown>;

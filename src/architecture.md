@@ -125,3 +125,7 @@ flowchart TD
 | 模型、协议 | `agent-models.test.mjs`、`bounded-jsonl.test.mjs`、`pi-recovery.test.mjs`、`bridge.test.mjs` |
 | 聊天、工具、图像 | `composition.test.mjs`、`tools.test.mjs`、`reply-preferences.test.mjs` |
 | 存档、画像、隐私 | `group-memory.test.mjs`、`group-archive.test.mjs`、`profiles.test.mjs`、`super-gate.test.mjs` |
+
+## 轮次诊断
+
+管理台按随机轮次 ID 留存最近七天最多 500 条记录。通过「实时消息」的搜索框输入轮次 ID 或唯一前缀，可以在重启后查看门控、静默、投递、失败类别和用量。索引只保存状态和统计。门控页单独试算单字和单个表情的用量，每群最多 50 轮。试算只观察单条普通群聊的实际门控消耗。

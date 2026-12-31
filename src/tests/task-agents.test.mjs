@@ -730,3 +730,19 @@ test('a failed page send leaves the last delivered numbers in effect',async t=>{
   assert.equal(visible.select(0),undefined);
   assert.equal(visible.select(8).id,'secret-8');
 });
+
+test('public lookup forbids adding unapproved MCP parameters',async()=>{
+  const calls=[];
+  const run=argumentsForTool=>toolLoop({
+    async taskStep(req){
+      if (req.taskSteps.length) return {text:'查到了'};
+      return tool('op_0',argumentsForTool);
+    },
+  },'fresh',{type:'search',goal:'Node.js',original:'',publicQuery:'Node.js'},undefined,
+  [{spec,accepts:()=>true,invoke:async args=>{calls.push(args);return {data:'OK'};}}],
+  1,AbortSignal.timeout(2000),()=>{},()=>{});
+  await assert.rejects(run({q:'Node.js',account:'private'}),{code:'TASK_RESULT'});
+  await assert.rejects(run({q:'Node.js private'}),{code:'TASK_RESULT'});
+  assert.equal(await run({q:'Node.js'}),'查到了');
+  assert.deepEqual(calls,[{q:'Node.js'}]);
+});

@@ -44,7 +44,7 @@ function quoteFor(turn:SelectedTurn, selectedId?:string, sequence?:1|2) {
   return access.get(target)?.reference;
 }
 
-type ReplyPorts = Pick<HarnessPorts, 'onTurnNote' | 'models' | 'output' | 'notifyModelUnavailable' | 'readCard' | 'cardAvailable' | 'researchAvailable' | 'schedules' | 'tools' | 'stickers' | 'canSendMedia' | 'voice' | 'onVoiceFallback' | 'documents'>;
+type ReplyPorts = Pick<HarnessPorts, 'onSilent'|'onTurnNote' | 'models' | 'output' | 'notifyModelUnavailable' | 'readCard' | 'cardAvailable' | 'researchAvailable' | 'schedules' | 'tools' | 'stickers' | 'canSendMedia' | 'voice' | 'onVoiceFallback' | 'documents'|'activities'|'forwardFor'|'research'|'bindResearch'>;
 export class ChatReplies {
   constructor(
     private readonly ports: ReplyPorts,
@@ -67,6 +67,14 @@ export class ChatReplies {
     const history = this.conversations.admit(last, context.triggers);
     const live=history;
     prepareReply(turn,this.ports,this.delegations,this.drawing.queues);
+    if (this.ports.activities && channelFor(groupId).scopeKind==='group' && context.triggers.length===1) {
+      const entries=this.ports.activities.list(groupId);
+      const selected=entries.filter(item=>last.text.includes('#'+item.id));
+      context.activities=(selected.length?selected:entries.filter(item=>!item.detail.closed)).slice(0,6);
+    }
+    const forwards=context.triggers.filter(m=>this.ports.forwardFor?.(m) && m.attachments.some(a=>a.kind==='forward' && !a.quoted && !a.path));
+    const forwardSource=forwards.length===1 ? forwards[0] : undefined;
+    context.forwardEnabled=!!forwardSource && context.triggers.every(m=>m.userId===last.userId && m.groupId===groupId);
     const sourceIds = context.triggers.map((m) => m.id);
     const updates=new LookupUpdates(context.triggers);
     const types=this.delegations.agents!.available(groupId);
@@ -136,7 +144,7 @@ export class ChatReplies {
           stickerMoods:stickerEnabled ? stickers?.moods?.(groupId) : undefined,
           // A targeted read returns its own fresh, scoped communication guide.
           ...(context.toolFeedback?.name==='profile_read' && {profile:undefined}),
-          ...(context.toolFeedback?.name==='topic_summary' && {
+          ...(['topic_summary','group_recap','forward_read'].includes(context.toolFeedback?.name??'') && {
             profile:undefined,groupProfile:undefined,evidence:undefined,recentTopics:undefined,
           }),
           recent: [],
@@ -158,12 +166,12 @@ export class ChatReplies {
       if (answer.tool?.name==='reply_sticker') stickers?.record?.('selected');
       abort.throwIfAborted();
       if (allowed() && context.toolFeedback?.name!=='profile_read' && context.toolFeedback?.name!=='document_read' &&
-          context.toolFeedback?.name!=='topic_summary')
+          !['topic_summary','group_recap','forward_read'].includes(context.toolFeedback?.name??''))
         suggest(answer.profileHints, result.sourceIds);
       return answer;
     };
 
-    const { lookup,delegate,eligible,brief,lookupHost } = this.retrieval.plan(
+    const { lookup,delegate,eligible,brief,lookupHost,checksForEvidence } = this.retrieval.plan(
       turn,
       { history, send, ask: askMain, updates },
       signal,
@@ -185,6 +193,7 @@ export class ChatReplies {
       return 'skipped';
     }
     if (answer.silent) {
+      this.ports.onSilent?.();
       this.ports.onTurnNote?.('主模型选择静默');
       return 'skipped';
     }
@@ -219,6 +228,8 @@ export class ChatReplies {
       lookup:request=>lookup(invocation.name,request,active),
       stickers:this.ports.stickers,
       documents:this.ports.documents,
+      activities:this.ports.activities,
+      forward:forwardSource && this.ports.forwardFor?.(forwardSource),
       canSendDocument:()=>context.documentSendEnabled!==false && this.ports.canSendMedia?.('document')!==false,
       voice:this.ports.voice,onVoiceFallback:this.ports.onVoiceFallback,
       submitDrawing:this.drawing.submit.bind(this.drawing),
@@ -230,7 +241,7 @@ export class ChatReplies {
     if (result.kind==='defer') return this.delegations.submit({
       ...assignment,...result,agentKey:result.agentKey??invocation.name,
       dependencies:result.agentKey?.startsWith('task.') ? dependencies : undefined,
-      allowed:()=>active() && (result.valid?.()??true),updates:result.acceptUpdates ? updates : undefined,
+      allowed:()=>active() && (result.valid?.()??true) && checksForEvidence.valid(),updates:result.acceptUpdates ? updates : undefined,
     },signal);
     if (result.kind==='feedback') {
       setFeedback(context,invocation.name,result.data);

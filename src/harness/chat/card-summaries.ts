@@ -14,7 +14,15 @@ export function cardSummaries(triggers:readonly Message[],budget:number) {
   for (const [source,message] of triggers.entries()) {
     if (message.isSelf || message.clipped) continue;
     for (const part of message.segments ?? []) {
-      if (part.type!=='card' || part.origin!=='platform' || !part.card) continue;
+      if (part.type!=='card' || part.origin!=='platform') continue;
+      if (part.activity) {
+        const row={source,path:part.path,activity:part.activity.snapshot};
+        const size=JSON.stringify(row).length+1;
+        if (size<=budget) {result.push(row);budget-=size;}
+        if (result.length===4) return result;
+        continue;
+      }
+      if (!part.card) continue;
       const {type,fields}=part.card;
       if (!type || !part.card.publicSummaryAllowed || !fields) continue;
       const title=field(fields.title,100),description=field(fields.desc,160),site=field(fields.source,48);

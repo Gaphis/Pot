@@ -128,7 +128,7 @@ export class TaskAgent {
     const tools=await this.connection.discover(signal,{reuseCatalog:this.options?.catalog!==false});
     check();
     const summary=await toolLoop(model,this.session,mission,this.previous,tools,
-      type.maxSteps,signal,check,progress);
+      mission.publicQuery ? 1 : type.maxSteps,signal,check,progress);
     check();
     this.rounds++;
     if (this.reuse && this.options?.summary!==false) this.previous=summary;
@@ -153,6 +153,11 @@ export class TaskAgents {
     return this.types.filter(t=>this.allowed(group,t.id)).map(({id,description})=>({id,description}));
   }
 
+  publicLookups(group:string) {
+    const types=this.available(group);
+    return types.filter(t=>this.types.some(item=>item.id===t.id && item.publicLookup));
+  }
+
   allowed(group:string,id:string) {
     return this.types.some(t=>t.id===id) && [toolModel(this.model),toolModel(this.model,'task')].every(model=>permitted(this.policy,group,'delegate_task',model) &&
       permitted(this.policy,group,taskKey(id),model));
@@ -167,16 +172,16 @@ export class TaskAgents {
   retryClosing() {return this.budget.retryClosing();}
 
   run<T>(key:string,message:Pick<Message,'groupId'|'userId'>,signal:AbortSignal,work:(signal:AbortSignal,execution?:TaskExecution)=>Promise<T>,
-      tracking?:{ticket?:string;inherit:(parent:string)=>void;dependencies?:ReadonlySet<string>;allowed:()=>boolean}) {
+      tracking?:{ticket?:string;inherit:(parent:string)=>void;dependencies?:ReadonlySet<string>;allowed:()=>boolean},isolated=false) {
     const type=this.types.find(t=>taskKey(t.id)===key);
     if (!type && !Object.hasOwn(this.defaults,key)) return work(signal);
     const route=type && this.prepare(message,type.id);
     const valid=()=>tracking?.allowed()!==false && (!route || route.valid());
     const {groupId,userId}=message;
-    const reuse=this.policy.reuse?.[key]??type?.reuse??this.defaults[key]??false;
+    const reuse=!isolated && (this.policy.reuse?.[key]??type?.reuse??this.defaults[key]??false);
     const options=type && this.policy.taskReuse?.[key];
     const id=JSON.stringify([groupId,userId,key,this.model.mainModelKey,this.model.taskModelKey,this.policy.providers[key]]);
-    let prior=this.agents.get(id);
+    let prior=isolated?undefined:this.agents.get(id);
     if (prior && !prior.running && (!reuse || prior.retired || !prior.compatible(options) || prior.stale(this.limits.reuseTurns))) {
       this.release(id,prior);
       prior=undefined;

@@ -5,7 +5,7 @@ import { element, incoming } from './schema.js';
 
 // Synchronous protocol boundary. Return private source handles separately
 // so neither message persistence nor prompt projection sees transport data.
-export function translate(appId:string, event:string, payload:unknown) {
+export function translate(appId:string, event:string, payload:unknown,activity?:import('../../../shared/group-activity.js').ActivityDecoder) {
   const direct=event==='C2C_MESSAGE_CREATE';
   if (!direct && event!=='GROUP_AT_MESSAGE_CREATE' && event!=='GROUP_MESSAGE_CREATE') return;
   const m=incoming.safeParse(payload).data;
@@ -16,7 +16,7 @@ export function translate(appId:string, event:string, payload:unknown) {
   if (!target || !userId || !Number.isFinite(timestamp)) return;
   const peer={kind:direct ? 'friend' as const : 'group' as const,id:target};
   const mentionedBot=event==='GROUP_AT_MESSAGE_CREATE' || !!m.mentions?.some(x=>x.is_you);
-  const {text,type,segments,embedded,media,clipped}=parseContent(m.id,m,userId);
+  const {text,type,segments,embedded,media,clipped}=parseContent(m.id,m,userId,direct?undefined:activity);
   const {images,documents,audio,assets:attachments}=media;
   if (!text && !mentionedBot && !attachments.length) return;
 

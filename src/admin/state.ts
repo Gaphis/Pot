@@ -62,6 +62,7 @@ export function projectState(view:StateSources,includeMembers:boolean,cursor?:Po
     proxy: qqProxy,
     piNetwork:view.piNetwork?.snapshot(),
     counts: events.counts,
+    turnIndex:events.trace?.snapshot(),traceWarning:events.trace?.warning,
     ...(cursor ? {entryDelta:{base:cursor.version,...events.since(cursor.version)}} : {entries:events.entries}),
     contextWarning: view.contexts?.warning || undefined,
     interest: view.interest.snapshot(),
@@ -72,6 +73,8 @@ export function projectState(view:StateSources,includeMembers:boolean,cursor?:Po
     usage: cursor?.usage===view.meter.version ? undefined : view.meter.snapshot(),
     usageRevision:view.meter.version,
     scheduling: view.config.scheduling,
+    activities:view.chat.activityEnabled ? access.dialogues().filter(room=>room.kind==='group' && room.read)
+      .flatMap(room=>view.chat.activities.list(room.groupId).map(item=>({...item,group:room.key,scope:room.scope}))) : undefined,
     scheduledTasks: {
       warning: timers.warning,
       rows: timers.rows.map(({ group, ...r }) => ({ ...r, group: gateLabel(group) })),

@@ -8,7 +8,7 @@ import type { InterestHint } from './topic-interest.js';
 
 // Only approved, model-safe option lists may be requested by a tool.
 // Missing grants remove the corresponding tail field on every turn.
-export const optionFields=['taskTypes','taskRecords','taskRecordCount','imageOptions','recentTopics','mentionOptions',
+export const optionFields=['activities','taskTypes','taskRecords','taskRecordCount','imageOptions','recentTopics','mentionOptions',
   'profileMention','stickerMoods','drawOptions'] as const;
 export type OptionField=typeof optionFields[number];
 
@@ -26,6 +26,9 @@ export interface TurnData {
   historyEnabled?: boolean;
   fuzzyEnabled?: boolean;
   topicEnabled?: boolean;
+  forwardEnabled?:boolean;
+  activities?:ReturnType<import('./activities.js').Activities['list']>;
+  externalCheck?:boolean;
   archivedQuotes?: import('./quote-context.js').TurnQuote[];
   toolHints?: string[];
   toolFeedback?: {name:string; data:unknown};

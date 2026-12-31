@@ -54,7 +54,7 @@ test('history_exact is a scoped native tool with a Beijing half-open interval, o
   archive.close();
   await ask();
   assert.deepEqual(calls.map(r=>r.role),['interest','main','main']);
-  assert.deepEqual(calls[1].tools.map(s=>s.name),['history_exact','history_fuzzy','topic_summary']);
+  assert.deepEqual(calls[1].tools.map(s=>s.name),['history_exact','history_fuzzy','topic_summary','group_recap']);
   assert.ok(calls[1].data.now);
   assert.equal(calls[2].tools,undefined);
   const {items,status}=calls[2].data.toolFeedback.data;
@@ -309,4 +309,21 @@ test('topic summary is never offered against a denied search or an out-of-group 
   await ask({id:'dm',groupId:'qq:1:friend:private',explicit:true});
   assert.equal(calls.filter(c=>c.role==='main').length,2);
   assert.equal(offered(),false);
+});
+
+test('recap is limited to the requested interval, current group and visible messages',async t=>{
+  const {ask,archive,calls,sent}=setup(t,{choice:tool('group_recap',{from:exact.from,to:exact.to}),
+    answer:()=> '话题｜周末出游 [1]\n话题｜版本发布 [2]\n话题｜虚构 [9]'});
+  archive.receive(msg('old','过早',{timestamp:at-1}));
+  archive.receive(msg('one','准备出游'));
+  archive.receive(msg('two','版本发布',{userId:bob,timestamp:at+60000}));
+  archive.receive(msg('removed','已撤回'));
+  archive.withdraw(group,'removed');
+  archive.receive(msg('other','别的群',{groupId:'qq:1:group:H'}));
+  archive.receive(msg('late','过晚',{timestamp:at+300000}));
+  await ask();
+  assert.deepEqual(calls.at(-1).data.toolFeedback.data.items.map(i=>i.text),['准备出游','版本发布']);
+  assert.match(sent.at(-1).segments[0].text,/周末出游/);
+  assert.doesNotMatch(sent.at(-1).segments[0].text,/虚构/);
+  assert.equal(calls.at(-1).tools,undefined);
 });

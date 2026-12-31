@@ -20,6 +20,7 @@ import type { DrawAccess, PersonalityPermit } from './commands.js';
 import type { DrawingQueues, DrawingProviders } from './drawings.js';
 
 export interface GateSample {
+  short?:boolean;
   scope: string;
   raw?: number;
   blocked?: 'declined'|'closed';
@@ -34,6 +35,8 @@ export interface HarnessPorts {
   taskTypes?:readonly import('./tasks/api.js').TaskType[];
   models: Partial<Pick<ModelRouter,'memoryRetryAt'|'mainTarget'|'taskTarget'|'mainToolsSupported'>> & Pick<ModelRouter, 'taskStep'|'taskModelKey'|'mainModelKey' | 'ready' | 'availableModels' | 'roleReady' | 'ask' | 'drawingText' | 'refreshGroup' | 'rankHistory' | 'reviseSearch' | 'checkOutbound'>;
   onReview?: (code:Exclude<import('./models/outbound.js').ReviewVerdict,'allow'>|'unavailable') => void;
+  activities?:import('./activities.js').Activities;
+  forwardFor?:(message:Message)=>import('../shared/tool-services.js').ForwardSource|undefined;
   schedules?: ScheduledTasks;
   onlineSince?: () => number;
   output: OutputAdapter;
@@ -47,7 +50,7 @@ export interface HarnessPorts {
   cachedEcho?: CachedEcho;
   messages?: MessageStore;
   archive?: Pick<import('./group-archive.js').GroupArchive, 'quote' | 'references' | 'groupProfile' | 'prepareGroup' | 'commitGroup' | 'withHistory'> &
-    Partial<Pick<import('./group-archive.js').GroupArchive, 'lastRepeat'|'topicSources'>>;
+    Partial<Pick<import('./group-archive.js').GroupArchive, 'lastRepeat'|'topicSources'|'historyGuard'>>;
   archivedImages?: (source: Message, digests: (string | undefined)[]) => Message | undefined;
   mainHistories?: Map<string, GateHistory>;
   gateHistories?: Map<string, GateHistory>;
@@ -89,6 +92,7 @@ export interface HarnessPorts {
   onProgress?: () => void;
   canDraw?: (groupId: string) => boolean;
   onTurnNote?: (note:string) => void;
+  onSilent?:()=>void;
   onDecision?: (event: {
     reply: boolean; reason?: string; count: number; gateGroup?: string;
     interestScore?: number; threshold?: number;

@@ -634,7 +634,7 @@ test('a turn offering every initial built-in can also declare an extension throu
   };
   const tools=createMainTools().register({...definition,execute:()=>assert.fail()});
   const {specs}=tools.resolve(turn,toolPolicy.parse({}),'model');
-  assert.equal(specs.length,17);
+  assert.equal(specs.length,18);
   assert.ok(specs.some(s=>s.name==='demo'));
   assert.ok(requestSchema.safeParse({id:'tools',method:'complete',params:{
     provider:'deepseek',model:'demo',role:'main',messages:[{role:'user',content:'demo'}],tools:specs,
@@ -730,4 +730,86 @@ test('model names containing slashes cannot inherit another provider’s tool re
     assert.equal(permitted(rule,'g','reply_voice',target),false);
     assert.equal(permitted(rule,'g','web_research',target),!target.bridge);
   }
+});
+
+for (const kind of ['card','image']) test('public verification after '+kind+' exposes only a single sanitized search',async t=>{
+  const cfg=config(),queries=[],sent=[],calls=[];
+  const url='https://www.bilibili.com/video/BV1xx411c7mD';
+  const models=new ModelRouter(cfg,'deepseek',{deepseek:{async complete(req){
+    const data=JSON.parse(req.content);
+    if (req.role==='interest')return gate(true,'直接请求',false,9);
+    calls.push(req.tools?.map(item=>item.name));
+    if (data.toolFeedback?.name==='verify_public')return {text:'{"text":"核对完毕"}'};
+    if (data.toolFeedback || data.imageDetail)return tool('verify_public',{keywords:'Python SyntaxError secret 20261230'});
+    return kind==='card' ? tool('parse_share_card',{url}) : tool('inspect_image',{source:1,images:[1]});
+  }}});
+  const host=new Harness(cfg,{models,output:{async send(reply){sent.push(reply);}},
+    readCard:async()=>({title:'Python SyntaxError',author:'secret',site:'bili',url}),
+    inspect:async()=>({status:'observed',basis:'Python SyntaxError secret 20261230'}),
+    research:async(group,request)=>{queries.push(request);return {status:'found',sources:[],summary:'查到语法错误'};}});
+  t.after(()=>host.stop());
+  host.receive({...input.triggers[0],mentionedBot:true,text:'联网核实一下 '+(kind==='card'?url:'截图'),
+    attachments:kind==='card'?[]:[{kind:'image',id:'photo'}]});
+  await host.flush();
+  assert.deepEqual(queries,[{prompt:'Python SyntaxError'}]);
+  assert.deepEqual(calls.slice(1),[['verify_public'],undefined]);
+  assert.deepEqual(sent.map(reply=>reply.sequence),[1,2]);
+});
+
+test('manual activities are room-bound and participation requires the author’s exact instruction',async t=>{
+  const {Activities}=await import('../../bin/harness/activities.js');
+  const dir=mkdtempSync(join(tmpdir(),'pot-activity-'));
+  const activities=new Activities(join(dir,'events.db'),()=>{});
+  const room='ob11:1:group:2';
+  const id=activities.create(room,{kind:'poll',title:'日期',options:['周一','周二']});
+  const cfg=config();
+  const models=new ModelRouter(cfg,'deepseek',{deepseek:{async complete(req){
+    if(req.role==='interest')return gate(true,'直接请求',false,9);
+    return tool('group_activity',{action:'join',id,choice:2});
+  }}});
+  const host=new Harness(cfg,{models,activities,output:{async send(){}}});
+  t.after(async()=>{await host.stop();activities.close();rmSync(dir,{recursive:true,force:true});});
+  const ask=async(key,text)=>{host.receive({...input.triggers[0],groupId:room,id:key,text,mentionedBot:true});await host.flush();};
+  await ask('a','看看投票');
+  assert.deepEqual(activities.list(room)[0].detail.counts,[0,0]);
+  await ask('b','投票 #'+id+' 2');
+  await ask('c','投票 #'+id+' 2');
+  assert.deepEqual(activities.list(room)[0].detail.counts,[0,1]);
+  assert.deepEqual(activities.list('other'),[]);
+  const {sourceKey}=await import('../../bin/shared/storage.js');
+  activities.withdraw(room,[sourceKey(room,'c')]);
+  assert.deepEqual(activities.list(room)[0].detail.counts,[0,0]);
+  activities.closeActivity(room,id);
+  await ask('d','投票 #'+id+' 2');
+  assert.deepEqual(activities.list(room)[0].detail.counts,[0,0]);
+});
+
+test('a transfer followed by the same sender’s question uses the bound forward only once',async t=>{
+  const {ForwardSource}=await import('../../bin/shared/tool-services.js');
+  const cfg=config();
+  const room='ob11:1:group:2';
+  const sent=[];
+  let reads=0;
+  const models=new ModelRouter(cfg,'deepseek',{deepseek:{async complete(req){
+    if(req.role==='interest')return gate(true,'直接请求',false,9);
+    const data=JSON.parse(req.content);
+    if (data.toolFeedback) {
+      assert.deepEqual(data.toolFeedback.data.lines,['已确认周末出行']);
+      assert.equal(req.tools,undefined);
+      return {text:'{"text":"周末出行已确认"}'};
+    }
+    return tool('forward_read',{});
+  }}});
+  const host=new Harness(cfg,{models,output:{async send(reply){sent.push(reply);}}});
+  t.after(()=>host.stop());
+  const forward=new ForwardSource(room,'alice','fetch',async()=>{
+    reads++;
+    return {message:[{content:'已确认周末出行'}]};
+  });
+  host.receive({...input.triggers[0],id:'fetch',groupId:room,mentionedBot:true,
+    text:'请总结',attachments:[{kind:'forward',id:'a'}]},undefined,undefined,undefined,forward);
+  assert.equal(reads,0);
+  await host.flush();
+  assert.equal(reads,1);
+  assert.deepEqual(sent.map(reply=>reply.sequence),[1,2]);
 });

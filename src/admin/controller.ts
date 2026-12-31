@@ -5,6 +5,7 @@ import type { WebSocket } from 'ws';
 import type { Config } from '../harness/contracts.js';
 import { DrawingQueues } from '../harness/drawings.js';
 import { loadTaskTypes } from '../harness/tasks/catalog.js';
+import { toolModel,permitted } from '../harness/tool-policy.js';
 import { mainTools } from '../harness/main-tools.js';
 import type { PollCursor } from './runtime/ipc.js';
 import type { ModelRouter } from '../harness/models.js';
@@ -32,6 +33,8 @@ import { options, type ControllerOptions, type LegacyOptions } from './controlle
 import { StickerControl } from './stickers/control.js';
 import { ArchiveControl } from './archive-control.js';
 import { ToolSettings } from './tool-settings.js';
+import { activitySpec } from '../shared/group-activity.js';
+import { TurnIndex } from './turn-index.js';
 import { InterestSettings } from './interest-settings.js';
 
 export { InputError };
@@ -99,6 +102,7 @@ export class Controller {
     const dir = dirname(file);
     const memoryRoot = join(basename(dir) === 'config' ? dirname(dir) : dir, 'memory');
     const { events, connection } = this;
+    events.trace=new TurnIndex(join(dir,'turns.local.json'),events.changed);
     this.config = config;
     this.interest = new InterestSettings(config, configFile,()=>this.chat.archiveKeys().map(g=>g.scope));
     this.configEditable = !!configFile;
@@ -130,6 +134,7 @@ export class Controller {
         personalityRuntime,
       );
     this.schedules = new ScheduledTasks(join(memoryRoot, 'scheduled-tasks.sqlite'), (event) => {
+      if (event?.status==='unchanged') return events.changed();
       if (event)
         events.record(
           'log',
@@ -201,6 +206,32 @@ export class Controller {
         ...personalityActions(this.personality, this.members, connection, this.access, events),
         ...profile.actions,
         ...this.archives.actions,
+        'activity-create':(body:unknown)=>{
+          const {group,spec}=z.strictObject({group:z.string(),spec:activitySpec}).parse(body);
+          const room=this.access.dialogues().find(row=>row.key===group && row.reply && row.kind==='group');
+          if (!room || !this.chat.activityEnabled || !permitted(config.tools,room.groupId,'group_activity',toolModel(models)))
+            throw new InputError('请先为 OneBot 群开启回复和群活动工具。');
+          this.chat.activities.create(room.groupId,spec);
+        },
+        'activity-close':(body:unknown)=>{
+          const {group,id}=z.strictObject({group:z.string(),id:z.string().regex(/^[a-f0-9]{8}$/)}).parse(body);
+          const room=this.access.dialogues().find(row=>row.key===group && row.read && row.kind==='group');
+          if (!room || !this.chat.activityEnabled) throw new InputError('群活动不可用。');
+          this.chat.activities.closeActivity(room.groupId,id);
+        },
+        'watch-create':(body:unknown)=>{
+          const {group,...settings}=z.strictObject({group:z.string(),url:z.string(),title:z.string(),minutes:z.int()}).parse(body);
+          const room=this.access.dialogues().find(row=>row.key===group && row.reply);
+          if (!room || !webAgent?.available(true) || !permitted(config.tools,room.groupId,'page_watch',toolModel(models)))
+            throw new InputError('请先启用此会话的网页订阅和联网能力。');
+          this.schedules.subscribe(room.groupId,settings);
+        },
+        'watch-cancel':(body:unknown)=>{
+          const {group,id}=z.strictObject({group:z.string(),id:z.string().regex(/^[a-f0-9]{10}$/)}).parse(body);
+          const room=this.access.dialogues().find(row=>row.key===group && row.read);
+          if (!room) throw new InputError('会话不可用。');
+          this.schedules.unsubscribe(room.groupId,id);
+        },
         'background-retry-close':(body:unknown)=>{
           z.strictObject({}).parse(body);
           if (!this.chat.connectionBudget.retryClosing()) throw new InputError('没有待重试的连接。');
@@ -298,6 +329,8 @@ export class Controller {
     return this.images.read(digest).catch(() => undefined);
   }
 
+  shortPreview() {return this.events.shortPreview(this.chat.archiveKeys().map(g=>g.scope));}
+
   gateSamples() {
     return this.events.gateSamples(this.chat.archiveKeys().map(g=>g.scope));
   }
@@ -325,10 +358,12 @@ export class Controller {
     this.chat.archive.stopMaintenance();
     await Promise.all([this.disconnect(), ...this.cleanups]);
     this.chat.ledger.close();
+    this.chat.activities.close();
     await this.chat.stickers.close();
     await this.drawings.idle();
     await this.schedules.close();
     await this.meter.close();
+    await this.events.trace?.close();
   }
 
   async disconnect(reason = '', resume?: () => void) {
@@ -340,7 +375,7 @@ export class Controller {
     const stopped = this.chat.stop(!!resume);
     this.events.record('log', reason ? 'error' : 'system', reason || '已停止连接。');
     const cleanup = stopped.then(async () => {
-      await Promise.all([this.contexts?.flush(), this.members.flush(), this.meter.flush()]);
+      await Promise.all([this.contexts?.flush(), this.members.flush(), this.meter.flush(), this.events.trace?.flush()]);
     }).catch(() => {
       this.events.record('log', 'error', '断开连接时未能完整保存会话状态。');
     });

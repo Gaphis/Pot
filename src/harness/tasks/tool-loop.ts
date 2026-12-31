@@ -29,7 +29,7 @@ function canonical(value:unknown):unknown {
   return value;
 }
 export type TaskModel=Partial<Pick<ModelRouter,'mainTarget'|'taskTarget'>> & Pick<ModelRouter,'taskStep'|'taskModelKey'|'mainModelKey'|'roleReady'>;
-export interface Mission {goal:string;original:string;type:string}
+export interface Mission {goal:string;original:string;type:string;publicQuery?:string}
 
 export async function toolLoop(model:TaskModel,session:string,mission:Mission,previous:string|undefined,
     catalog:readonly TaskTool[],maxSteps:number,signal:AbortSignal,check:()=>void,progress:Progress) {
@@ -37,7 +37,8 @@ export async function toolLoop(model:TaskModel,session:string,mission:Mission,pr
   if (!catalog.length || tools.size!==catalog.length || tools.size>256 || tools.has(select.name)) throw invalid();
   const large=catalog.length>maxTurnTools || size(catalog.map(t=>t.spec))>32768;
   const directory=large ? catalog.map(t=>[t.spec.name,boundedText(t.spec.description,96)]) : undefined;
-  const content=JSON.stringify({directory,...mission,previous});
+  const {publicQuery,...request}=mission;
+  const content=JSON.stringify({directory,...request,previous});
   const steps:TaskStep[]=[];
   const called=new Set<string>(),ids=new Set<string>();
   let choices=large ? [select] : catalog.map(t=>t.spec);
@@ -59,7 +60,8 @@ export async function toolLoop(model:TaskModel,session:string,mission:Mission,pr
     check();
     const offered=attempts<maxSteps ? choices : undefined;
     progress('planning');
-    const result=await model.taskStep({system,content,tools:offered,taskSteps:steps.slice(),
+    const instruction=publicQuery ? system+'\n本轮只做一次公开查询，参数只能是 query、q、keywords 或 prompt 之一，值必须原样复制 goal。' : system;
+    const result=await model.taskStep({system:instruction,content,tools:offered,taskSteps:steps.slice(),
       cacheSessionId:session,signal},check);
     check();
     const call=result.toolCall;
@@ -89,6 +91,9 @@ export async function toolLoop(model:TaskModel,session:string,mission:Mission,pr
     } else {
       const tool=tools.get(call.name);
       if (!tool) throw invalid();
+      if (publicQuery && (Object.keys(step.arguments).length!==1 ||
+          !['query','q','keywords','prompt'].includes(Object.keys(step.arguments)[0]!) ||
+          Object.values(step.arguments)[0]!==publicQuery)) throw invalid();
       if (called.has(key)) soft(step,'该调用已经尝试过，不能重放。请依据已有证据总结或换用其他查询。','TASK_REPEAT');
       else if (!tool.accepts(step.arguments)) soft(step,'参数不符合工具定义，尚未执行。请改正后再试。');
       else {

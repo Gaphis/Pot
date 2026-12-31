@@ -7,6 +7,7 @@ import { containsCredentials } from '../../shared/sensitive-text.js';
 
 const id=z.string().regex(/^[a-z][a-z0-9_-]{0,39}$/);
 const type=z.strictObject({
+  publicLookup:z.boolean().optional(),
   provider:id,enabled:z.boolean().default(false),
   description:z.string().trim().min(1).max(160).refine(value=>!containsCredentials(value) && !/[\u0000-\u001f]/u.test(value)),
   options:z.record(z.string(),z.unknown()),

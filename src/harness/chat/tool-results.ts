@@ -12,6 +12,7 @@ import type { Invocation, PreparedReply } from '../tools.js';
 export class ReplyChecks {
   private readonly grants:(()=>boolean)[]=[];
   require(valid:()=>boolean) { this.grants.push(valid); }
+  valid() {return this.grants.every(check=>check());}
   readonly verify=()=>{
     if (this.grants.some(valid=>!valid()))
       throw new BridgeError('QQ_DENIED','A reply dependency was revoked.');

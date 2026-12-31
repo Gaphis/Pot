@@ -1,3 +1,6 @@
+import { mainTools } from '../main-tools.js';
+import { randomUUID } from 'node:crypto';
+import { toolModel } from '../tools.js';
 import { currentTurnId } from '../turn.js';
 import type { TaskAgents } from '../tasks/agent.js';
 import { userText } from '../../shared/content.js';
@@ -192,6 +195,32 @@ export class ScheduledReplies {
     };
     check();
     let reply:PreparedReply = {segments:[{type:'text',text:job.text}]};
+    if (job.watch) {
+      const watch=job.watch;
+      const binding=this.ports.bindResearch?.(randomUUID(),true);
+      const registry=this.ports.tools??mainTools;
+      const message=messageSchema.parse({groupId,id:job.id,userId:'console',text:job.text});
+      const input:ContextInput={kind:'direct',scheduled:true,triggers:[message]};
+      const tools=registry.resolve(input,this.policy,()=>toolModel(this.ports.models),true);
+      if (!binding?.tools || !binding.valid() || !tools.has('page_watch'))
+        throw new BridgeError('DISABLED','Subscription service not available.');
+      const invocation=tools.bind({name:'page_watch',arguments:{url:watch.url}});
+      const allowed=()=>binding.valid() && invocation.active() && this.ports.canReply?.(groupId)!==false;
+      const result=await invocation.invoke({groupId,triggers:[message],signal,allowed,
+        host:{phase:'watch',fetch:binding.tools.fetch}});
+      check();
+      if (result.kind!=='feedback' || typeof result.data!=='string' || !allowed())
+        throw new BridgeError('QQ_DENIED','Subscription revoked.');
+      const digest=result.data;
+      if (watch.baseline===digest) return;
+      if (!watch.baseline) {watch.save(digest);return;}
+      reply={segments:[{type:'text',text:'网页内容有更新 · '+job.text}],beforeDelivery:()=>{
+        if (!allowed()) throw new BridgeError('QQ_DENIED','Subscription revoked.');
+      }};
+      // Claim the new baseline before attempting the only delivery.
+      beginEffect();
+      watch.save(digest);
+    }
     if (job.kind === 'agent') {
       // The public task result carries a code only. Preserve the sanitized
       // provider classification locally for the schedule retry decision.

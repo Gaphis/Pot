@@ -92,7 +92,7 @@ export function messagePanel({ act }, labels) {
     const query = search.value.trim().toLowerCase();
     const keyText=query.replace(/^#/,'');
     const ids=keyText.length>=8 ? new Set([
-      ...state.entries.live,...(state.entries.log??[]),...(state.usage?.recent??[]),
+      ...state.entries.live,...(state.entries.log??[]),...(state.turnIndex??[]),...(state.usage?.recent??[]),
       ...(state.usage?.diagnostics??[]),...(state.background??[]),
     ].flatMap(e=>e.turnId?.startsWith(keyText) ? [e.turnId] : [])) : undefined;
     const trace=ids?.size===1 ? [...ids][0] : undefined;
@@ -111,6 +111,14 @@ export function messagePanel({ act }, labels) {
       const stats=calls.length ? ['近期记录 '+calls.length+' 次调用','已知非缓存输入 '+sum('uncached'),
         '缓存读取 '+sum('cacheRead'),sum('splitCalls') && '已知推理 '+sum('reasoningTokens'),
         sum('missing') && '未返回用量 '+sum('missing')+' 次'] : [];
+      const saved=state.turnIndex?.find(row=>row.turnId===trace);
+      if (saved) {
+        const gate={passed:'门控通过',declined:'门控未选择参与',threshold:'兴趣未达门槛',closed:'续聊已结束',observed:'仅门控',skipped:'门控跳过'};
+        const status={running:'处理中',completed:'已结束',cancelled:'已取消',failed:'失败',interrupted:'重启中断'};
+        const delivery={receipt:'已发回执',result:'已发结果',repeat:'已复读'};
+        stats.push(new Date(saved.time).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'}),status[saved.state],gate[saved.gate],saved.silent?'主模型静默':'',delivery[saved.delivery],saved.failure);
+        if (!calls.length) stats.push('留存 '+saved.calls+' 次调用 · '+saved.tokens+' tokens');
+      }
       if (errors.length) stats.push('保留的失败尝试 '+errors.length+' 次 · '+errors.map(r=>r.failureCode).filter(Boolean).join('、'));
       for (const job of jobs) stats.push(job.name+' · '+job.stage);
       $('turnStats').textContent=['轮次 #'+trace.slice(0,8),...stats].filter(Boolean).join(' · ');

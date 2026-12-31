@@ -29,6 +29,7 @@ import type { TimedJob } from './scheduled-tasks.js';
 // One composition per live connection. Reconnection may carry conversation
 // history forward, but queues and cancellation signals belong to this instance.
 export class Harness {
+  private readonly forwards=new WeakMap<Message,import('../shared/tool-services.js').ForwardSource>();
   private readonly withdrawn=new Set<string>();
   private readonly commandIds = new Set<string>();
   private readonly conversations: Conversations;
@@ -45,7 +46,7 @@ export class Harness {
     private readonly config: Config,
     private readonly ports: HarnessPorts,
   ) {
-    ports = {...ports,output:reviewedOutput(config.tools,ports)};
+    ports = {...ports,forwardFor:m=>this.forwards.get(m),output:reviewedOutput(config.tools,ports)};
     this.conversations = new Conversations(config.botId, ports);
     this.agents=new TaskAgents(config.tools,ports.models,ports.taskTypes??[],(ports.tools??mainTools).agentDefaults(),config.background,ports.onProgress,ports.connectionBudget);
     this.delegations = new Delegations(ports.onTask,ports.onProgress,this.agents,ports.ledger,config.background);
@@ -127,7 +128,8 @@ export class Harness {
     );
   }
 
-  receive(input: unknown, prepare?: Prepare, drawAccess?: DrawAccess, documents?:readonly DocumentSource[]):
+  receive(input: unknown, prepare?: Prepare, drawAccess?: DrawAccess, documents?:readonly DocumentSource[],
+      forward?:import('../shared/tool-services.js').ForwardSource):
       {status:string;taskId?:string;turnId?:string;action?:'merged'|'cancel'} {
     const message = messageSchema.parse(input);
     const { groupId } = message;
@@ -156,6 +158,7 @@ export class Harness {
       const parent=this.messages.get(groupId,message.replyToId);
       if (parent?.isSelf || (!parent && this.ports.archive?.quote(message)?.self)) message.repliesToBot=true;
     }
+    if (forward) this.forwards.set(message,forward);
     if (!this.conversations.append(message)) return { status: 'duplicate' };
     if (this.ports.documents && !message.isSelf && this.ports.gateOnly?.(groupId)===undefined &&
         (this.ports.canReply?.(groupId)??true)) {

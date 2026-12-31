@@ -32,10 +32,17 @@ export function traceExport(state,trace) {
     uncached:number(r.uncached),cacheRead:number(r.cacheRead),output:number(r.output),
     reasoning:number(r.reasoningTokens),
   });
+  const saved=match(state.turnIndex)[0];
   const calls=recent.map(attempt);
   const involved=new Set([...recent,...known].map(r=>r.role));
   return {
     format:'pot-turn-v1',
+    retained:saved && {
+      state:from(['running','completed','cancelled','failed','interrupted'],saved.state),
+      gate:from(['passed','declined','closed','threshold','observed','skipped'],saved.gate),
+      silent:!!saved.silent,delivery:from(['repeat','result','receipt'],saved.delivery),
+      error:from(failures,saved.failure),calls:number(saved.calls),tokens:number(saved.tokens),
+    },
     coverage:{partial:true,events:live.length,logs:log.length,recentCalls:calls.length,retainedDiagnostics:known.length,
       note:'仅限保留窗口，缺失不代表未执行。诊断与近期调用可能重合。角色状态为导出时快照。'},
     decisions:live.flatMap(e=>e.decision?[{reply:!!e.decision.reply,

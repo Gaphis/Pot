@@ -1,3 +1,6 @@
+import { watchConfig } from './tools/watch.js';
+import { containsCredentials } from '../shared/sensitive-text.js';
+import { InputError } from '../shared/errors.js';
 import { inTurn, newTurnId } from './turn.js';
 import { sourceKey } from '../shared/storage.js';
 import { openDatabase } from './sqlite.js';
@@ -13,13 +16,14 @@ import {beijing,frequency,nextRun,resolveMorning,scheduleTool,spokenTime,timing,
 
 type Sender=Pick<Message,'groupId'|'userId'|'id'|'timestamp'> & {text?:string};
 type Result=ScheduleFeedback & {id?:string};
-export type TimedJob={id:string;groupId:string;kind:'reminder'|'agent';text:string;prompt?:string;due:number;
+export type TimedJob={id:string;groupId:string;kind:'reminder'|'agent'|'watch';watch?:{url:string;baseline?:string;save:(fingerprint:string)=>void};text:string;prompt?:string;due:number;
   replyTo?:string;expires?:number};
 export type TimedRunner=(job:TimedJob,signal:AbortSignal,save:(text:string)=>void,beginEffect:()=>void)=>Promise<void>;
 const transient = new Set(['BRIDGE_EXIT','DISABLED','BUSY','RATE_LIMITED','TIMEOUT','TOOL_POLICY_CHANGED']);
 const recovering = Symbol('transport-recovery');
 type Row={
   id:string;scope:string;owner:string;kind:TimedJob['kind'];body:string;prompt:string|null;rule:string;
+  baseline?:string|null;
   retry_count:number;scheduled_due:number|null;
   due:number|null;reply:string|null;expires:number|null;last:number|null;status:string;result:string|null;
 };
@@ -65,7 +69,7 @@ function migrateOrigins(db:DatabaseSync,columns:readonly string[]) {
         status=CASE WHEN due IS NULL THEN 'unverified' ELSE 'needs_confirmation' END,
         last=CASE WHEN due IS NULL THEN COALESCE(last,?) ELSE last END,
         due=NULL,scheduled_due=NULL,reply=NULL,expires=NULL
-      WHERE status NOT IN ('needs_confirmation','unverified')
+      WHERE kind<>'watch' AND status NOT IN ('needs_confirmation','unverified')
         AND NOT (status='cancelled' AND body='' AND result IS NULL)
         AND NOT (
           (kind='reminder' AND source IS NOT NULL AND archive_source IS NOT NULL
@@ -117,6 +121,7 @@ export class ScheduledTasks {
       if (!columns.includes('prompt')) db.exec('ALTER TABLE jobs ADD COLUMN prompt TEXT');
       if (!columns.includes('source')) db.exec('ALTER TABLE jobs ADD COLUMN source TEXT');
       if (!columns.includes('retry_count')) db.exec('ALTER TABLE jobs ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0');
+      if (!columns.includes('baseline')) db.exec('ALTER TABLE jobs ADD COLUMN baseline TEXT');
       if (!columns.includes('scheduled_due')) db.exec('ALTER TABLE jobs ADD COLUMN scheduled_due INTEGER');
       db.exec('CREATE INDEX IF NOT EXISTS jobs_legacy ON jobs(scope) WHERE due IS NOT NULL AND (archive_source IS NULL OR prompt_archive_source IS NULL)');
       migrateOrigins(db,columns);
@@ -166,7 +171,7 @@ export class ScheduledTasks {
   // can recover that association. Never guess the source from task text.
   private reconcileLegacy(db:DatabaseSync,group?:string) {
     const rows=db.prepare(`SELECT id,scope,owner,source,prompt_source,reply FROM jobs
-      WHERE due IS NOT NULL AND (archive_source IS NULL OR prompt_archive_source IS NULL)`).all();
+      WHERE kind<>'watch' AND due IS NOT NULL AND (archive_source IS NULL OR prompt_archive_source IS NULL)`).all();
     for (const row of rows) {
       const room=group && hash(group)===row.scope ? group : this.targets.get(String(row.scope));
       if (!room) continue;
@@ -231,14 +236,39 @@ export class ScheduledTasks {
     this.arm();
   }
 
+  subscribe(group:string,raw:unknown) {
+    const {url,minutes,title}=watchConfig.parse(raw);
+    const scope=hash(group);
+    if (!this.targets.has(scope) || !this.runner || containsCredentials(title) || containsCredentials(url))
+      throw new InputError('当前会话或订阅内容不可用。');
+    const db=this.open();
+    const id=randomBytes(5).toString('hex');
+    const rule={everyMinutes:minutes};
+    const created=db.prepare(`INSERT INTO jobs(id,scope,owner,kind,body,prompt,rule,due,status)
+      SELECT ?,?,?,'watch',?,?,?,?,'waiting' WHERE NOT EXISTS
+      (SELECT 1 FROM jobs WHERE scope=? AND kind='watch' AND prompt=?)`)
+      .run(id,scope,'console',title,url,JSON.stringify(rule),Date.now(),scope,url);
+    if (!created.changes) throw new InputError('这个会话已有同一网页的订阅。');
+    this.notify();
+    this.arm();
+  }
+
+  unsubscribe(group:string,id:string) {
+    const removed=this.open().prepare("DELETE FROM jobs WHERE scope=? AND kind='watch' AND id=?").run(hash(group),id);
+    if (!removed.changes) throw new InputError('订阅已失效。');
+    this.running.get(id)?.controller.abort();
+    this.notify();
+    this.arm();
+  }
+
   snapshot(){
     type Occurrence={at:number;count:number};
-    const rows:{group:string;id:string;kind:string;due:number|null;status:string;last:number|null;upcoming:Occurrence[]}[]=[];
+    const rows:{group:string;id:string;kind:string;due:number|null;status:string;last:number|null;upcoming:Occurrence[];title?:string;url?:string}[]=[];
     const buckets=new Map<string,Occurrence[]>();
     const now=Date.now();
     if(this.db || existsSync(this.file)){
       try{
-        const recent=this.open().prepare('SELECT id,scope,kind,due,last,status,rule,scheduled_due FROM jobs WHERE status<>\'unverified\' AND (due IS NOT NULL OR status=\'needs_confirmation\' OR last>=?) ORDER BY due IS NULL,due,last DESC')
+        const recent=this.open().prepare('SELECT id,scope,kind,due,last,status,rule,scheduled_due,body,prompt FROM jobs WHERE status<>\'unverified\' AND (due IS NOT NULL OR status=\'needs_confirmation\' OR last>=?) ORDER BY due IS NULL,due,last DESC')
           .all(Date.now()-retention) as unknown as Row[];
         for(const row of recent){
           const group=this.targets.get(row.scope);
@@ -246,7 +276,7 @@ export class ScheduledTasks {
           const status=this.status(row);
           const upcoming:Occurrence[]=[];
           const paused=!this.agentReady && row.kind==='agent' && row.due!==null && !this.running.has(row.id);
-          rows.push({group,id:row.id,kind:row.kind,due:row.due,last:row.last,status,upcoming,...(paused && {paused})});
+          rows.push({group,id:row.id,kind:row.kind,due:row.due,last:row.last,status,upcoming,...(row.kind==='watch' && {title:row.body,url:row.prompt??''}),...(paused && {paused})});
           if (!row.due || status==='needs_confirmation') continue;
           const rule=readRule(row.rule);
           if (!rule) continue;
@@ -413,9 +443,9 @@ export class ScheduledTasks {
   private canStart(row:Row) {
     if(this.running.size>=this.parallel+2 || this.pendingRecall.has(row.scope) || !this.targets.has(row.scope) || this.running.has(row.id))return false;
     if(row.kind==='reminder')return true;
-    if(!this.agentReady)return false;
+    if(row.kind==='agent' && !this.agentReady)return false;
     // Leave room for clock-only reminders while long searches are in progress.
-    const agents=[...this.running.values()].filter(w=>w.kind==='agent');
+    const agents=[...this.running.values()].filter(w=>w.kind!=='reminder');
     return agents.length<this.parallel && agents.every(w=>w.scope!==row.scope);
   }
 
@@ -486,6 +516,14 @@ export class ScheduledTasks {
         const job:TimedJob={id:row.id,kind:row.kind,groupId,text:row.body,due,
           ...(row.kind==='agent' && {prompt:row.prompt ?? row.body}),
           replyTo:row.reply??undefined,expires:row.expires??undefined};
+        if (row.kind==='watch') job.watch={
+          url:row.prompt??'',baseline:row.baseline??undefined,
+          save:fingerprint=>{
+            controller.signal.throwIfAborted();
+            const result=db.prepare("UPDATE jobs SET baseline=? WHERE id=? AND status='running'").run(fingerprint,row.id);
+            if (!result.changes) throw new BridgeError('CANCELLED','Subscription removed.');
+          },
+        };
         // The timer inherits the context of whoever last rearmed it.
         // Each firing owns a new trace, even for a text-only reminder.
         const runner=this.runner;
@@ -508,6 +546,7 @@ export class ScheduledTasks {
         beginEffect();
         this.open().prepare('UPDATE jobs SET result=? WHERE id=?').run(value.slice(0,4000),job.id);
       },beginEffect);
+      if (job.watch && !startedEffect) status='unchanged';
     }catch(error){
       status=signal.aborted?'cancelled':error instanceof BridgeError && /^[A-Z][A-Z0-9_]{0,63}$/.test(error.code)?error.code:'failed';
       const detail=error instanceof BridgeError ? error.transport : undefined;

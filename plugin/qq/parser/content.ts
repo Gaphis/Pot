@@ -10,7 +10,7 @@ const labels:Partial<Record<IncomingSegment['type'],string>>={quote:'〔引用�
 
 // All parsers in a single envelope share the same budgets. Traversing a
 // nested element cannot create a new trigger, routing identity or grant.
-export function parseContent(id:string, root:Element,owner?:string) {
+export function parseContent(id:string, root:Element,owner?:string,activity?:import('../../../shared/group-activity.js').ActivityDecoder) {
   const media=new Attachments(id);
   const embedded:EmbeddedMessage[]=[];
   const segments:IncomingSegment[]=[];
@@ -23,7 +23,7 @@ export function parseContent(id:string, root:Element,owner?:string) {
   }
 
   function visit(item:Element,path:string,depth:number,scope:'root'|EmbeddedMessage['kind']) {
-    const body=parseBody(item);
+    const body=parseBody(item,activity);
     const inQuote=scope==='quote' || body.type==='quote';
     let inline:Map<string,IncomingSegment[]> | undefined;
     const bundle=body.composite && body.type!=='card' && transcript(body.text,(at,kind,url)=>{
@@ -55,8 +55,8 @@ export function parseContent(id:string, root:Element,owner?:string) {
     }
     const position=path ? {path} : {};
     if (text || type!=='text') segments.push({type,origin,...position,...(previewLength && {previewLength}),
-      ...(markers && {inline:markers}),...(type==='card' && body.card && {card:body.card})});
-    if (previewLength) segments.push({type:'card',origin:historical ?? 'platform',...position,previewLength,card:body.card});
+      ...(markers && {inline:markers}),...(type==='card' && body.card && {card:body.card}),...(type==='card' && body.activity && {activity:body.activity})});
+    if (previewLength) segments.push({type:'card',origin:historical ?? 'platform',...position,previewLength,card:body.card,...(body.activity && {activity:body.activity})});
     if (!body.composite) return {type,text};
     let offset=0;
     if (bundle) {

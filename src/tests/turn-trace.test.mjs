@@ -89,3 +89,34 @@ test('merged messages, retries, tool receipts, a queued follow-up and diagnostic
       assert.deepEqual(verify.prepare('SELECT turn_id FROM tasks ORDER BY rowid').all().map(r=>r.turn_id),[null,trace]);
     } finally { verify.close(); }
   });
+
+test('retained decisions and short-message costs contain only bounded diagnostic fields',async t=>{
+  const {TurnIndex}=await import('../../bin/admin/turn-index.js');
+  const {inTurn,newTurnId}=await import('../../bin/harness/turn.js');
+  const {shortOnly}=await import('../../bin/harness/chat/interest-gate.js');
+  const dir=mkdtempSync(join(tmpdir(),'pot-trace-'));
+  const file=join(dir,'turns.json');
+  const events=new AdminEvents();
+  const id=newTurnId();
+  events.trace=new TurnIndex(file,events.changed);
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const eligible=extra=>shortOnly({kind:'batch',triggers:[{text:'🐈‍⬛',attachments:[],...extra}]});
+  assert.ok(eligible({}));
+  assert.ok(eligible({text:'好'}));
+  assert.ok(eligible({text:'〔QQ表情 #1〕',segments:[{type:'text',origin:'author',inline:[{type:'face',id:1}]}]}));
+  assert.equal(eligible({mentionedBot:true}),false);
+  assert.equal(eligible({replyToId:'private'}),false);
+  inTurn(id,()=>{
+    events.usage({role:'interest',turnId:id,usage:{input:40,output:9},target:{model:'private'}});
+    events.onDecision({reply:false,reason:'private',interestScore:3,threshold:8,count:1,
+      sample:{scope:'private',kind:'batch',short:true}});
+    events.task({id:'1',groupId:'private',sourceIds:[],turnId:id,state:'completed',kind:'batch',outcome:'skipped'});
+  });
+  assert.deepEqual(events.shortPreview(['private']).private,{tokens:49,count:1});
+  await events.trace.close();
+  assert.doesNotMatch(readFileSync(file,'utf8'),/private/);
+  const restored=new TurnIndex(file,()=>{});
+  assert.equal(restored.snapshot()[0].gate,'threshold');
+  assert.equal(restored.snapshot()[0].turnId,id);
+  await restored.close();
+});

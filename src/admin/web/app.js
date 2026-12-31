@@ -35,7 +35,7 @@ const content = contentPanel(client);
 const tools = toolPanel(client,labels);
 const stickers = stickerPanel(client,labels);
 const pages = {
-  tasks: data => showScheduledTasks(data, labels),
+  tasks: data => showScheduledTasks(data, labels,client),
   // A compact response may still arrive after navigation. Keep the last
   // complete member view until the pending full poll finishes.
   sessions: data => { if (data.members) members(data); },

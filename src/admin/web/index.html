@@ -160,6 +160,7 @@
         <div id="sampleResults" aria-live="polite"></div>
         <h3>按最近群聊试算</h3>
         <p id="gateComparison" aria-live="polite"></p>
+        <p id="shortPreview" class="hint"></p>
         <p class="hint">每群独立保留最近 50 轮有评分且允许回复的判断，不保存聊天正文。沿用当时的意愿和降温分数，新增放行的实际回复未知。全局试算跳过单独设置了对应阈值的群。</p>
         <p class="hint">群内单纯 @ 或点名只加 1 分，最多 10 分，单轮不叠加。续聊仍按降温后的分数判断。预计下一轮低于门槛时，机器人会自然收尾。</p>
         <p class="hint">先选择应用范围。单群只覆盖你调整过的项目，其余跟随全局。保存后下一轮生效，切换群聊前请先保存或撤销。</p>
@@ -318,6 +319,28 @@
       </div>
       <p class="hint">对话命中率只统计门控与主回复，单独的绘图接单、队满说明和成图配文计入总量。未细分的旧记录保留原口径。沿用会话标识仍可能未命中，实际复用量见缓存读。读图的本机复用见实时消息。今日按北京时间计算。</p>
     </div></details></div>
+    <section class="card" data-pages="tasks" hidden>
+      <details id="activityPanel" hidden><summary>OneBot 群投票与接龙</summary>
+        <form id="activityForm" class="actions">
+          <label>群聊<select id="activityRoom" required></select></label>
+          <label>类型<select id="activityKind"><option value="poll">投票</option><option value="signup">接龙</option></select></label>
+          <label>标题<input id="activityTitle" required maxlength="80"></label>
+          <label id="activityChoices">选项（每行一个）<textarea id="activityOptions" rows="3" required></textarea></label>
+          <button class="primary" type="submit">创建群活动</button>
+        </form>
+        <div id="activityRows"></div>
+      </details>
+      <details><summary>网页变化提醒</summary>
+        <form id="watchForm" class="actions">
+          <label>会话<select id="watchRoom" required></select></label>
+          <label>提醒标题<input id="watchTitle" required maxlength="60"></label>
+          <label>公开网页<input id="watchUrl" type="url" required maxlength="2048"></label>
+          <label>间隔（分钟）<input id="watchMinutes" type="number" min="15" max="10080" required value="60"></label>
+          <button class="primary" type="submit">创建订阅</button>
+        </form>
+        <p class="hint">首次检查建立基线。此后仅在页面文字或标题变化时向所选会话发送提醒。</p>
+      </details>
+    </section>
     <section class="card" data-pages="tasks" hidden><details id="scheduled" open>
         <summary>定时任务 <small id="scheduleCount"></small></summary>
         <p class="hint">在允许回复的会话里说「十分钟后提醒我喝水」或「每周一早上八点查一下本周天气并发摘要」。按北京时间执行，调用主 Agent 和联网搜索会消耗额度。</p>

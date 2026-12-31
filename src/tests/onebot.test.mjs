@@ -393,3 +393,32 @@ test('async upload is unconfirmed, media rejection is not a lost quote and retri
   assert.equal(frames.length,3);
   socket.emit('close');
 });
+
+test('OneBot forward expansion is lazy and bound to the original message, and ballot cards are data',async()=>{
+  const frames=[];
+  const socket=Object.assign(new EventEmitter(),{readyState:1,send(line){frames.push(JSON.parse(line));}});
+  let handle,received;
+  OneBot.attach(config,socket,(m,docs,images,sender)=>{handle=sender.forward;received=m;});
+  socket.emit('message',JSON.stringify(group([text('帮我读一下'),{type:'forward',data:{id:'wire-ref'}}])));
+  assert.equal(frames.length,0);
+  assert.doesNotMatch(JSON.stringify(received),/wire-ref/);
+  const signal=AbortSignal.timeout(1000);
+  assert.throws(()=>handle.read('other','5','-6',signal));
+  const {implementations}=await import('../../bin/harness/tools/services.js');
+  const read=implementations('forward_read').resolve('default');
+  const pending=read(s=>handle.read(received.groupId,received.userId,received.id,s),signal);
+  assert.equal(frames[0].action,'get_forward_msg');
+  assert.deepEqual(frames[0].params,{id:'wire-ref'});
+  socket.emit('message',JSON.stringify({echo:frames[0].echo,status:'ok',retcode:0,data:{
+    messages:[{sender:{nickname:'hidden'},content:[text('内容'),{type:'forward',data:{id:'nested'}}]}],
+  }}));
+  assert.deepEqual(await pending,{lines:['内容'],partial:true});
+  assert.equal(frames.length,1);
+  socket.emit('close');
+  const poll=decode(config,group([{type:'vote',data:{title:'周末',options:['周六','周日'],members:['private']}}]));
+  assert.equal(userText(poll),'');
+  assert.equal(poll.segments[0].activity.snapshot.kind,'poll');
+  assert.doesNotMatch(JSON.stringify(poll),/private/);
+  const invalid=decode(config,group([{type:'vote',data:{title:'无效'}}]));
+  assert.equal(invalid.text,'〔群活动不支持解析〕');
+});

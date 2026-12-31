@@ -183,7 +183,7 @@ test('a transient first-handshake failure keeps the new credential in memory unt
 });
 
 test('confirmed QQ delivery survives a network retry for groups and DMs, without resending history', async t => {
-  const { panel, connections } = setup(t, { allowSend: true, privateOnly: false });
+  const { panel, connections, dir } = setup(t, { allowSend: true, privateOnly: false });
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const sent = [];
   t.mock.method(QQGateway.prototype, 'send', async reply => sent.push([reply.groupId, reply.replyToId]));
@@ -222,6 +222,8 @@ test('confirmed QQ delivery survives a network retry for groups and DMs, without
   connections[3].hooks.online('A');
   assert.equal(bot.snapshot().sending, false);
   await bot.disconnect();
+  const traces=JSON.parse(readFileSync(join(dir,'turns.local.json'),'utf8'));
+  assert.equal(traces.filter(row=>row.delivery==='result').length,3);
 });
 
 test('QQ status measures time since READY, including a new READY after network reconnect',async t=>{

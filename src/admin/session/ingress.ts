@@ -134,7 +134,7 @@ export class MessageIngress {
               ? media.drawAccess(true, host, message, sources, sender, digest)
               : sender?.replyIndex ? {reference:sender.replyIndex, registered:()=>false, register:()=>false} : undefined
             : undefined;
-        const result = host.receive(message, prepare, access,sender?.documents);
+        const result = host.receive(message, prepare, access,sender?.documents,sender?.forward);
         if (result.status === 'duplicate') return;
         if (result.status === 'overloaded') status='回复队列已满';
         if (result.status === 'observed') {

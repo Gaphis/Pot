@@ -1,3 +1,5 @@
+import { requestedSearch } from '../tools/verify.js';
+import { boundedText } from '../gate-summary.js';
 import { randomUUID } from 'node:crypto';
 import { sharedText, userText } from '../../shared/content.js';
 import { isGroup } from '../../shared/channel.js';
@@ -103,6 +105,56 @@ export class Retrieval {
       if (task.url === undefined) return true;
       return context.triggers.some((m) => !m.clipped && includesPage(sharedText(m), task.url!));
     };
+    const checksForEvidence=new ReplyChecks();
+    const verificationTypes=this.delegations.agents?.publicLookups(groupId)??[];
+    const canSearch=!!this.ports.research && !!context.researchEnabled && !context.directResearchOnly;
+    const mainRoute=models.mainModelKey;
+    const pin=canSearch && requestedSearch(context) && pinResearch(this.ports,this.policy,groupId,false,allowed);
+    const verify=async (query:string,type:string|undefined,abort:AbortSignal)=>{
+      const guard=()=>{abort.throwIfAborted();checksForEvidence.verify();};
+      guard();
+      if (type) {
+        const agents=this.delegations.agents!;
+        const route=agents.prepare(last,type);
+        checksForEvidence.require(route.valid);
+        const summary=await agents.run('task.'+type,last,abort,async(signal,execution)=>{
+          guard();
+          return execution!.perform!({type,goal:query,original:'',publicQuery:query},
+            assignment.sourceIds,signal,()=>{},()=>{guard();return true;});
+        },undefined,true);
+        return {status:'found',summary:boundedText(summary,3000)};
+      }
+      if (!pin || !pin.valid()) throw new BridgeError('QQ_DENIED','Search revoked.');
+      checksForEvidence.require(pin.valid);
+      const result=await this.ports.research!(groupId,{prompt:query},abort,()=>{},pin.binding && {
+        ...pin.binding,valid:()=>checksForEvidence.valid(),
+      });
+      guard();
+      return {status:result.status,summary:boundedText(result.summary??'',3000),
+        sources:result.sources.slice(0,4).map(s=>({site:s.site,title:boundedText(s.title,120)}))};
+    };
+    const finishEvidence=async(timeline:GateHistory,abort:AbortSignal,first:MainAnswer)=>{
+      context.externalCheck=false;
+      const tool=first.tool;
+      if (!tool) return first;
+      if (tool.name!=='verify_public') throw new BridgeError('INVALID_MAIN_SCHEMA','Expected verification.');
+      checksForEvidence.require(tool.active);
+      const result=await tool.invoke({groupId,triggers:context.triggers,signal:abort,allowed,
+        host:{phase:'verification',turn,verify}});
+      if (result.kind!=='feedback') throw new BridgeError('INVALID_MAIN_SCHEMA','Expected verification result.');
+      checksForEvidence.verify();
+      setFeedback(context,tool.name,result.data);
+      const final=await askMain(timeline,abort,true,true);
+      checksForEvidence.verify();
+      return final;
+    };
+    const enableVerification=(name:string)=>{
+      if (!requestedSearch(context) || !permittedNow('verify_public') || (!canSearch && !verificationTypes.length)) return;
+      checksForEvidence.require(()=>permittedNow(name) && models.mainModelKey===mainRoute);
+      context.externalCheck=true;
+      context.taskTypes=verificationTypes;
+      context.researchEnabled=canSearch;
+    };
     const lookupHost = (view:()=>GateHistory):LookupHost => {
       const check=(name:string,abort:AbortSignal)=>{
         abort.throwIfAborted();
@@ -120,7 +172,10 @@ export class Retrieval {
         answer:async (timeline,name,data,abort)=>{
           check(name,abort);
           setFeedback(context,name,data);
-          const answer=await askMain(timeline,abort,true);
+          if (name==='document_read' || (name==='parse_share_card' && data && typeof data==='object' && 'title' in data))
+            enableVerification(name);
+          const first=await askMain(timeline,abort,true);
+          const answer=context.externalCheck ? await finishEvidence(timeline,abort,first) : first;
           check(name,abort);
           if (answer.tool || !answer.text) throw new BridgeError('INVALID_MAIN_SCHEMA','Expected lookup reply.');
           return [{type:'text',text:answer.text}];
@@ -139,7 +194,7 @@ export class Retrieval {
       return this.delegations.submit(
         {
           ...assignment,agentKey,
-          allowed:()=>allowed() && active() && (!writing || !switched()) && (!request?.image || permittedNow('inspect_image')) &&
+          allowed:()=>allowed() && active() && checksForEvidence.valid() && (!writing || !switched()) && (!request?.image || permittedNow('inspect_image')) &&
             (!request?.memory || permittedNow('recall_memory')) && (!web || permittedNow('web_research')),
           updates,
           name,
@@ -184,7 +239,12 @@ export class Retrieval {
             checks.verify();
             writing=true;
             progress('writing');
+            if (request?.image && context.detail && ['observed','candidate','album'].includes(context.detail.status) && !request.memory &&
+                context.imageOptions?.find(row=>row.source===request.image?.source)?.from==='current') {
+              enableVerification('inspect_image');
+            }
             let final = await askMain(view, abort, true);
+            if (context.externalCheck) final=await finishEvidence(view,abort,final);
             // Main can refine an image or memory question with one public lookup.
             // Neither page data nor a previous lookup can start another action.
             if (!web && !context.web && final.tool) {
@@ -224,6 +284,6 @@ export class Retrieval {
     const lookup=(key:string,request:LookupRequest,active:()=>boolean)=>delegate(key,
       request.image ? request.memory?'原图和聊天记录查询':'原图查询' : '聊天记录查询',
       request.acknowledgement,undefined,request,active);
-    return { lookup,delegate,eligible,brief,lookupHost };
+    return { lookup,delegate,eligible,brief,lookupHost,checksForEvidence };
   }
 }

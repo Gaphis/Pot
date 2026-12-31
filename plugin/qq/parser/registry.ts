@@ -1,3 +1,4 @@
+import { GroupActivity,type ActivityDecoder } from '../../../shared/group-activity.js';
 import { z } from 'zod';
 import type { IncomingSegment } from '../../../shared/channel.js';
 import type { ParsedCard } from '../../../shared/cards.js';
@@ -10,6 +11,7 @@ interface Body {
   text: string;
   preview?: string;
   card?: ParsedCard;
+  activity?:GroupActivity;
   // Only a message body can carry a textual transcript. Structured
   // metadata must not be reinterpreted as another user's commands.
   composite?: boolean;
@@ -55,7 +57,12 @@ const registry = new Map<number, MessageParser>([
   [0,normal], [3,card], [101,parallel], [102,forward], [103,quote], [104,nudge],
 ]);
 
-export function parseBody(item:Element) {
+// Native bridge extensions may opt in to decoding a known card payload.
+export function parseBody(item:Element,activity?:ActivityDecoder) {
   const parse=registry.get(item.message_type ?? 0) ?? unknown;
-  return parse(item,item.content?.trim() ?? '');
+  const body=parse(item,item.content?.trim() ?? '');
+  if (!activity || !body.card || body.card.clipped || !body.card.type) return body;
+  const decoded=activity(body.card.type,body.card.fields);
+  if (!decoded) return body;
+  return {...body,activity:new GroupActivity(decoded)};
 }

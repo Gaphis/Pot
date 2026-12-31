@@ -55,6 +55,7 @@ function watchSocket(socket:WebSocket) {
 
 /** One WebSocket carries events and replies for multiple independent conversations. */
 export class OneBot implements OutputAdapter {
+  readonly groupActivities=true;
   private readonly config: Settings;
   private socket?: WebSocket;
   private sequence = 0;
@@ -107,6 +108,7 @@ export class OneBot implements OutputAdapter {
       const documents:DocumentSource[]=[],images:ImageSource[]=[],audio:AudioSource[]=[],sender:SenderInfo={};
       const message = decode(this.config, frame,documents,{
         images,audio,sender,
+        forward:id=>signal=>this.request('get_forward_msg',{id},signal,12000),
         diagnostic:code=>{
           if (this.diagnostics.has(code)) return;
           this.diagnostics.add(code);

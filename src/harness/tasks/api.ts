@@ -31,6 +31,7 @@ export type TaskFactory=(options:unknown)=>TaskSource;
 
 export interface TaskType {
   id:string;
+  publicLookup?:boolean;
   description:string;
   provider:string;
   source:TaskSource;

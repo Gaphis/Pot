@@ -1,3 +1,5 @@
+import { Activities } from '../../harness/activities.js';
+import { currentTurnId } from '../../harness/turn.js';
 import { join } from 'node:path';
 import { ConnectionBudget } from '../../harness/tasks/connections.js';
 import { TaskLedger } from '../../harness/tasks/ledger.js';
@@ -63,6 +65,8 @@ export class ChatSession {
   private readonly notices = new ModelNotices();
   private readonly media: SessionMedia;
   private readonly inbox: MessageIngress;
+  readonly activities:Activities;
+  get activityEnabled() {return !!this.adapter?.groupActivities;}
   readonly profiles: ProfileManager;
   readonly archive: GroupArchive;
   readonly stickers: StickerLibrary;
@@ -72,6 +76,7 @@ export class ChatSession {
   constructor(private readonly options: SessionOptions) {
     const { access, events, models, drawTokens, images, config, memoryRoot, members, drawings, personality } =
       options;
+    this.activities=new Activities(join(memoryRoot,'activities.sqlite'),events.changed);
     this.connectionBudget=new ConnectionBudget(config.background,events.changed);
     this.ledger=new TaskLedger(join(memoryRoot,'background-tasks.sqlite'),options.contexts,
       ()=>events.record('log','error','后台任务状态未写入，请检查本机存储。'));
@@ -112,6 +117,7 @@ export class ChatSession {
     this.archive.onHidden=(group,sources,owner)=>{
       events.forgetSamples(gateLabel(group));
       const live=this.host?.purgeSources(group,sources)??[];
+      try {this.activities.withdraw(group,sources);} catch {return false;}
       const journal=this.ledger.revoke(group,sources);
       const stickers=this.stickers.withdrawSources(group,sources);
       const timers=options.schedules.withdrawLinked(group,sources,live,owner);
@@ -254,6 +260,7 @@ export class ChatSession {
       }[code]);
     const host: Harness = new Harness(config, {
       archive: this.archive,
+      activities:adapter.groupActivities?this.activities:undefined,
       archivedImages: images?.archivedImages.bind(images),
       messages: history?.messages ?? new InMemoryMessages(256),
       gateHistories: history?.gateHistories,
@@ -303,6 +310,7 @@ export class ChatSession {
       onReview,
       onProgress: events.changed,
       onDecision: events.onDecision,
+      onSilent:()=>events.trace?.silent(currentTurnId()),
       onTurnNote: note=>events.record('live','note',note),
       onSkip: events.onSkip,
       onRepeatFailure: group=>events.record('log','error',gateLabel(group)+' · 复读未确认发送，继续处理同批其他消息。'),

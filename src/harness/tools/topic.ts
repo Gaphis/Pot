@@ -12,7 +12,7 @@ const args=z.strictObject({
 const text=(text:string)=>[{type:'text' as const,text}];
 const missing='没有找到足够的群内讨论依据，暂时不能下结论。';
 const privateInfo=/(?:身份证|真名|手机号|家庭住址|工资|收入|病历|验证码|密码|个人画像|〔凭据已移除〕|https?:\/\/|\d{7,}|[\w.-]+@[\w.-]+)/iu;
-const safe=(value:string)=>!!value.trim() && !containsCredentials(value) && !privateInfo.test(value);
+export const safe=(value:string)=>!!value.trim() && !containsCredentials(value) && !privateInfo.test(value);
 
 // Require an in-range source for every claim. Only the host mints public
 // references, and an unsupported line never becomes a verified conclusion.

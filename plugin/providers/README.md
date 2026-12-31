@@ -19,3 +19,17 @@
 1. 在 `plugin/providers/<名称>/index.ts` 默认导出实现，实现所需的 `voice`、`search` 或 `draw`。本机合成插件通过 `defaultPort` 和 `usesModel` 声明设置，调用宿主传入的受限请求函数。
 2. 需要 Pi 认证的服务将网络协议放入子进程入口。绘图使用 `draw.ts`，搜索使用 `search.ts` 和不含凭据的 `profile.ts`。接口见 [provider-plugin.ts](../../src/bridge/provider-plugin.ts)。普通服务无需引入 Pi SDK。
 3. 重新构建并完整重启以加载新源码。构建脚本从受信任的目录生成注册表。本机 JSON 只能引用已安装的 ID。
+
+## 工具供应方
+
+[ToolServices](../../src/shared/tool-services.ts) 定义受限输入与输出。插件通过 `ServicePlugin.capabilities` 提供实现，工具注册表根据 `tools.providers` 选择 ID。每项能力至多声明一个默认实现。主 Agent 的参数结构由工具定义统一校验。
+
+| 工具 | 默认插件 | 插件职责 |
+| --- | --- | --- |
+| `group_recap` | `timeline` | 在可见发言中选取时间样本 |
+| `forward_read` | `onebot-forward` | 解析本轮转发句柄对应的文字 |
+| `verify_public` | `public-query` | 提取公开关键词 |
+| `page_watch` | `page-watch` | 计算页面内容指纹 |
+| `group_activity` | `group-activity` | 格式化活动和统计结果 |
+
+平台消息的字段解释由接入桥负责。管理台控制创建权限，宿主负责会话范围、身份校验、持久化及投递。

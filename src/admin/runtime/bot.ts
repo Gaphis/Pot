@@ -127,7 +127,7 @@ async function assembleBot(hooks:RuntimeHooks,resources:CleanupStack) {
     health,
     snapshot: (view:StateView,cursor?:PollCursor) => ({
       ...manager.snapshot(view==='full',cursor,view==='plugins'||view==='full'),
-      ...(view==='interest' && {gateSamples:manager.gateSamples()}), ...health(), agentModels:router.agentModels,bridges:bridges?.snapshot(),
+      ...(view==='interest' && {gateSamples:manager.gateSamples(),shortPreview:manager.shortPreview()}), ...health(), agentModels:router.agentModels,bridges:bridges?.snapshot(),
     }),
     close: () => resources.close(),
   };
