@@ -64,14 +64,15 @@ async function instance(t, extra = [], fixture = false, terminal = false, option
     ? [process.execPath,'bin/admin/host.js','--pi','--onebot-send','--qq-images','--qq-search']
     : terminal==='sh'?['sh',cwd+'/start.sh']:terminal?[cwd+'/start.sh']:[process.execPath,'bin/admin/server.js'];
   const proc = spawn(command[0], [...command.slice(1), '--port', '0', ...extra], {
-    cwd, env: fixture==='supervisor' ? {...fakeEnv,POT_PI_BRIDGE:cwd+'/local-bridge.mjs'}
+    cwd, ...(options.ipc && {stdio:['ignore','pipe','ignore','ipc']}),
+    env: fixture==='supervisor' ? {...fakeEnv,POT_PI_BRIDGE:cwd+'/local-bridge.mjs'}
       : terminal ? {...fakeEnv,POT_PI_BRIDGE:root+'bin/bridge/bridge.js',PI_OFFLINE:'1',
       PI_CODING_AGENT_DIR:cwd+'/pi-agent',DEEPSEEK_API_KEY:fixture==='key'?'offline-fixture':''}
       : fixture ? { ...fakeEnv, POT_PI_BRIDGE: root + 'bin/bridge/bridge.js',
       NODE_OPTIONS: '--import=' + new URL('./offline-http.mjs', import.meta.url).href,
       NODE_USE_ENV_PROXY: '0' } : fakeEnv, timeout: options.timeout ?? 15000,
   });
-  const closed = once(proc, 'close');
+  const closed = once(proc,options.ipc?'exit':'close');
   t.after(async () => {
     proc.kill();
     await closed;
@@ -477,7 +478,7 @@ function event(id, patch = {}) {
 }
 
 test('owner-only file issues a bounded browser session and protects API reads, writes and Pi login',async t=>{
-  const {url,raw,proc}=await instance(t);
+  const {url,raw,proc}=await instance(t,[],false,false,{ipc:true});
   const port=Number(new URL(url).port);
   const file=controlFile(port);
   if (process.platform!=='win32') {
@@ -501,8 +502,12 @@ test('owner-only file issues a bounded browser session and protects API reads, w
   assert.equal((await raw('state',null,{...headers,Origin:'https://other.invalid'})).status,403);
   assert.equal((await raw('logout',{},headers)).status,200);
   assert.equal((await raw('health',null,headers)).status,401);
-  proc.kill();
-  await once(proc,'close');
+  // Windows terminates a child immediately on kill(). Exercise the actual
+  // Control shutdown handler on both platforms and verify the token cleanup.
+  proc.stdout.resume();
+  const closed=once(proc,'exit');
+  proc.disconnect();
+  assert.equal((await closed)[0],0);
   assert.equal(existsSync(file),false);
 });
 
