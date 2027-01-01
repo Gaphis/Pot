@@ -16,6 +16,7 @@ const speech=z.strictObject({
   model:z.string().trim().max(128),timeoutSeconds:z.int().min(1).max(180),
 });
 const search=z.strictObject({enabled:z.boolean(),port});
+const qqCards=configSchema.pick({qqMarkdownCards:true});
 const drawing=configSchema.shape.drawing.unwrap();
 const timing=configSchema.pick({directWindowMs:true,maxDirectWaitMs:true,windowMs:true,maxWaitMs:true,maxBatch:true,
   timeoutMs:true,connectionTimeoutMs:true,gateOutputRetries:true,outputRetries:true,connectionRetries:true});
@@ -99,6 +100,8 @@ export class FeatureSettings {
       else d.disabledPort=v.port;
     },()=>reload('search'));
 
+    add('qqCards',harness,qqCards,d=>qqCards.strip().parse(d),
+      (d,v)=>Object.assign(d,v),v=>Object.assign(config,v));
     add('background',harness,taskLimits,d=>taskLimits.parse(d.background??{}),
       (d,v)=>{d.background=v;},v=>Object.assign(config.background,v));
     add('drawing',harness,drawing,d=>configSchema.shape.drawing.parse(d.drawing),

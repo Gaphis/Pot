@@ -35,20 +35,26 @@ function summaryRow(label:string,stats:UsageTotals) {
 }
 
 export function usageMarkdown(mode:'anonymous'|'identified',filter:UsageFilters,summary:UsageTotals,
-    groups:(UsageGroup & UsageTotals)[],items:UsageRow[],identities:Map<number,{groupId:string;users:string[]}>) {
+    groups:(UsageGroup & UsageTotals)[],items:UsageRow[],identities:Map<number,{groupId:string;users:string[]}>,warning='') {
   const anonymous=mode==='anonymous';
   const windowAlias=alias('窗口'),userAlias=alias('用户'),turnAlias=alias('轮次'),modelAlias=alias('模型');
   const windows=new Map<string,string>(),members=new Map<string,string>();
   const model=(row:UsageRow)=>[row.bridge,row.provider,row.model].filter(Boolean).join(' / ');
+  for (const row of items) {
+    const identity=identities.get(row.id);
+    if (!identity || !row.origin) continue;
+    windows.set(row.origin.scope,identity.groupId);
+    identity.users.forEach((user,i)=>members.set(row.origin!.scope+'/'+row.origin!.users[i],user));
+  }
   const rows=items.map(row=>{
-    const origin=row.origin,identity=identities.get(row.id);
+    const origin=row.origin;
     const scope=origin?.scope;
-    const room=scope ? anonymous?windowAlias(scope):identity?.groupId??scope : '系统';
-    if (scope && (identity || !windows.has(scope))) windows.set(scope,room);
-    const users=origin?.users.map((id,i)=>{
+    const room=scope ? anonymous?windowAlias(scope):windows.get(scope)??scope : '系统';
+    if (scope) windows.set(scope,room);
+    const users=origin?.users.map(id=>{
       const key=scope+'/'+id;
-      const user=anonymous?userAlias(key):identity?.users[i]??id;
-      if (identity?.users[i] || !members.has(key)) members.set(key,user);
+      const user=anonymous?userAlias(key):members.get(key)??id;
+      members.set(key,user);
       return user;
     });
     const {input,output,cacheRead=0,cacheWrite=0,totalTokens,reasoningTokens}=row.usage;
@@ -72,6 +78,7 @@ export function usageMarkdown(mode:'anonymous'|'identified',filter:UsageFilters,
   const lines=[
     '# Pot 请求用量 · '+(anonymous?'匿名':'非匿名'),'',
     '北京时间 '+(filter.from??'起始')+' 至 '+(filter.to??'最新')+' · '+results[filter.result]+' · 按'+dimensions[filter.by]+'统计','',
+    ...(warning?[warning,'']:[]),
     anonymous?'会话、用户、轮次和模型代号仅在本文件内有效。时间保留到日期。':
       '历史记录或后台调用缺少原始标识时，使用会话摘要和成员短 ID。','',
     '仅统计返回用量的尝试。输入包含缓存读写，推理计入输出。命中率按已报告缓存拆分的输入计算。','',

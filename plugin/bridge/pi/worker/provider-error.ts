@@ -93,7 +93,7 @@ export class ProviderAttempt {
     if (typeof code==='string' && temporaryErrors.has(code.toLowerCase())) this.apiError=true;
     // An error envelope and response lifecycle metadata do not establish
     // that a text block or a tool invocation has already been produced.
-    if (frame?.response?.output?.length || !['response.created','response.in_progress','response.failed','error'].includes(frame?.type??''))
+    if (frame?.response?.output?.length || !['response.created','response.queued','response.in_progress','response.failed','error'].includes(frame?.type??''))
       this.outputStarted=true;
   }
 
@@ -105,19 +105,21 @@ export class ProviderAttempt {
     usage??=this.reportedUsage;
     const explicitApiError=this.apiError || /\b(?:api_error|server_error|overloaded_error)\b/iu.test(details) ||
       /^api error[.!]?$/iu.test(errorMessage?.trim()??'');
+    const clean=!this.outputStarted && !output && !usage && stopReason!=='aborted';
     let kind:TransportFailure['kind'];
     if(this.status===401 || this.status===402)kind='account';
     else if(this.status===429)kind='rate_limit';
-    else if(this.status===408 || this.status===504 || this.status===524 || timeout.test(details))kind='timeout';
+    else if(this.status===408 || this.status===504 || this.status===524)kind='timeout';
     else if(this.status===409 || this.status!==undefined && this.status>=500)kind='overload';
     else if(this.status!==undefined && this.status>=400)kind='rejected';
+    else if(this.apiError && clean)kind='api_error';
+    else if(timeout.test(details))kind='timeout';
     else if(stopReason==='aborted' || interrupted.test(details))kind='interrupted';
     else if(network.test(details) || preconnect)kind=this.responded || this.streamed ? 'interrupted' : 'network';
     else if(rate.test(details))kind='rate_limit';
     else if(explicitApiError)kind='api_error';
     else if(overload.test(details))kind='overload';
     else kind=this.responded || this.streamed ? 'interrupted' : 'unknown';
-    const clean=!this.outputStarted && !output && !usage && stopReason!=='aborted';
     const temporaryStatus=this.status!==undefined && temporaryStatuses.has(this.status);
     const retryable=kind==='network' ? clean && !this.responded && preconnect :
       clean && (temporaryStatus || (this.status===undefined && explicitApiError)) &&

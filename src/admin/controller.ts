@@ -154,7 +154,7 @@ export class Controller {
     this.research = new Research(events, models, webAgent, web);
     const taskTypes=configFile ? loadTaskTypes(join(dirname(configFile),'task-agents.local.json')) : [];
     this.chat = new ChatSession({
-      groupUsage:group=>this.meter.groupUsage(group),
+      groupUsage:group=>this.meter.chatGroupUsage(group),
       taskTypes,
       content:content?.registry,
       config,
@@ -187,7 +187,7 @@ export class Controller {
       events,
       disconnect: (reason, resume) => this.disconnect(reason, resume),
     };
-    this.qq = new QQConnection(link, new QQLoginStore(dir));
+    this.qq = new QQConnection(link, new QQLoginStore(dir),()=>config.qqMarkdownCards);
     this.onebot = new OneBotConnection(link, file, initialUrl);
     const profile = profileActions(this.profiles, this.access, models, events);
     this.profileDetail = profile.profileDetail;

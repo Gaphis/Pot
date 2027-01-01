@@ -67,6 +67,15 @@ test('Pi drawing has only the image tool, sends the verified original for edits 
   }
 });
 
+test('a rejected drawing stream preserves reported usage without leaking the provider message',async()=>{
+  const runtime={getModel:()=>catalogModel,async completeSimple(_model,_context,opts){
+    opts.onProviderStreamEvent({type:'response.failed',response:{usage:{input_tokens:10,output_tokens:2,total_tokens:12}}});
+    throw Error('private provider message');
+  }};
+  await assert.rejects(drawImage({selection:target,runtime},'unused',params,AbortSignal.timeout(1000)),
+    error=>error.code==='PROVIDER_ERROR' && error.usage?.totalTokens===12 && !error.message.includes('private'));
+});
+
 test('drawing failures report only the allowlisted error code and usage',async()=>{
   const {BridgeError}=await import('../../bin/bridge/protocol.js');
   const events=[];

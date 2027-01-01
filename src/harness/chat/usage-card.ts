@@ -3,7 +3,7 @@ import type { HarnessPorts } from '../ports.js';
 import type { UsageTotals } from '../usage-report.js';
 import { cardSegment } from './card-delivery.js';
 
-type Stats=NonNullable<ReturnType<NonNullable<HarnessPorts['groupUsage']>>>;
+type Stats=NonNullable<Awaited<ReturnType<NonNullable<HarnessPorts['groupUsage']>>>>;
 const number=(value:number)=>value.toLocaleString('en-US');
 
 // Render local counters only. The image uses Latin labels so it can be
@@ -37,7 +37,9 @@ async function renderImage({day,today,all}:Stats) {
 
 export async function usageSegments(groupId:string,ports:Pick<HarnessPorts,'output'|'groupUsage'>,signal:AbortSignal) {
   if (!isGroup(groupId)) return [{type:'text' as const,text:'请在群聊中使用 /usage。'}];
-  const stats=ports.groupUsage?.(groupId);
+  let stats:Stats|undefined;
+  try {stats=await ports.groupUsage?.(groupId);}
+  catch {return [{type:'text' as const,text:'当前用量存储异常，请稍后再试。'}];}
   if (!stats) return [{type:'text' as const,text:'当前没有可查询的群用量记录。'}];
   const {day,today,all}=stats;
   const lines=(label:string,s:UsageTotals)=>[
@@ -46,7 +48,8 @@ export async function usageSegments(groupId:string,ports:Pick<HarnessPorts,'outp
     '输入 '+number(s.input)+' · 输出 '+number(s.output)+' · 缓存读 '+number(s.cacheRead),
   ];
   const current=lines('今日 '+day,today),total=lines('累计',all);
-  const text=['本群用量统计',...current,...total].join('\n');
-  const markdown=['# 本群用量统计',...current,...total].map((line,i)=>i===1||i===4?'**'+line+'**':line).join('\n\n');
+  const note=stats.skipped?['已跳过 '+stats.skipped+' 条损坏记录']:[];
+  const text=['本群用量统计',...current,...total,...note].join('\n');
+  const markdown=['# 本群用量统计',...current,...total,...note].map((line,i)=>i===1||i===4?'**'+line+'**':line).join('\n\n');
   return [await cardSegment(ports.output,groupId,{markdown,text,image:()=>renderImage(stats)},signal)];
 }

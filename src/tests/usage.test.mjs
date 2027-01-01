@@ -5,7 +5,8 @@ import { fileURLToPath } from 'node:url';
 import { UsageMeter } from '../../bin/harness/usage.js';
 import { JsonWriter } from '../../bin/harness/json-writer.js';
 import { AdminEvents } from '../../bin/admin/events.js';
-import { messageOrigin } from '../../bin/harness/turn.js';
+import { messageOrigin,originFor } from '../../bin/harness/turn.js';
+import { openDatabase } from '../../bin/harness/sqlite.js';
 import { ModelRouter } from '../../bin/harness/models.js';
 import { loadConfig } from '../../bin/harness/config.js';
 import { BridgeError } from '../../bin/shared/errors.js';
@@ -41,6 +42,84 @@ test('measured attempts survive restart with scoped triggers and stable paginati
   assert.equal(restored.requestPage(first.next).next,undefined);
   assert.equal(restored.snapshot().all.calls,54);
   assert.equal(restored.snapshot().all.missing,1);
+});
+
+test('malformed request and identity rows are isolated across pages, group totals and exports',async t=>{
+  const file=storage(t),meter=new UsageMeter(file);
+  const group='qq:1:group:room';
+  const origin=messageOrigin([{groupId:group,userId:'alice'}],'direct');
+  const event={...sample({input:2,output:1}),origin};
+  meter.record(event);
+  const db=openDatabase(file.replace(/\.json$/,'.requests.sqlite'));
+  const insert=db.prepare('INSERT INTO requests(data) VALUES(?)');
+  insert.run('not valid JSON');
+  insert.run(JSON.stringify({time:Date.now(),origin,usage:{input:-1,output:1}}));
+  db.prepare("UPDATE request_identities SET data='bad'").run();
+  db.close();
+  meter.record(event);
+  t.after(()=>meter.close());
+  const page=meter.requestPage();
+  assert.deepEqual(page.items.map(r=>r.id),[4,1]);
+  assert.match(page.warning,/2 条/);
+  assert.equal(meter.groupUsage(group).all.totalTokens,6);
+  assert.equal(meter.groupUsage(group).skipped,1);
+  const report=meter.requestReport({});
+  assert.equal(report.skipped,2);
+  assert.equal(report.summary.calls,2);
+  assert.match(meter.requestReport({mode:'identified'},true),/2 条损坏/);
+  assert.doesNotMatch(meter.requestReport({mode:'anonymous'},true),/alice|not valid JSON/);
+  assert.match(meter.snapshot().warning,/2 条/);
+});
+
+test('every request read path flushes recovered writes and the pending queue stays bounded',async t=>{
+  const group='qq:1:group:room';
+  const origin=messageOrigin([{groupId:group,userId:'alice'}],'direct');
+  for (const read of [m=>m.requestPage().items.length,m=>m.groupUsage(group).all.calls,m=>m.requestReport({}).summary.calls]) {
+    const parent=storage(t),meter=new UsageMeter(parent+'/usage.json');
+    meter.record({...sample({input:2,output:1}),origin});
+    mkdirSync(parent);
+    assert.equal(read(meter),1);
+    await meter.close();
+  }
+  const parent=storage(t),meter=new UsageMeter(parent+'/usage.json');
+  for(let i=0;i<1002;i++) meter.record({...sample({input:i,output:1}),origin});
+  mkdirSync(parent);
+  assert.equal(meter.groupUsage(group).all.calls,1000);
+  assert.match(meter.snapshot().warning,/丢弃 2 条/);
+  await meter.close();
+});
+
+test('large reports use a read-only snapshot and enforce the export limit on matching rows',async t=>{
+  const file=storage(t),meter=new UsageMeter(file);
+  t.after(()=>meter.close());
+  const group='qq:1:group:test';
+  const origin=messageOrigin([{groupId:group,userId:'alice'}],'direct');
+  meter.record({...sample({input:2,output:1}),origin});
+  const db=openDatabase(file.replace(/\.json$/,'.requests.sqlite'));
+  db.exec(`WITH RECURSIVE rows(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM rows WHERE n<20000)
+    INSERT INTO requests(data) SELECT d.data FROM rows CROSS JOIN (SELECT data FROM requests WHERE id=1) d`);
+  const indices=db.prepare('PRAGMA index_list(requests)').all();
+  assert.ok(indices.some(index=>index.name==='requests_by_time'));
+  db.close();
+  const report=await meter.consoleReport({by:'scope'});
+  assert.equal(report.summary.calls,20001);
+  assert.equal((await meter.chatGroupUsage(group)).all.totalTokens,60003);
+  await assert.rejects(meter.consoleReport({mode:'anonymous'},true),/20000/);
+  const filtered=await meter.consoleReport({mode:'anonymous',through:2},true);
+  assert.match(filtered,/\| 总计 \| 2 \|/);
+});
+
+test('identified Markdown uses one identity for older and newer requests in a single export',async t=>{
+  const meter=new UsageMeter(storage(t));
+  t.after(()=>meter.close());
+  const group='qq:1:group:room';
+  const origin=messageOrigin([{groupId:group,userId:'alice'}],'direct');
+  meter.record({...sample({input:2,output:1}),origin});
+  meter.record({...sample({input:2,output:1},'memory'),origin:originFor(group,'memory',origin.users)});
+  const report=meter.requestReport({by:'user',mode:'identified'},true);
+  assert.equal(report.match(/alice/g).length,3);
+  assert.ok(!report.includes(origin.users[0]));
+  assert.ok(!meter.requestReport({by:'user',mode:'anonymous'},true).includes('alice'));
 });
 
 test('statistics, drill-down and Markdown exports use the same measured snapshot and Beijing dates',async t=>{

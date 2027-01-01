@@ -10,7 +10,7 @@ const features={
   speech:{name:'语音',icon:'mic',title:'语音收发',description:'收到语音时转写为文字。发送语音时由本机合成服务朗读回复。',
     roles:{stt:'转写插件的模型',main:'回复决策'},tasks:['audio'],tools:['reply_voice'],settings:['voice']},
   web:{name:'联网与卡片',icon:'globe',title:'搜索、网页与分享链接',description:'主模型决定何时搜索。联网模型负责查找和归纳。',
-    roles:{web:'联网检索'},tasks:['card'],tools:['web_research','verify_public','parse_share_card'],settings:['search']},
+    roles:{web:'联网检索'},tasks:['card'],tools:['web_research','verify_public','parse_share_card'],settings:['search','qqCards']},
   files:{name:'文档',icon:'layers',title:'附件读取与文件生成',description:'只有当前会话中本人提供的文件可以读取。生成的文件仅能发回原会话。',
     roles:{main:'文档问答与生成'},tasks:['document'],tools:['document_read','document_create','document_send']},
   memory:{name:'记忆与检索',icon:'search',title:'记忆与群消息检索',description:'管理画像更新、历史查找、近期原话和上下文压缩。',
@@ -23,6 +23,9 @@ const features={
 };
 const port=['本机端口',1,65535];
 const editors={
+  qqCards:['官方 QQ 消息卡片','未开通原生 Markdown 权限时关闭此项，群用量报告将使用图片或纯文本。',{
+    qqMarkdownCards:['发送原生 Markdown 卡片','check'],
+  }],
   voice:['发送语音 · TTS','服务须运行在 127.0.0.1。修改默认协议后，工具供应方选择“默认”即可跟随。',{
     enabled:['启用本机语音合成','check'],provider:['默认协议',[]],port,
     voice:['音色 ID','text'],model:['兼容接口模型','text'],timeoutSeconds:['合成超时（秒）',1,180],

@@ -4,7 +4,7 @@ import { idFor,memberKey } from './member-id.js';
 import { InputError } from '../shared/errors.js';
 import { recognitionScope } from './recognition.js';
 import { beijing } from './timing.js';
-import { request,type UsageRequest } from './usage-record.js';
+import { readRequest,skippedWarning,type UsageRequest } from './usage-record.js';
 import { usageMarkdown } from './usage-markdown.js';
 
 const filters=z.strictObject({
@@ -58,19 +58,25 @@ export function groupUsage(db:DatabaseSync,groupId:string,now=Date.now()) {
   const day=beijing(now).slice(0,10);
   const start=Date.parse(day+'T00:00:00+08:00');
   const today=totals(),all=totals();
-  const rows=db.prepare("SELECT id,data FROM requests WHERE json_extract(data,'$.origin.scope')=?");
+  const rows=db.prepare("SELECT id,data FROM requests WHERE json_valid(data) AND json_extract(data,'$.origin.scope')=?");
+  let skipped=0;
   for (const data of rows.iterate(scope)) {
-    const row={id:Number(data.id),...request.parse(JSON.parse(String(data.data)))};
+    const value=readRequest(data.data);
+    if (!value) {skipped++;continue;}
+    const row={id:Number(data.id),...value};
     add(all,row);
     if (row.time>=start && row.time<start+86400000) add(today,row);
   }
-  return {day,today,all};
+  return {day,today,all,skipped};
 }
 
 const rawIdentity=z.strictObject({groupId:z.string().min(1).max(128),users:z.array(z.string().min(1).max(128)).max(64)});
 function identityFor(row:UsageRow,data:unknown):Identity|undefined {
   if (!row.origin || typeof data!=='string') return;
-  const identity=rawIdentity.parse(JSON.parse(data));
+  let identity:Identity|undefined;
+  try { identity=rawIdentity.safeParse(JSON.parse(data)).data; }
+  catch { return; }
+  if (!identity) return;
   if (recognitionScope(identity.groupId)!==row.origin.scope) return;
   if (identity.users.some((user,i)=>idFor(memberKey(identity.groupId,user))!==row.origin!.users[i])) return;
   return identity;
@@ -78,7 +84,7 @@ function identityFor(row:UsageRow,data:unknown):Identity|undefined {
 
 // The same snapshot boundary, filters and accounting rules govern the
 // summary, cursor pages and both exports. Only the identified export joins IDs.
-export function usageReport(db:DatabaseSync,body:unknown,exporting:boolean) {
+export function usageReport(db:DatabaseSync,body:unknown,exporting:boolean,storageWarning='') {
   const filter=exporting?download.parse(body):query.parse(body);
   if (filter.from && filter.to && filter.from>filter.to) throw new InputError('起始日期不能晚于结束日期。');
   const through=filter.through??Number(db.prepare('SELECT max(id) AS id FROM requests').get()?.id??0);
@@ -89,19 +95,31 @@ export function usageReport(db:DatabaseSync,body:unknown,exporting:boolean) {
   const sql=mode==='identified' ?
     'SELECT r.id,r.data,i.data AS identity FROM requests r LEFT JOIN request_identities i ON i.request_id=r.id' :
     'SELECT r.id,r.data FROM requests r';
-  const statement=db.prepare(sql+" WHERE r.id<=? AND json_extract(r.data,'$.time')>=? AND json_extract(r.data,'$.time')<? ORDER BY r.id DESC");
+  const limit=before?Math.min(through,before-1):through;
+  const timeFilter=filter.from || filter.to;
+  const statement=db.prepare(sql+' WHERE r.id<=?'+(timeFilter ?
+    " AND json_valid(r.data) AND json_extract(r.data,'$.time')>=? AND json_extract(r.data,'$.time')<?" : '')+' ORDER BY r.id DESC');
+  const records=timeFilter ? statement.iterate(limit,from,end) : statement.iterate(limit);
+  let skipped=0;
+  if (timeFilter && !before) {
+    // A damaged row with no readable timestamp cannot be assigned a date.
+    skipped=Number(db.prepare("SELECT count(*) AS count FROM requests WHERE id<=? AND (CASE WHEN json_valid(data) THEN json_extract(data,'$.time') END) IS NULL").get(limit)?.count);
+  }
   const summary=totals();
   const buckets=new Map<string,UsageGroup & UsageTotals>();
   const items:UsageRow[]=[];
   const identities=new Map<number,Identity>();
   let next:number|undefined;
-  for (const data of statement.iterate(before?Math.min(through,before-1):through,from,end)) {
+  for (const data of records) {
     const id=Number(data.id);
-    const row={id,...request.parse(JSON.parse(String(data.data)))};
+    const value=readRequest(data.data);
+    if (!value) {skipped++;continue;}
+    const row={id,...value};
     if (filter.result==='failed' && !row.failed || filter.result==='success' && row.failed ||
         filter.result==='empty' && row.failureCode!=='EMPTY_RESPONSE' || filter.result==='retry' && row.attempt===1) continue;
     const keys=groups(row,filter.by);
     if (filter.key!==undefined && !keys.some(item=>item.key===filter.key)) continue;
+    if (mode && items.length>=20000) throw new InputError('单次导出最多 20000 条请求，请缩小日期范围或选择分组。');
     if (mode || items.length<50) items.push(row);
     else {
       next=items.at(-1)!.id;
@@ -121,6 +139,7 @@ export function usageReport(db:DatabaseSync,body:unknown,exporting:boolean) {
     }
   }
   const ranked=[...buckets.values()].sort((a,b)=>b.totalTokens-a.totalTokens || b.calls-a.calls || a.key.localeCompare(b.key));
-  if (mode) return usageMarkdown(mode,filter,summary,ranked,items,identities);
-  return {through,items,next,...(!before && {summary,groups:ranked.slice(0,50),groupCount:ranked.length})};
+  const warning=[storageWarning,skippedWarning(skipped)].filter(Boolean).join(' ');
+  if (mode) return usageMarkdown(mode,filter,summary,ranked,items,identities,warning);
+  return {through,items,next,skipped,warning,...(!before && {summary,groups:ranked.slice(0,50),groupCount:ranked.length})};
 }

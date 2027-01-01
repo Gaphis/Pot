@@ -39,6 +39,7 @@ export type ReceiveScope = z.infer<typeof receiveScope> | 'restricted' | 'unknow
 export type Peer = { kind: 'group' | 'friend'; id: string };
 export type { SenderInfo as QQSender } from '../../shared/channel.js';
 export type Hooks = {
+  markdownCards?:()=>boolean;
   decodeActivity?:import('../../shared/group-activity.js').ActivityDecoder;
   online: (name: string) => void;
   receive: (peer: Peer, message: Message, images?: QQImage[], sender?: QQSender) => void;
@@ -100,7 +101,7 @@ function connectSocket(value: string) {
 
 export class QQGateway implements OutputAdapter {
   supports(_groupId:string,kind:'card'|'image') {
-    return kind==='card' || kind==='image';
+    return kind==='image' || (kind==='card' && (this.hooks?.markdownCards?.()??true));
   }
   private readonly abort = new AbortController();
   private socket?: WebSocket;

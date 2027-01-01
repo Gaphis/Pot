@@ -23,6 +23,7 @@ const marker=new URL('events',import.meta.url);
 for await(const line of createInterface({input:process.stdin})){
   const {id,method,params}=JSON.parse(line);
   const send=result=>console.log(JSON.stringify({id,result}));
+  if(method==='hello'){send({protocolVersion:1});continue;}
   if(method==='selection'){
     if(process.argv.includes('broken')) {send({}); continue;}
     send({ready:true,model:'same',provider:'openai-codex',reasoning:'none',images:false,

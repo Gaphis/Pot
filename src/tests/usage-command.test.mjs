@@ -55,7 +55,8 @@ test('group usage selects a trusted Markdown card without uploading media or ask
 });
 
 test('image-capable clients get a PNG and text-only clients get the same local summary',async t=>{
-  for (const supports of [OneBot.prototype.supports,undefined]) {
+  const gateway=new QQGateway({appId:'1',appSecret:'fixture'},{markdownCards:()=>false});
+  for (const supports of [OneBot.prototype.supports,gateway.supports.bind(gateway),undefined]) {
     const {host,sent,calls}=setup(t,{supports});
     host.receive(message);
     await host.flush();
@@ -69,6 +70,15 @@ test('image-capable clients get a PNG and text-only clients get the same local s
     }
     assert.deepEqual(calls,[]);
   }
+});
+
+test('an unreadable local ledger returns a text notice and does not reach a model',async t=>{
+  const {host,sent,calls}=setup(t,{supports:()=>true});
+  host.ports.groupUsage=()=>{throw Error('private storage failure');};
+  host.receive(message);
+  await host.flush();
+  assert.deepEqual(sent[0].segments,[{type:'text',text:'当前用量存储异常，请稍后再试。'}]);
+  assert.deepEqual(calls,[]);
 });
 
 test('denied and self-originated commands never deliver or fall through to ordinary chat',async t=>{

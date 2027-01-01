@@ -180,7 +180,7 @@ test('Pi Bridge enforces per-agent models across providers, including inherited 
 test('offline handshake, catalogs and opt-in gate', async t => {
   const { call } = start(t);
   assert.deepEqual((await call(hello)).result, {
-    protocolVersion: 1, enabled: { deepseek: false, openai: false },
+    protocolVersion: 1, enabled: { deepseek: false, openai: false },capabilities:['connectionTimeoutMs'],
   });
   const catalog = async provider => (await call({ id: 'list', method: 'models', params: { provider } })).result;
   assert.ok((await catalog('deepseek')).some(m => m.id === ds.model && m.reasoning.includes('none')));
@@ -316,6 +316,19 @@ test('Pi bounds the initial connection separately from the full response timeout
   assert.equal(result.error.transport.kind,'timeout');
   assert.equal(result.error.usage,undefined);
   assert.equal(requestSchema.safeParse(complete('bad','test',{...ds,connectionTimeoutMs:0})).success,false);
+  const {createPi}=await import('../../bin/bridge/pi.js');
+  const selection={...ds,ready:true,images:false,search:false,reasoning:'none'};
+  const runtime={
+    getModel:()=>({...selection,id:ds.model,api:'openai-completions',input:['text']}),
+    async completeSimple(_model,_context,opts){
+      opts.onResponse({status:200,headers:{}});
+      await new Promise(resolve=>setTimeout(resolve,80));
+      assert.equal(opts.signal.aborted,false);
+      return {stopReason:'stop',content:[{type:'text',text:'ok'}],usage:{input:1,output:1,cacheRead:0,cacheWrite:0,totalTokens:2}};
+    },
+  };
+  const pi=createPi({deepseek:false,openai:false},undefined,{selection,runtime});
+  assert.equal((await pi.complete(frame.params,AbortSignal.timeout(1000))).text,'ok');
 });
 
 test('busy, cancellation, timeout and EOF drain', async t => {
@@ -426,5 +439,5 @@ test('a bridge with an image cache advertises projection features in hello',asyn
   const {call}=start(t,['--enable-deepseek','--image-cache',dir]);
   const result=(await call(hello)).result;
   assert.equal(result.protocolVersion,1);
-  assert.deepEqual(result.capabilities,['previewEdge','region']);
+  assert.deepEqual(result.capabilities,['connectionTimeoutMs','previewEdge','region']);
 });

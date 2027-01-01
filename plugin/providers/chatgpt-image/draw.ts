@@ -113,6 +113,10 @@ async function drawImage(pi:Runtime,dir:string,
         for(const item of event.response?.output??[])capture(item);
       }
     },
+  }).catch(error=>{
+    if (error instanceof BridgeError && error.usage) throw error;
+    const code=signal.aborted?'CANCELLED':error instanceof BridgeError?error.code:missing??'PROVIDER_ERROR';
+    throw new BridgeError(code,'Image request failed.',streamUsage,error instanceof BridgeError?error.transport:undefined);
   });
   const {input,output,cacheRead,cacheWrite,totalTokens}=result.usage;
   const usage=input+output+cacheRead+cacheWrite+totalTokens>0

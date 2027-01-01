@@ -17,6 +17,7 @@ import { JsonlBridge } from '../../../bridge/jsonl-bridge.js';
 export class PiProvider extends JsonlBridge {
   private prefixes?: HistoryPrefixes;
   private readonly native:boolean;
+  private readonly external:boolean;
 
   constructor(enabled: { deepseek: boolean; openai: boolean }|'pi', private readonly imageCache?: string,
       drawWorker=false, readonly proxy=readPiProxy(), private readonly environment=process.env) {
@@ -37,6 +38,7 @@ export class PiProvider extends JsonlBridge {
     }
     super({command:process.execPath,args:['--',...args],env},drawWorker);
     this.native=enabled==='pi';
+    this.external=!!environment.POT_PI_BRIDGE;
     if(enabled!=='pi') {
       if(enabled.deepseek && env.DEEPSEEK_API_KEY?.trim()) this.enabled.add('deepseek');
       if(enabled.openai && env.OPENAI_API_KEY?.trim()) this.enabled.add('openai');
@@ -66,9 +68,14 @@ export class PiProvider extends JsonlBridge {
   protected override async negotiate(method:string,params:object,signal:AbortSignal) {
     const worker=this.worker;
     if (method==='complete' && params &&
-        (('previewEdge' in params && params.previewEdge!==undefined) || ('region' in params && params.region!==undefined))) {
+        (('previewEdge' in params && params.previewEdge!==undefined) || ('region' in params && params.region!==undefined) ||
+          (this.external && 'connectionTimeoutMs' in params))) {
       const {capabilities}=await untilAborted(signal,()=>this.hello(worker));
       if (worker!==this.worker) throw new BridgeError('BRIDGE_EXIT','Bridge replaced during negotiation.');
+      if ('connectionTimeoutMs' in params && this.external && !capabilities?.includes('connectionTimeoutMs')) {
+        const {connectionTimeoutMs,...legacy}=params;
+        params=legacy;
+      }
       if ('region' in params && params.region && !capabilities?.includes('region'))
         throw new BridgeError('IMAGE_REGION_UNSUPPORTED','Update the external Pi bridge to inspect a region.');
       if ('previewEdge' in params && !capabilities?.includes('previewEdge')) {
@@ -119,7 +126,8 @@ export class PiProvider extends JsonlBridge {
       audioPlugin:request.audioPlugin,
       audioPcm:request.audioPcm?.toString('base64'),
       imageSha256: request.imageSha256, captionId, messages: compactGate(request,parts ?? [{role:'user',content}]), timeoutMs,
-      ...(!this.environment?.POT_PI_BRIDGE && {connectionTimeoutMs:this.connectionTimeoutMs}) };
+      ...(!this.external || request.connectionTimeoutMs!==undefined ?
+        {connectionTimeoutMs:this.connectionTimeoutMs} : {}) };
     return this.exchange('complete',params,signal,timeoutMs,(result,usage)=>{
       const compare = () => params.sessionId && !request.imageSha256 && !request.drawing &&
         (request.role==='main' || request.role==='interest')

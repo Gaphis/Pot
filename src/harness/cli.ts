@@ -99,7 +99,7 @@ async function run() {
     const documents=content && new SessionDocuments(downloadDocument,Date.now,content);
     let onlineSince=Date.now();
     const bot = host = new Harness(config, {
-      groupUsage:group=>meter.groupUsage(group),
+      groupUsage:group=>meter.chatGroupUsage(group),
       onlineSince:()=>onlineSince,
       taskTypes:receiveOnly ? [] : loadTaskTypes(resolve(dirname(file),'task-agents.local.json')),
       archive, models, schedules, stickers, memory: knowledge, search: knowledge,

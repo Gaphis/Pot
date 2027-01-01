@@ -35,9 +35,9 @@ async function handle(query:Query,commandId:number):Promise<Result> {
       if (manager.meter.rollDay()) manager.version++;
       if (query.version===String(manager.version)) return {kind:'unchanged'};
     } else {
-      if (query.action==='usage-stats') return {kind:'data',data:manager.meter.requestReport(query.body)};
+      if (query.action==='usage-stats') return {kind:'data',data:await manager.meter.consoleReport(query.body)};
       if (query.action==='usage-export') {
-        const text=manager.meter.requestReport(query.body,true);
+        const text=await manager.meter.consoleReport(query.body,true);
         if (typeof text!=='string') throw Error('Missing usage export.');
         return {kind:'markdown',text};
       }

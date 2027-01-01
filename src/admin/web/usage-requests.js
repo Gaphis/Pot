@@ -39,8 +39,8 @@ export function usageRequests({scopeTitle,roles,failureText,diagnosticTime}) {
       const {input,output,cacheRead,cacheWrite,totalTokens,reasoningTokens}=row.usage;
       const cache=(cacheRead??0)+(cacheWrite??0);
       tr.insertCell().textContent=number.format(input+cache);
-      tr.insertCell().textContent=cacheRead===undefined || row.usage.cacheReported===false ? '—' :
-        number.format(cacheRead)+' / '+number.format(cacheWrite??0);
+      tr.insertCell().textContent=cacheWrite>0 || (cacheRead!==undefined && row.usage.cacheReported!==false) ?
+        number.format(cacheRead??0)+' / '+number.format(cacheWrite??0) : '—';
       const out=tr.insertCell();
       out.textContent=number.format(output);
       if (reasoningTokens!==undefined) out.append(element('small','推理 '+number.format(reasoningTokens)));
@@ -68,6 +68,7 @@ export function usageRequests({scopeTitle,roles,failureText,diagnosticTime}) {
     const text=[number.format(summary.calls)+' 次请求',number.format(summary.totalTokens)+' Token',
       '失败 '+summary.failed+' · 空响应 '+summary.empty+' · 重试 '+summary.retries];
     if (report.groupCount>report.groups.length) text.push('显示用量最高的 50 / '+report.groupCount+' 组');
+    if (report.warning) text.push(report.warning);
     $('usageSummary').textContent=text.join(' · ');
     $('usageOverlap').hidden=filter.by!=='user';
     clear.hidden=filter.key===undefined;
@@ -96,7 +97,7 @@ export function usageRequests({scopeTitle,roles,failureText,diagnosticTime}) {
     $('usageApply').disabled=latest.disabled=clear.disabled=value;
     next.disabled=value || !cursor;
     previous.disabled=value || !pages.length;
-    anonymous.disabled=identified.disabled=value || !summary?.calls;
+    anonymous.disabled=identified.disabled=value || !summary?.calls || summary.calls>20000;
   }
 
   async function send(action,body) {

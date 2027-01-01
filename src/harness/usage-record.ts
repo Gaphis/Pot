@@ -6,7 +6,7 @@ import { traceId } from './usage-diagnostics.js';
 
 const shortId=z.string().regex(/^[a-f0-9]{12}$/);
 export const request=z.strictObject({
-  time:z.int().nonnegative(),durationMs:z.int().nonnegative(),turnId:traceId,
+  time:z.int().min(0).max(8640000000000000-28800000),durationMs:z.int().nonnegative(),turnId:traceId,
   role:agentRole,task:z.enum(['chat','accepted','finished','full']).optional(),
   phase:z.enum(['gate','initial','followUp','scheduled','schedule','feedback']).optional(),
   sessionTag:shortId.optional(),
@@ -23,3 +23,16 @@ export const request=z.strictObject({
   usage:usageSchema,
 });
 export type UsageRequest=z.infer<typeof request>;
+
+export function readRequest(data:unknown) {
+  if (typeof data!=='string') return;
+  try {
+    return request.safeParse(JSON.parse(data)).data;
+  } catch {
+    return;
+  }
+}
+
+export function skippedWarning(count:number) {
+  return count ? '已跳过 '+count+' 条损坏的用量记录。' : '';
+}

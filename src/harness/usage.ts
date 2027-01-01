@@ -158,8 +158,15 @@ export class UsageMeter {
     if (!this.requests) throw Error('Request history unavailable.');
     return this.requests.report(body,exporting);
   }
+  consoleReport(body:unknown,exporting=false) {
+    if (!this.requests) throw Error('Request history unavailable.');
+    return this.requests.consoleReport(body,exporting);
+  }
   groupUsage(groupId:string) {
     return this.requests?.group(groupId);
+  }
+  chatGroupUsage(groupId:string) {
+    return this.requests?.chatGroup(groupId);
   }
   async flush() {
     this.requests?.flush();

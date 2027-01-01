@@ -53,6 +53,7 @@ export const historyWindows = z.strictObject({
 
 export const configSchema = personaSchema.extend({
   botId: id,
+  qqMarkdownCards:z.boolean().default(true),
   tools: toolPolicy,
   background:taskLimits.prefault({}),
   repeat: repeatSettings,

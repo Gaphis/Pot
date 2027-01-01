@@ -21,6 +21,7 @@ export class QQConnection {
   constructor(
     private readonly link: TransportContext,
     private readonly store: QQLoginStore,
+    private readonly markdownCards=()=>true,
   ) {}
 
   get busy() {
@@ -150,6 +151,7 @@ export class QQConnection {
     let onlineAt = 0;
     let hasSavedLogin = fromStore;
     const gateway = new QQGateway(login, {
+      markdownCards:this.markdownCards,
       online: (name) => {
         if (this.gateway !== gateway) return;
         onlineAt = Date.now();

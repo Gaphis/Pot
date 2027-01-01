@@ -30,7 +30,8 @@ function fixture(t, native=false) {
     "  note(method);",
     "  const send=result=>console.log(JSON.stringify({id,result}));",
     "  const upgraded=existsSync(new URL('upgraded',import.meta.url));",
-    "  if(method==='hello'){send({protocolVersion:1,...(upgraded && {capabilities:['previewEdge','region']})});continue;}",
+    "  if(method==='hello'){send({protocolVersion:1,...(upgraded && {capabilities:['previewEdge','region','connectionTimeoutMs']})});continue;}",
+    "  if(params?.connectionTimeoutMs!==undefined)note('timeout:'+params.connectionTimeoutMs);",
     "  if(!upgraded && params && ('previewEdge' in params || 'region' in params)){console.log(JSON.stringify({id,error:{code:'INVALID_REQUEST',message:'legacy'}}));continue;}",
     "  if(params?.imageSha256)note(params.region?'crop':params.previewEdge!==undefined?'preview':'original');",
     "  if(method==='selection'){send({provider:'deepseek',model:'fixture',ready:true,images:false,search:false,reasoning:'none'});continue;}",
@@ -85,6 +86,17 @@ test('Pi skips stdout noise and stale IDs, restores a crashed child, never repla
   assert.equal((await pi.complete(request('fresh'),target)).text,'ok');
   assert.deepEqual(changes.map(x=>x[0]),[false,true]);
   assert.deepEqual(events(),['boot','complete','complete','boot','hello','complete']);
+});
+
+test('external Pi workers receive the connection timeout only when advertised',async t=>{
+  for(const upgraded of [false,true]){
+    const {pi,events,upgrade}=fixture(t);
+    if (upgraded) upgrade();
+    const ask=connectionTimeoutMs=>pi.complete({...request('ok'),connectionTimeoutMs},target);
+    await ask(600);await ask(700);
+    assert.equal(events().filter(e=>e==='hello').length,1);
+    assert.deepEqual(events().filter(e=>e.startsWith('timeout:')),upgraded?['timeout:600','timeout:700']:[]);
+  }
 });
 
 test('native Pi rechecks selection after idle death, intentional close cancels pending restart',async t=>{

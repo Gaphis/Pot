@@ -45,6 +45,7 @@ async function instance(t, extra = [], fixture = false, terminal = false, option
       "writeFileSync('bridge.pid',String(process.pid));",
       "for await(const line of createInterface({input:process.stdin})){",
       " const {id,method,params}=JSON.parse(line);",
+      " if(method==='hello'){console.log(JSON.stringify({id,result:{protocolVersion:1}}));continue;}",
       " let result=method==='selection'?{provider:'openai-codex',model:'fixture',ready:true,images:false,search:false,reasoning:'none'}:[];",
       " if(method==='complete'){",
       "   const data=JSON.parse(params.messages[0].content);",
@@ -1686,6 +1687,9 @@ test('feature settings isolate model permissions and hot reload TTS, search and 
   assert.deepEqual(JSON.parse(readFileSync(cwd+'/config/search.local.json')).searxng,{port:8400});
   const timing=await change('timing',{gateOutputRetries:2,directWindowMs:1200});
   assert.equal(timing.aggregation.directWindowMs,1200);
+  const cards=await change('qqCards',{qqMarkdownCards:false});
+  assert.equal(cards.featureSettings.qqCards.values.qqMarkdownCards,false);
+  assert.equal(JSON.parse(readFileSync(cwd+'/config/harness.json')).qqMarkdownCards,false);
   const {version,models}=search.toolSettings;
   const model=Object.keys(models)[0];
   assert.ok(models[model].current);

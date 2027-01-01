@@ -41,10 +41,11 @@ globalThis.fetch = async (url, init) => {
   const apiFailure=last.match(/pot-api-error-(retry|paid|partial|unknown)/)?.[1];
   if (apiFailure && !rejected.has(apiFailure)) {
     rejected.add(apiFailure);
-    const events=[{type:'response.created',response:{id:'fixture',output:[]}}];
+    const events=[{type:'response.created',response:{id:'fixture',output:[]}},
+      {type:'response.queued',response:{id:'fixture',output:[]}}];
     if (apiFailure==='partial') events.push({type:'response.output_text.delta',delta:'partial'});
     events.push({type:'response.failed',response:{id:'fixture',status:'failed',
-      error:{code:apiFailure==='unknown'?'invalid_request_error':'api_error',message:'private fixture error'},
+      error:{code:apiFailure==='unknown'?'invalid_request_error':'api_error',message:'private fixture error: connection closed'},
       ...(apiFailure==='paid' && {usage:{input_tokens:12,output_tokens:0,total_tokens:12,
         input_tokens_details:{cached_tokens:4}}})}});
     return new Response(events.map(event=>'data: '+JSON.stringify(event)+'\n\n').join(''),
