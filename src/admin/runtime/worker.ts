@@ -21,6 +21,7 @@ async function handle(query:Query,commandId:number):Promise<Result> {
   if (!bot || closing) return {kind:'error',status:503,error:'机器人正在重启。'};
   const {manager}=bot;
   try {
+    if (query.kind==='usage-requests') return {kind:'data',data:manager.meter.requestPage(query.before)};
     if (query.kind==='sticker') {
       const image=await manager.stickers.preview(query.scope,query.digest);
       return image ? {kind:'image',...image} : {kind:'error',status:404,error:'表情包已移除或文件校验失败。'};
@@ -34,6 +35,12 @@ async function handle(query:Query,commandId:number):Promise<Result> {
       if (manager.meter.rollDay()) manager.version++;
       if (query.version===String(manager.version)) return {kind:'unchanged'};
     } else {
+      if (query.action==='usage-stats') return {kind:'data',data:manager.meter.requestReport(query.body)};
+      if (query.action==='usage-export') {
+        const text=manager.meter.requestReport(query.body,true);
+        if (typeof text!=='string') throw Error('Missing usage export.');
+        return {kind:'markdown',text};
+      }
       if (query.action==='sticker-retained') return {kind:'data',data:manager.stickers.retained(query.body)};
       if (query.action==='sticker-list') return {kind:'data',data:manager.stickers.list(query.body)};
       if (query.action==='archive-retained') return {kind:'data',data:await manager.retainedArchives(query.body)};
@@ -126,6 +133,7 @@ process.once('SIGTERM',()=>void stop(false));
 try {
   const {openBot}=await import('./bot.js');
   bot=await openBot({
+    connecting:timeoutMs=>send({type:'connecting',timeoutMs}),
     canRestart:()=>!closing && process.connected,
     restart:()=>send({type:'restart'}),
     health:health=>send({type:'health',health}),

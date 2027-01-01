@@ -32,7 +32,7 @@ export const failureLabels:Readonly<Record<string,string>>=Object.freeze({
 });
 
 export const transportLabels:Readonly<Record<TransportFailure['kind'],string>>=Object.freeze({
-  network:'网络连接失败',overload:'服务端过载',rate_limit:'服务限流',timeout:'请求超时',
+  network:'网络连接失败',overload:'服务端过载',api_error:'API 临时错误',rate_limit:'服务限流',timeout:'请求超时',
   interrupted:'连接中断',account:'账号异常',rejected:'服务端拒绝请求',unknown:'传输异常',
 });
 

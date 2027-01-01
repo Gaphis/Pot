@@ -98,6 +98,19 @@ summary small {font-size:12px;font-weight:500;background:#eff5f1;color:#436659;p
 .usageDetail h3 small {font-weight:400;display:block;margin-top:4px}
 .usageHeader {display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:22px;color:var(--dim);font-size:13px}
 .tableWrap {overflow:auto;max-height:58vh;margin-top:14px}
+#usageRequests {margin-top:24px;padding-top:18px;border-top:1px solid var(--line)}
+#usageFilters {display:flex;gap:12px;align-items:end;flex-wrap:wrap;margin:16px 0 10px}
+#usageFilters label {display:grid;gap:5px;font-size:13px;color:var(--dim);min-width:0}
+#usageFilters input,#usageFilters select {height:40px;padding:0 10px;border:1px solid var(--line);border-radius:9px;background:white;color:var(--ink);max-width:100%}
+#usageFilters button {min-height:40px}
+#usageGroups {max-height:38vh}
+#usageGroups td:not(:first-child),#usageRequestRows td:nth-child(n+5) {text-align:right;font-variant-numeric:tabular-nums}
+#usageRequestRows td:nth-child(2) small {max-width:260px;white-space:normal;overflow-wrap:anywhere}
+#usageRequests .actions {margin-top:12px}
+@media(max-width:600px) {
+  #usageFilters label {flex:1 1 130px}
+  #usageFilters button {flex-basis:100%}
+}
 table {border-collapse:separate;border-spacing:0;width:100%;text-align:left;font-size:13px;font-variant-numeric:tabular-nums}
 td,th {padding:11px 14px;border-bottom:1px solid var(--rule);white-space:nowrap}
 th {position:sticky;top:0;background:var(--bg);font-size:12px;font-weight:550;color:var(--dim);z-index:1}

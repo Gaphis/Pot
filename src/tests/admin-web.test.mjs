@@ -726,6 +726,45 @@ test('archive search, older and latest pages, label refresh, stale results and r
   assert.equal($('archiveForm').hidden,true);
 });
 
+test('request usage pages show scoped users and paid failures with authenticated cursor navigation',async t=>{
+  page(t);
+  const urls=[],bodies=[];
+  t.mock.method(globalThis,'fetch',async (url,options)=>{
+    assert.equal(options.headers['X-Pot'],'admin');
+    urls.push(url);
+    const body=JSON.parse(options.body);
+    bodies.push(body);
+    if (url.endsWith('export')) return new Response('# 用量',{headers:{'Content-Type':'text/markdown'}});
+    const summary={calls:1,failed:1,empty:1,retries:0,input:14,cacheRead:5,output:0,totalTokens:14,cachedInput:14,durationMs:12};
+    return Response.json({items:[{time:Date.now(),durationMs:12,role:'main',provider:'fixture',model:'m',
+      phase:'initial',origin:{scope:'abc',window:'group',trigger:'batch',users:['#user']},
+      failed:true,failureCode:'EMPTY_RESPONSE',usage:{input:9,output:0,cacheRead:5,totalTokens:14}}],
+      through:55,next:body.before?undefined:27,
+      ...(!body.before && {summary,groupCount:1,groups:[{key:'abc',label:'abc',...summary}]})});
+  });
+  usagePanel({scopeTitle:()=> '测试群'});
+  await $('usageRequestLatest').onclick();
+  assert.match($('usageRequestRows').textContent,/测试群.*#user.*群聊批次.*空响应.*14/);
+  assert.match($('usageSummary').textContent,/1 次请求.*14 Token/);
+  assert.match($('usageGroups').textContent,/测试群.*35.7%/);
+  await $('usageRequestNext').onclick();
+  assert.equal($('usageRequestNext').disabled,true);
+  await $('usageRequestPrevious').onclick();
+  assert.deepEqual(bodies.map(body=>body.before),[undefined,27,undefined]);
+  await $('usageGroups').querySelector('button').onclick();
+  assert.equal(bodies.at(-1).key,'abc');
+  const downloads=[];
+  t.mock.method(URL,'createObjectURL',()=> 'blob:report');
+  t.mock.method(URL,'revokeObjectURL',()=>{});
+  const create=document.createElement.bind(document);
+  t.mock.method(document,'createElement',name=>name==='a' ? {click(){downloads.push(this.download);}} : create(name));
+  await $('usageExportAnonymous').onclick();
+  await $('usageExportIdentified').onclick();
+  assert.deepEqual(downloads,['pot-usage-anonymous.md','pot-usage-identified.md']);
+  assert.deepEqual(bodies.slice(-2).map(b=>[b.mode,b.through,b.key]),[['anonymous',55,'abc'],['identified',55,'abc']]);
+  assert.deepEqual(urls.slice(-2),['/api/usage-export','/api/usage-export']);
+});
+
 test('usage shows history prefix, voice declarations and measured token shares across periods',t=>{
   page(t);
   const render=usagePanel(createLabels());

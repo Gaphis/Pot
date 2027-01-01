@@ -57,7 +57,7 @@ function resolve(raw:unknown,models:ContentModels|undefined,plugins:readonly Con
 export class ContentRegistry {
   private readonly listeners=new Set<()=>void>();
   private readonly closing=new Set<Promise<void>>();
-  private readonly staged=new Set<()=>void>();
+  private readonly staged=new Map<()=>void,Set<Capabilities>>();
   private closed=false;
   private active:ReturnType<typeof resolve>;
   constructor(private readonly models?:ContentModels,raw:unknown=defaults,
@@ -67,6 +67,9 @@ export class ContentRegistry {
 
   private release(providers:Iterable<Capabilities>,keep:Iterable<Capabilities>=[]) {
     const retained=new Set(keep);
+    for (const candidate of this.staged.values()) {
+      for (const provider of candidate) retained.add(provider);
+    }
     for (const provider of new Set(providers)) {
       if (retained.has(provider) || !provider.close) continue;
       const work=Promise.resolve().then(()=>provider.close!()).catch(()=>{
@@ -90,7 +93,7 @@ export class ContentRegistry {
     if (!this.closed) {
       this.closed=true;
       this.listeners.clear();
-      for (const discard of this.staged) discard();
+      for (const discard of this.staged.keys()) discard();
       this.release(this.active.providers.values());
       this.active.providers.clear();
     }
@@ -126,12 +129,12 @@ export class ContentRegistry {
     const previous=this.active;
     const next=this.build(raw,previous);
     const reused=new Set(previous.providers.values());
-    const acquired=[...next.providers.values()].filter(provider=>!reused.has(provider));
+    const acquired=new Set([...next.providers.values()].filter(provider=>!reused.has(provider)));
     const discard=()=>{
       if (!this.staged.delete(discard)) return;
       this.release(acquired,this.active.providers.values());
     };
-    this.staged.add(discard);
+    this.staged.set(discard,acquired);
     const apply=()=>{
       if (this.active!==previous || !this.staged.has(discard)) {
         discard();
@@ -139,7 +142,7 @@ export class ContentRegistry {
       }
       this.staged.delete(discard);
       this.active=next;
-      for (const stale of this.staged) stale();
+      for (const stale of this.staged.keys()) stale();
       this.release(previous.providers.values(),next.providers.values());
       for (const listener of this.listeners) listener();
     };

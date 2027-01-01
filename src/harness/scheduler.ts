@@ -1,4 +1,4 @@
-import { inTurn, newTurnId } from './turn.js';
+import { currentOrigin,currentTurnId,inTurn,newTurnId,originFor,type RequestOrigin } from './turn.js';
 import { BridgeError } from '../shared/errors.js';
 import { GateOutputError, type GateIssue } from '../shared/model-diagnostics.js';
 import { maxParallelRequests,workerCeiling } from '../shared/model-contract.js';
@@ -19,6 +19,7 @@ export interface Task {
 type Run = (signal: AbortSignal) => Promise<Outcome>;
 type Prepare = (signal: AbortSignal) => Promise<void>;
 interface Entry {
+  origin:RequestOrigin;
   task: Task;
   run: Run;
   controller: AbortController;
@@ -121,12 +122,14 @@ export class Scheduler {
 
   // done always resolves with a terminal state, including cancellation before start.
   schedule(kind: Trigger, groupId: string, sourceIds: string[], run: Run,
-      {prepare,resource,captured,external,turnId=newTurnId(),memoryCheckAtCall}: {turnId?:string;memoryCheckAtCall?:boolean;prepare?:Prepare; resource?:symbol; captured?:boolean;external?:boolean} = {}) {
+      {prepare,resource,captured,external,turnId=newTurnId(),memoryCheckAtCall,origin}: {turnId?:string;memoryCheckAtCall?:boolean;prepare?:Prepare; resource?:symbol; captured?:boolean;external?:boolean;origin?:RequestOrigin} = {}) {
     if (external && (!this.external || resource)) throw new RangeError('Invalid external queue.');
     const task: Task = { turnId, id: String(++this.sequence), kind, groupId, sourceIds, state: 'queued' };
     let complete!: (task: Task) => void;
     const done = new Promise<Task>(resolve => { complete = resolve; });
-    const entry: Entry = { task, run, controller: new AbortController(), complete, resource, captured, external, memoryCheckAtCall };
+    const inherited=turnId===currentTurnId()?currentOrigin():undefined;
+    const entry: Entry = { task, run, controller: new AbortController(), complete, resource, captured, external, memoryCheckAtCall,
+      origin:origin??inherited??originFor(groupId,kind) };
     this.queues[kind].push(entry);
     if (prepare) this.prepare(entry, prepare);
     inTurn(turnId, () => this.notify(task));
@@ -149,7 +152,7 @@ export class Scheduler {
     const previous = this.preparations.get(groupId) ?? Promise.resolve();
     const done = previous.then(() => {
       controller.signal.throwIfAborted();
-      return inTurn(entry.task.turnId, () => run(controller.signal));
+      return inTurn(entry.task.turnId, () => run(controller.signal),entry.origin);
     }).catch(error => { entry.failed = {error}; }).finally(() => {
       if (entry.prepared===done) entry.prepared=undefined;
       if (this.preparations.get(groupId) === done) this.preparations.delete(groupId);
@@ -232,7 +235,7 @@ export class Scheduler {
           blocked.add(key);
           if (!entry.resource) used[slot]=used[slot]!+1;
           this.active.set(key, entry);
-          void inTurn(entry.task.turnId, () => this.execute(entry));
+          void inTurn(entry.task.turnId, () => this.execute(entry),entry.origin);
         }
       }
       if (!this.busy) {

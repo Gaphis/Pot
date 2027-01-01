@@ -61,9 +61,12 @@ async function run() {
     ? await (await import('../plugin/onebot11/index.js')).OneBot.load(values.onebot)
     : undefined;
   const bridges=values.bridges && !receiveOnly
-    ? new BridgeRegistry(bridgePlugins,resolve(dirname(resolve(file)),'bridges.local.json')) : undefined;
+    ? new BridgeRegistry(bridgePlugins,resolve(dirname(resolve(file)),'bridges.local.json'),
+      undefined,process.env,!!config.connectionRetries,()=>config.connectionTimeoutMs) : undefined;
   const pi = receiveOnly || bridges ? undefined : new PiProvider(enabled);
-  const meter = new UsageMeter();
+  // The CLI emits its own session totals. Share only the append-only request
+  // ledger with Web Control so a CLI exit cannot overwrite its aggregates.
+  const meter = new UsageMeter(undefined,undefined,resolve(dirname(file),'token-usage.local.requests.sqlite'));
   const base = values.onebot && dirname(resolve(values.onebot));
   const destinations = new Set(onebot?.destinations());
   const memoryRoot=base && resolve(base, basename(base)==='config' ? '..' : '.', 'memory');
@@ -96,16 +99,19 @@ async function run() {
     const documents=content && new SessionDocuments(downloadDocument,Date.now,content);
     let onlineSince=Date.now();
     const bot = host = new Harness(config, {
+      groupUsage:group=>meter.groupUsage(group),
       onlineSince:()=>onlineSince,
       taskTypes:receiveOnly ? [] : loadTaskTypes(resolve(dirname(file),'task-agents.local.json')),
       archive, models, schedules, stickers, memory: knowledge, search: knowledge,
       documents,canSendMedia:kind=>!!content?.sender(kind),
       messages: onebot ? new InMemoryMessages(256) : undefined,
       output: onebot && archive ? {
+        supports:(group,kind)=>onebot.supports(group,kind) && !!content?.sender('image'),
         async send(reply,signal,check) {
           const out=await prepareDelivery(content!,reply,signal,()=>check?.());
           out.guard();
-          return archive.sent(reply,await onebot.send(out.reply,signal,out.guard));
+          const receipt=await onebot.send(out.reply,signal,out.guard);
+          return reply.localReport ? receipt : archive.sent(reply,receipt);
         },
       } : {
         async send(reply) { emit({ type: 'reply', ...reply }); },
@@ -195,6 +201,7 @@ async function run() {
   } finally {
     await host?.stop();
     await content?.close();
+    await meter.close();
     const { session } = meter.snapshot();
     emit({ type: 'usage', session });
     archive?.stopMaintenance();

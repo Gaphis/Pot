@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { repeatSettings } from './repeat-settings.js';
 import { localInterest, thresholds } from './interest-policy.js';
 import { toolPolicy } from './tool-policy.js';
-import { maxParallelRequests, target } from '../shared/model-contract.js';
+import { connectionTimeout,maxParallelRequests, target } from '../shared/model-contract.js';
 import { mediaMaxHours } from '../shared/media.js';
 export type { ModelRequest,ModelProvider,ModelResult } from '../shared/bridge-contract.js';
 
@@ -90,7 +90,8 @@ export const configSchema = personaSchema.extend({
   directInterestThreshold: thresholds.shape.directInterestThreshold.default(5),
   interestGroups:localInterest.shape.byGroup,
   recentMessages: z.int().min(0).max(100), maxContextChars: z.int().min(1024).max(65536),
-  timeoutMs: z.int().min(1).max(300000),
+  timeoutMs: z.int().min(1).max(300000).default(60000),
+  connectionTimeoutMs:connectionTimeout,
   outputRetries: z.int().min(0).max(3).default(1),
   gateOutputRetries: z.int().min(0).max(3).default(3),
   connectionRetries: z.int().min(0).max(3).default(2),

@@ -17,6 +17,7 @@ export function workerLimit(drain: boolean) {
 // for the worker, plus response margin. Only Web Control can set a deadline.
 export const importTransferMs=30_000;
 export const mutationTimeoutMs=30_000;
+export const bridgeMutationTimeoutMs=310_000;
 
 export type Health = {modelReady:boolean; profile:string; provider:string; model:string};
 export type PollCursor = { version:number; usage:number };
@@ -25,11 +26,13 @@ export type Query =
   | {kind:'state'; view:StateView; version?:string; cursor?:PollCursor}
   | {kind:'sticker'; scope:string; digest:string}
   | {kind:'image'; digest:string}
+  | {kind:'usage-requests'; before?:number}
   | {kind:'post'; action:string; body:unknown; view:StateView; deadline?:number};
 
 export type Result =
   | {kind:'state'; data:Record<string,unknown>}
   | {kind:'data'; data:unknown}
+  | {kind:'markdown'; text:string}
   | {kind:'image'; mime:string; bytes:Buffer}
   | {kind:'unchanged'}
   | {kind:'error'; status:number; error:string};
@@ -71,6 +74,7 @@ export type ControlMessage =
   | {type:'stop'; drain:boolean};
 
 export type RuntimeMessage =
+  | {type:'connecting';timeoutMs:number}
   | {type:'boot'}
   | {type:'onebot'; session?:OneBotHandoff}
   | {type:'ready'|'health'; health:Health}

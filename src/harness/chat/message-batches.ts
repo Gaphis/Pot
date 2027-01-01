@@ -10,7 +10,7 @@ import type { ImagePreparation } from './image-preparation.js';
 import { maxWaiting, type HarnessPorts, type Prepare, type Turn } from '../ports.js';
 import { mentionsOnly } from '../interest-policy.js';
 import { GroupRepeater, type Pending } from '../repeat.js';
-import { currentTurnId } from '../turn.js';
+import { currentTurnId,messageOrigin,withOrigin } from '../turn.js';
 import { Scheduler, type Outcome } from '../scheduler.js';
 
 type BatchPorts = Pick<HarnessPorts, 'archive' | 'onSkip' | 'onRepeatFailure' | 'onTask' | 'gateOnly' | 'output' | 'detailReady' | 'inspect' | 'repeatImage' | 'cachedEcho' | 'stickers' | 'models'>;
@@ -314,13 +314,15 @@ export class MessageBatches {
         next=>this.dispatch(kind,groupId,work,next,true,true),undefined,turnId);
     });
     try {
-      const outcome = await this.route({
-        context: { kind, triggers, recent, canDefer }, access, repeated: (m) => this.repeated.has(m),
-        inference:active=>{reading=active;},
-        waitForMore: canDefer ? () => this.supplements.defer(kind, triggers, this.collect.bind(this)) : undefined,
-      },signal);
-      if (!signal.aborted) for (const m of triggers) this.images.describeLater(m);
-      return outcome;
+      return await withOrigin(messageOrigin(triggers,kind),async()=>{
+        const outcome = await this.route({
+          context: { kind, triggers, recent, canDefer }, access, repeated: (m) => this.repeated.has(m),
+          inference:active=>{reading=active;},
+          waitForMore: canDefer ? () => this.supplements.defer(kind, triggers, this.collect.bind(this)) : undefined,
+        },signal);
+        if (!signal.aborted) for (const m of triggers) this.images.describeLater(m);
+        return outcome;
+      });
     } finally { this.reconsider.delete(groupId); }
   }
 
@@ -370,10 +372,10 @@ export class MessageBatches {
           signal.throwIfAborted();
           if (needed.size) {
             const ids = messages.map((m) => m.id);
-            const accepted=this.images.scheduleTurn(groupId,ids,needed,()=>{
+            const accepted=withOrigin(messageOrigin(messages,kind),()=>this.images.scheduleTurn(groupId,ids,needed,()=>{
               if (this.full(groupId)) this.overloaded(groupId, ids.length);
               else this.scheduler.enqueue(kind, groupId, ids, route,undefined,currentTurnId());
-            });
+            }));
             if (!accepted) {
               this.overloaded(groupId, messages.length);
               return 'skipped';

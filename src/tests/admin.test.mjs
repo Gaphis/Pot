@@ -1,5 +1,6 @@
 import {controlFile,controlToken} from '../../bin/admin/control-auth.js';
 import {verdict} from './sticker-fixtures.mjs';
+import {comfySettings} from './comfyui-fixture.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
@@ -8,7 +9,7 @@ import { createServer, request as httpRequest } from 'node:http';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, existsSync, cpSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath,pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -131,7 +132,7 @@ async function newInstance(api,previous) {
 
 test('a broken optional drawing service and missing panel leave the authenticated API usable',async t=>{
   const {cwd,url,api,raw}=await instance(t,['--pi'],'supervisor',false,{prepare(dir){
-    writeFileSync(dir+'/config/comfyui.json',JSON.stringify({port:0,models:{}}));
+    writeFileSync(dir+'/config/comfyui.json',JSON.stringify(comfySettings(0)));
     rmSync(dir+'/bin/admin/web/pi-login.js');
   }});
   const state=await api();
@@ -141,11 +142,50 @@ test('a broken optional drawing service and missing panel leave the authenticate
   assert.equal((await fetch(new URL('/',url))).status,503);
   assert.equal((await raw('health',undefined,{Authorization:''})).status,401);
   cpSync(root+'bin/admin/web/pi-login.js',cwd+'/bin/admin/web/pi-login.js');
-  rmSync(cwd+'/config/comfyui.json');
+  writeFileSync(cwd+'/config/comfyui.json',JSON.stringify(comfySettings(8188)));
   assert.equal((await raw('restart',{})).status,202);
   await newInstance(api,state.instanceId);
-  assert.deepEqual((await api()).serviceFailures,[]);
+  const repaired=await api();
+  assert.deepEqual(repaired.serviceFailures,[]);
+  assert.deepEqual(repaired.drawings.endpoints,['demo']);
+  assert.ok(repaired.toolSettings.choices.draw.includes('comfyui.demo'));
   assert.equal((await fetch(new URL('/',url))).status,200);
+});
+
+test('incomplete manifests cannot replace the running page or its dependencies',async t=>{
+  const {url,api,raw,cwd}=await instance(t,['--pi'],'supervisor');
+  const file=cwd+'/bin/admin/web/manifest.json';
+  const files=JSON.parse(readFileSync(file,'utf8'));
+  const {ControlBuild}=await import(pathToFileURL(join(cwd,'bin/admin/runtime/control-build.js')));
+  const build=new ControlBuild();
+  const before=await api();
+  const get=name=>fetch(new URL(name,url));
+  for (const missing of ['pi-login.js','components.css','app.js','landscape.svg',null]) {
+    writeFileSync(file,JSON.stringify(missing ? files.filter(name=>name!==missing) : []));
+    assert.equal(await build.replacementReady(),false);
+    assert.equal((await raw('restart',{})).status,409);
+    const state=await api();
+    assert.equal(state.instanceId,before.instanceId);
+    assert.equal(state.siteVersion,before.siteVersion);
+    for (const name of ['/','/app.js','/pi-login.js','/components.css','/landscape.svg'])
+      assert.equal((await get(name)).status,200,name);
+  }
+  writeFileSync(file,JSON.stringify(files));
+  assert.equal((await raw('restart',{})).status,202);
+  await newInstance(api,before.instanceId);
+});
+
+test('API-only mode starts and restarts without a web directory',async t=>{
+  const {api,raw,url}=await instance(t,['--api-only'],false,false,{prepare(dir){
+    rmSync(dir+'/bin/admin/web',{recursive:true});
+  }});
+  const state=await api();
+  assert.equal(state.siteVersion,'api-only');
+  assert.equal(state.runtime.phase,'ready');
+  assert.equal((await fetch(new URL('/',url))).status,404);
+  assert.equal((await raw('health',undefined,{Authorization:''})).status,401);
+  assert.equal((await raw('restart',{})).status,202);
+  await newInstance(api,state.instanceId);
 });
 
 test('runtime cleanup is shared by concurrent callers and releases earlier resources after a failure',async()=>{
@@ -620,12 +660,13 @@ test('forward OneBot probes identity and online status, filters and receives wit
 });
 
 test('admin usage includes interest and main through the SDK with simulated DeepSeek cache hits', async t => {
-  const { api, cwd, until } = await instance(t, ['--onebot-send','--profile', 'deepseek', '--enable-deepseek'], true);
+  const { api, cwd, until,raw } = await instance(t, ['--onebot-send','--profile', 'deepseek', '--enable-deepseek'], true);
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   await once(server, 'listening');
   t.after(() => server.close());
   const connect = once(server, 'connection');
-  server.on('connection', ws => login(ws, []));
+  const deliveries=[];
+  server.on('connection', ws => login(ws, deliveries));
   await api('connect', { ...prefs, url: 'ws://127.0.0.1:' + server.address().port + '/' });
   const [ws] = await connect;
   await until(s => s.phase === 'online');
@@ -644,6 +685,26 @@ test('admin usage includes interest and main through the SDK with simulated Deep
   assert.equal(entries.live.filter(e=>e.type==='user').at(-1).turnId,turnId);
   assert.equal(entries.live.find(e=>e.decision).turnId,turnId);
   assert.deepEqual(usage.recent.map(row=>row.turnId),[turnId,turnId]);
+  assert.equal((await raw('usage-requests',undefined,{Authorization:''})).status,401);
+  const requests=(await api('usage-requests')).items;
+  assert.deepEqual(requests.map(row=>[row.role,row.usage.totalTokens,row.turnId]),[['main',9,turnId],['interest',9,turnId]]);
+  assert.equal(requests[0].origin.window,'group');
+  assert.equal(requests[0].origin.trigger,'direct');
+  assert.match(requests[0].origin.users[0],/^#[\w-]{12}$/);
+  assert.equal(requests[0].origin.scope,(await api()).dialogues[0].scope);
+  const statistics=await api('usage-stats',{by:'scope'});
+  assert.equal(statistics.summary.totalTokens,18);
+  assert.equal(statistics.groups.length,1);
+  const options={by:'scope',through:statistics.through,mode:'identified'};
+  const report=await raw('usage-export',options);
+  assert.equal(report.status,200);
+  assert.match(report.headers.get('content-type'),/^text\/markdown/);
+  assert.match(await report.text(),/ob11:88:group:22.*\| 11 \|/);
+  assert.equal((await raw('usage-export',options,{Authorization:''})).status,401);
+  assert.equal((await raw('usage-export',options,{Origin:'https://example.org'})).status,403);
+  assert.equal((await raw('usage-export',{...options,mode:'other'})).status,400);
+  const anon=await raw('usage-export',{...options,mode:'anonymous'});
+  assert.doesNotMatch(await anon.text(),/ob11:88:group:22|deepseek-flash|#[\w-]{12}/);
   assert.equal(usage.session.calls, 2);
   assert.equal(usage.session.uncached, 4);
   assert.equal(usage.session.cacheRead, 12);
@@ -654,8 +715,21 @@ test('admin usage includes interest and main through the SDK with simulated Deep
   assert.equal(usage.recent[0].model, 'deepseek-flash');
   assert.equal(usage.recent[0].role, 'main');
   assert.equal((await api('clear', { channel:'log' })).usage.all.totalTokens, 18);
+  const command={message:[{type:'text',data:{text:'/usage'}}]};
+  ws.send(event(23,command));
+  const after=await until(s=>s.counts.sent===2);
+  assert.equal(after.usage.session.calls,2);
+  const sent=deliveries.filter(f=>f.action==='send_group_msg').at(-1).params.message;
+  assert.equal(sent.at(-1).type,'image');
+  assert.match(sent.at(-1).data.file,/^base64:\/\/iVBOR/);
+  ws.send(event(24,{user_id:88,message:sent}));
+  ws.send(event(25,{user_id:88,...command}));
+  ws.send(event(23,command));
+  await delay(100);
+  assert.equal((await api()).counts.sent,2);
+  assert.equal((await api('usage-stats',{})).summary.calls,2);
   ws.send(event(22,{message:[{type:'text',data:{text:'stop batch'}}]}));
-  await until(s => s.counts.received === 3);
+  await until(s => s.counts.received === 4);
   await api('send-mode', { enabled:false });
   assert.equal((await api('send-mode', { enabled:true })).usage.session.calls, 2);
   await api('disconnect',{});

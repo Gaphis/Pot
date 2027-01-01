@@ -45,6 +45,7 @@ async function complete(id: string, params: Completion | DrawParams | WebFetchTa
   const timer = setTimeout(() => controller.abort(new BridgeError('TIMEOUT','Deadline exceeded.',undefined,
     interruptedTransport('timeout'))), timeoutMs);
   let next = 0;
+  let usage:TokenUsage|undefined;
   const progress = () => {
     if (capacity === 1 || controller.signal.aborted || Date.now() < next) return;
     next = Date.now() + 1000;
@@ -56,12 +57,13 @@ async function complete(id: string, params: Completion | DrawParams | WebFetchTa
       ? await searchWeb(params.query,controller.signal,native,enabled.deepseek?'deepseek':undefined)
       : 'prompt' in params ? await drawImage(native!,values['image-cache']!,params,controller.signal)
       : await pi.complete(params, controller.signal, params.role==='web' ? progress : undefined);
+    usage='usage' in result ? result.usage : undefined;
     controller.signal.throwIfAborted();
     await send(id, { result });
   } catch (err) {
     const failure = controller.signal.aborted ? controller.signal.reason : err;
     if (failure instanceof BridgeError)
-      await fail(id,failure.code,failure.message,err instanceof BridgeError ? err.usage : undefined,
+      await fail(id,failure.code,failure.message,err instanceof BridgeError ? err.usage??usage : usage,
         err instanceof BridgeError ? err.transport ?? failure.transport : failure.transport);
     else await fail(id, 'PROVIDER_ERROR', 'Pi request failed.');
   } finally {

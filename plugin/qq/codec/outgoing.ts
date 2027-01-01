@@ -71,6 +71,7 @@ export async function encodeContent(reply:Reply,io:EncoderContext):Promise<{body
   io.check();
   const plan=planContent(reply,io.member);
   if (plan.type==='text') return {body:{msg_type:0,content:plan.content}};
+  if (plan.type==='card') return {body:{msg_type:2,markdown:{content:plan.content}}};
   if (plan.type==='markdown') {
     const signal=AbortSignal.any([io.signal,AbortSignal.timeout(60000)]);
     const check=()=>{io.check();signal.throwIfAborted();};

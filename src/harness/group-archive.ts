@@ -663,7 +663,7 @@ export class GroupArchive {
     const media: Media[] = [];
     const text: string[] = [];
     for (const [i, segment] of reply.segments.entries()) {
-      if (segment.type==='text' || segment.type==='face' || segment.type==='mention') text.push(inlineText(segment)!);
+      if (segment.type==='text' || segment.type==='face' || segment.type==='mention' || segment.type==='card') text.push(inlineText(segment)!);
       else if (segment.type === 'image' || segment.type === 'voice' || segment.type==='document') media.push({
         kind:segment.type === 'voice' ? 'audio' : segment.type==='document' ? 'file' : 'image',
         id:String(i), sha256:createHash('sha256').update(segment.data).digest('hex'),

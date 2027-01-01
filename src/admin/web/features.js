@@ -45,7 +45,8 @@ const editors={
   timing:['消息窗口与重试','更改应用于后续的消息窗口和模型请求。',{
     directWindowMs:['同人补充窗口（毫秒）',0,60000],maxDirectWaitMs:['补充最长等待（毫秒）',1,60000],
     windowMs:['群消息静默时间（毫秒）',1,60000],maxWaitMs:['群消息最长等待（毫秒）',1,300000],
-    maxBatch:['每批消息数',1,64],timeoutMs:['模型超时（毫秒）',1,300000],
+    maxBatch:['每批消息数',1,64],timeoutMs:['模型请求超时（毫秒）',1,300000],
+    connectionTimeoutMs:['连接与首响应超时（毫秒）',1,300000],
     gateOutputRetries:['门控校验重试',0,3],outputRetries:['其他输出重试',0,3],connectionRetries:['连接重试',0,3],
   }],
   history:['历史窗口','旁观原文最多 8 条。指定的引用链单独保留，不受旁观时长限制。',{

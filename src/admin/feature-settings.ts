@@ -18,7 +18,7 @@ const speech=z.strictObject({
 const search=z.strictObject({enabled:z.boolean(),port});
 const drawing=configSchema.shape.drawing.unwrap();
 const timing=configSchema.pick({directWindowMs:true,maxDirectWaitMs:true,windowMs:true,maxWaitMs:true,maxBatch:true,
-  timeoutMs:true,gateOutputRetries:true,outputRetries:true,connectionRetries:true});
+  timeoutMs:true,connectionTimeoutMs:true,gateOutputRetries:true,outputRetries:true,connectionRetries:true});
 const history=historyWindows.extend({ambientMinutes:configSchema.shape.ambientMinutes});
 const originals=z.strictObject({maxMiB:z.int().min(32).max(4096),hours:z.int().min(1).max(168)});
 type Data=Record<string,unknown>;

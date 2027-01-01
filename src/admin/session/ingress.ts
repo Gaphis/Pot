@@ -70,7 +70,7 @@ export class MessageIngress {
           return events.record('live','note',label+' · 未识别或格式不支持，已忽略');
         }
         const title = label + ' · /' + command.name;
-        const local = ['tool','status','help','tasks'].includes(command.name) ||
+        const local = ['tool','status','help','tasks','usage'].includes(command.name) ||
           (command.name==='draw' && /^(?:result$|auth(?:\s|$))/i.test(command.argument));
         if (!policy.replyGranted(message.groupId))
           return events.record('live', 'note', title + ' · 未授权回复，已跳过');

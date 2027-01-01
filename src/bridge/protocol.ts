@@ -2,7 +2,7 @@ import { imageRegion, previewEdge } from '../shared/vision-input.js';
 import { z } from 'zod';
 import { webQuery, webFetchTask } from '../shared/web-contract.js';
 import { toolSpecs,taskStep } from '../shared/tool-contract.js';
-import { agentRole, maxFrameBytes, maxImageBatch, modelSchema, provider } from '../shared/model-contract.js';
+import { agentRole, connectionTimeout, maxFrameBytes, maxImageBatch, modelSchema, provider } from '../shared/model-contract.js';
 export * from '../shared/model-contract.js';
 // Legacy wire names for the independently distributed Pi worker.
 export { bridgeSelection as piSelection, targetFor as piTargetFor, type BridgeSelection as PiSelection } from '../shared/model-contract.js';
@@ -40,7 +40,8 @@ const completion = modelSchema.extend({
     role: z.enum(['user', 'assistant']),
     content: z.string().min(1).max(maxFrameBytes),
   })).min(1).max(128),
-  timeoutMs: z.int().min(1).max(300000).default(30000),
+  timeoutMs: z.int().min(1).max(300000).default(60000),
+  connectionTimeoutMs:connectionTimeout.optional(),
 }).refine(p=>p.previewEdge===undefined || (p.role==='vision' && typeof p.imageSha256==='string' && !p.captionId))
 .refine(p=>!p.region || (p.role==='detail' && typeof p.imageSha256==='string' && !p.captionId))
 .refine(p=>p.role==='task' ?

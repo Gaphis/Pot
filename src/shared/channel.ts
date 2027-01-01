@@ -137,6 +137,7 @@ export type Message = z.infer<typeof messageSchema>;
 export type Segment =
   | import('./documents.js').DocumentSegment
   | { type: 'text'; text: string }
+  | { type:'card'; format:'markdown'; content:string; text:string }
   | { type: 'mention'; target: 'sender'|'mentioned' }
   | { type: 'face'; id: number }
   | { type: 'asset'; asset: AssetRef }
@@ -146,6 +147,8 @@ export interface PreparedMedia {
   retryImage?:(data:Buffer,signal:AbortSignal)=>Promise<Buffer|undefined>;
 }
 export type Reply = {
+  /** Local statistics, separate from chat history and model review. */
+  localReport?:true;
   /** Set by the host after encoding. Omitted for raw transport calls. */
   preparedMedia?:PreparedMedia;
   groupId: string;
@@ -165,5 +168,6 @@ export interface Delivery { id:string; reference?:string; voiceFallback?:true; m
 // receive only the repeatable check, including after uploads/token refresh.
 export interface OutputAdapter {
   readonly groupActivities?:boolean;
+  supports?(groupId:string,kind:'card'|'image'):boolean;
   send(reply:Reply,signal:AbortSignal,check?:()=>void,commit?:()=>void):Promise<void|Delivery>;
 }

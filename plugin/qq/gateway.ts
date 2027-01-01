@@ -99,6 +99,9 @@ function connectSocket(value: string) {
 }
 
 export class QQGateway implements OutputAdapter {
+  supports(_groupId:string,kind:'card'|'image') {
+    return kind==='card' || kind==='image';
+  }
   private readonly abort = new AbortController();
   private socket?: WebSocket;
   private heartbeat?: NodeJS.Timeout;

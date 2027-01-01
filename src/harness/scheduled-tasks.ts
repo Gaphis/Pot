@@ -1,7 +1,8 @@
 import { watchConfig } from './tools/watch.js';
 import { containsCredentials } from '../shared/sensitive-text.js';
 import { InputError } from '../shared/errors.js';
-import { currentTurnId,inTurn, newTurnId } from './turn.js';
+import { currentTurnId,inTurn,newTurnId,originFor } from './turn.js';
+import { idFor } from './member-id.js';
 import { sourceKey } from '../shared/storage.js';
 import { openDatabase } from './sqlite.js';
 import {createHash,randomBytes} from 'node:crypto';
@@ -528,7 +529,8 @@ export class ScheduledTasks {
         // The timer inherits the context of whoever last rearmed it.
         // Each firing owns a new trace, even for a text-only reminder.
         const runner=this.runner;
-        const done=inTurn(newTurnId(),()=>this.run(job,controller.signal,runner,when,row.retry_count)).finally(()=>{
+        const origin=originFor(groupId,'scheduled',row.owner==='console'?[]:[idFor(row.owner)]);
+        const done=inTurn(newTurnId(),()=>this.run(job,controller.signal,runner,when,row.retry_count),origin).finally(()=>{
           this.running.delete(row.id);
           this.arm();
         });
@@ -554,7 +556,7 @@ export class ScheduledTasks {
       status=signal.aborted?'cancelled':error instanceof BridgeError && /^[A-Z][A-Z0-9_]{0,63}$/.test(error.code)?error.code:'failed';
       const detail=error instanceof BridgeError ? error.transport : undefined;
       const modelFailure=job.kind==='agent' && (status==='NETWORK_ERROR' || status==='PROVIDER_ERROR') &&
-        !!detail?.retryable && ['network','overload','rate_limit','timeout'].includes(detail.kind);
+        !!detail?.retryable && ['network','overload','api_error','rate_limit','timeout'].includes(detail.kind);
       retryable=!startedEffect && attempt<2 &&
         (signal.aborted ? signal.reason===recovering : transient.has(status) || modelFailure);
       retryMs=Math.max(retryMs,detail?.retryAfterMs ?? 0);

@@ -285,7 +285,7 @@ export function encode(config: Settings, reply: Reply,route?:MentionRoute,omitRe
   const mentions=reply.segments.filter(s=>s.type==='mention');
   const group = kind === 'group';
   if ((!text.trim() && !images.length && !voice && !mentions.length) ||
-      reply.segments.some(s=>s.type==='asset'||s.type==='face') ||
+      reply.segments.some(s=>s.type==='asset'||s.type==='face'||s.type==='card') ||
       mentions.some(s=>!group || !route?.[s.target]) ||
       voice && (voices.length!==1 || reply.segments.length!==1 || !voice.data.length || voice.data.length>maxVoiceBytes)) {
     throw new Error('Expected supported OneBot segments');

@@ -22,6 +22,8 @@ interface DeliveryOptions {
 export function sessionDelivery(options:DeliveryOptions):OutputAdapter {
   const {adapter,canReply,archive,media,events,official,managed}=options;
   return {
+    supports:(group,kind)=>!!adapter()?.supports?.(group,kind) &&
+      (kind!=='image' || !options.content || !!options.content.sender('image')),
     async send(reply,signal,recheck) {
       const transport = adapter();
       if (!transport || signal.aborted || !canReply(reply.groupId))
@@ -52,9 +54,9 @@ export function sessionDelivery(options:DeliveryOptions):OutputAdapter {
         recheck?.();
         delivered = await transport.send(reply,signal,recheck);
       }
-      const receipt = adapter() === transport
+      const receipt = !reply.localReport && adapter() === transport
         ? archive.sent(reply, delivered) : delivered;
-      if (official && receipt?.reference && !receipt.modelHidden && !signal.aborted && adapter()===transport) {
+      if (!reply.localReport && official && receipt?.reference && !receipt.modelHidden && !signal.aborted && adapter()===transport) {
         await media.remember(reply, receipt, () => !signal.aborted && adapter()===transport && canReply(reply.groupId));
       }
       events.counts.sent++;

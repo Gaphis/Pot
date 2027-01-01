@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { checkConsole, launcher, port, values } from './launch.js';
 import { PiSession } from './pi-session.js';
 import { BotSupervisor } from './runtime/supervisor.js';
-import { importTransferMs, mutationTimeoutMs, Unavailable, type Result } from './runtime/ipc.js';
+import { bridgeMutationTimeoutMs,importTransferMs, mutationTimeoutMs, Unavailable, type Result } from './runtime/ipc.js';
 
 // Keep the launch environment out of snapshots and all browser requests.
 const launchEnv={...process.env};
@@ -22,7 +22,7 @@ let stopping=false;
 let validating=false;
 let announced=false;
 let upgradeWarning=0;
-const build=new ControlBuild();
+const build=new ControlBuild(values['api-only']);
 const runtime=new BotSupervisor(launchEnv,process.argv.slice(2),()=>{
   if (announced) return;
   announced=true;
@@ -41,6 +41,7 @@ const server = createServer({ requestTimeout: importTransferMs, headersTimeout: 
   if (host !== authority && host !== authority.replace('127.0.0.1', 'localhost')) return json(403, {});
   if (req.headers.origin && req.headers.origin !== 'http://' + host) return json(403, {});
   const path = req.url ?? '';
+  if (path==='/' && req.method==='GET' && values['api-only']) return json(404,{error:'当前仅启用管理 API。'});
   if (path==='/' && req.method==='GET' && build.site.version==='unavailable')
     return json(503,{error:'管理台页面资源不完整，请检查构建产物。'});
   const asset = build.site.assets.get(path);
@@ -68,6 +69,10 @@ const server = createServer({ requestTimeout: importTransferMs, headersTimeout: 
     switch(result.kind) {
       case 'state': return json(200,{...result.data,...control()});
       case 'data': return json(200,result.data);
+      case 'markdown':
+        res.writeHead(200,{'Content-Type':'text/markdown; charset=utf-8',
+          'Content-Disposition':'attachment; filename="pot-usage.md"'});
+        return res.end(result.text);
       case 'image':
         res.writeHead(200,{'Content-Type':result.mime,'Content-Length':result.bytes.length});
         return res.end(result.bytes);
@@ -91,6 +96,12 @@ const server = createServer({ requestTimeout: importTransferMs, headersTimeout: 
       return respond(await runtime.request({
         kind:'state',view,version:same && typeof version==='string' ? version : undefined,cursor,
       }));
+    }
+    const requests=/^\/api\/usage-requests(?:\?before=([1-9]\d{0,15}))?$/.exec(path);
+    if (requests && req.method==='GET') {
+      const before=requests[1]===undefined ? undefined : Number(requests[1]);
+      if (before!==undefined && !Number.isSafeInteger(before)) return json(400,{error:'无效的请求记录位置。'});
+      return respond(await runtime.request({kind:'usage-requests',before}));
     }
     const sticker=/^\/api\/stickers\/(global|[a-f0-9]{64})\/([a-f0-9]{64})$/.exec(path);
     if (sticker && req.method==='GET')
@@ -174,7 +185,8 @@ const server = createServer({ requestTimeout: importTransferMs, headersTimeout: 
       return json(202,{restarting:true,instanceId});
     }
     if (!admitted) throw new Unavailable();
-    const deadline=importing || path==='/api/bridge-settings' ? Date.now()+mutationTimeoutMs-2000 : undefined;
+    const timeout=importing ? mutationTimeoutMs : path==='/api/bridge-settings' ? bridgeMutationTimeoutMs : undefined;
+    const deadline=timeout ? Date.now()+timeout-2000 : undefined;
     const result=await runtime.request({kind:'post',action:path.slice(5),body,view,deadline});
     if (result.kind==='state' && path==='/api/clear' && body?.channel==='log') runtime.clearLog();
     return respond(result);

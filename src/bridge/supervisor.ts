@@ -1,5 +1,5 @@
 import { BridgeError, transportFailure, usageSchema, type TokenUsage } from '../shared/errors.js';
-import { maxBridgeRequests, maxFrameBytes } from '../shared/model-contract.js';
+import { defaultConnectionTimeoutMs,maxBridgeRequests, maxFrameBytes } from '../shared/model-contract.js';
 import { untilAborted } from '../shared/abort.js';
 import { jsonlTransport, handshakeSchema, type Frame, type ProcessSpec } from './transport/jsonl.js';
 
@@ -7,6 +7,7 @@ type Worker=ReturnType<typeof jsonlTransport>;
 
 export abstract class BridgeSupervisor<Selection> {
   protected worker:Worker;
+  protected connectionTimeoutMs=defaultConnectionTimeoutMs;
   private readonly workers = new Set<Worker>();
   private warming?: Promise<void>;
   private retry?: NodeJS.Timeout;
@@ -89,7 +90,8 @@ export abstract class BridgeSupervisor<Selection> {
   // Some portable installations run a separately upgraded bridge. Share a
   // single probe per process, never a result from its predecessor.
   protected hello(worker:Worker) {
-    return worker.hello ??= this.exchange('hello',undefined,AbortSignal.timeout(12000),12000,
+    const timeout=this.connectionTimeoutMs;
+    return worker.hello ??= this.exchange('hello',undefined,AbortSignal.timeout(timeout),timeout,
       data=>handshakeSchema.parse(data)).catch(error=>{
         worker.hello=undefined;
         throw error;
@@ -158,7 +160,13 @@ export abstract class BridgeSupervisor<Selection> {
         throw new BridgeError(frame.error.code,frame.error.message,usage,transport);
       }
       if (!frame.result) throw new BridgeError('PROTOCOL_ERROR','Missing bridge result.');
-      return decode(frame.result,usage);
+      try {
+        return decode(frame.result,usage);
+      } catch (error) {
+        if (!usage || (error instanceof BridgeError && error.usage)) throw error;
+        if (error instanceof BridgeError) throw new BridgeError(error.code,error.message,usage,error.transport);
+        throw new BridgeError('PROTOCOL_ERROR','Invalid bridge result.',usage);
+      }
     } finally {
       pending.delete(id);
       if (worker.draining && !pending.size) child.kill('SIGKILL');

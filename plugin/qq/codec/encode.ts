@@ -11,6 +11,11 @@ export function planContent(reply:Reply, member:(target:'sender'|'mentioned')=>s
   const parts=reply.segments;
   if (!parts.length || parts.length>128) throw invalid();
   const first=parts[0]!;
+  if (first.type==='card') {
+    if (parts.length!==1 || first.format!=='markdown' || !first.content.trim() ||
+        Buffer.byteLength(first.content)>4096) throw invalid();
+    return first;
+  }
   if (first.type==='document') {
     if (parts.length!==1 || reply.proactive || !validDocument(first)) throw invalid();
     return first;

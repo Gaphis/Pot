@@ -20,7 +20,8 @@ export function createClient(render) {
     const n = ++requestNo;
     const view = currentView();
     // Include both the HTTP upload and worker budgets for large imports.
-    const timeout = action === 'sticker-import' ? 70_000 : ['bridge-settings','sticker-clear-retained'].includes(action) ? 35_000 : 10_000;
+    const timeout = action === 'bridge-settings' ? 325_000 : action === 'sticker-import' ? 70_000 :
+      action === 'sticker-clear-retained' ? 35_000 : 10_000;
     const options = { headers: {}, signal: AbortSignal.timeout(timeout) };
     if (view!=='full') options.headers['X-Pot-View'] = view;
     if (body) {

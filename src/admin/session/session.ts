@@ -35,6 +35,7 @@ import { SpeechInput } from './speech.js';
 import { SessionMedia } from './media.js';
 
 interface SessionOptions {
+  groupUsage?:HarnessPorts['groupUsage'];
   config: Config;
   memoryRoot: string;
   models: ModelRouter;
@@ -259,6 +260,7 @@ export class ChatSession {
         garbled:'出站检查已拦截 · 乱码', unavailable:'出站检查不可用 · 已按设置放行',
       }[code]);
     const host: Harness = new Harness(config, {
+      groupUsage:this.options.groupUsage,
       archive: this.archive,
       activities:adapter.groupActivities?this.activities:undefined,
       archivedImages: images?.archivedImages.bind(images),

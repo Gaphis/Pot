@@ -149,7 +149,7 @@ export class ModelBindings {
     else if (code==='RATE_LIMITED') {
       retryInMs=rateLimitDelay(transport);
       modelScoped=!!model;
-    } else if (transport?.retryable && transport.kind==='overload') {
+    } else if (transport?.retryable && (transport.kind==='overload' || transport.kind==='api_error')) {
       retryInMs=Math.max(10_000,transport.retryAfterMs ?? 0);
       modelScoped=!!model;
     } else if ((role==='main' || role==='interest') &&

@@ -7,7 +7,7 @@ import type { Message, Segment } from './contracts.js';
 import type { ModelExecutor } from './models/executor.js';
 import type {SchedulePort} from './ports.js';
 
-export type CommandName = 'model' | 'status' | 'help' | 'draw' | 'update' | 'tasks' | 'tool';
+export type CommandName = 'model' | 'status' | 'help' | 'draw' | 'update' | 'tasks' | 'tool' | 'usage';
 export interface Command { name:CommandName; argument:string }
 export interface PersonalityPermit {
   valid():boolean;
@@ -68,7 +68,7 @@ export function routeCommand(message:CommandInput):Command|'ignored'|undefined {
   }
   if (!text.startsWith('/')) return;
   if (!executable) return 'ignored';
-  const slash=/^\/(model|status|help|draw|update|tasks|tool)(?:\s+([\s\S]*))?$/i.exec(text);
+  const slash=/^\/(model|status|help|draw|update|tasks|tool|usage)(?:\s+([\s\S]*))?$/i.exec(text);
   return slash ? {name:slash[1]!.toLowerCase() as CommandName, argument:slash[2]?.trim() ?? ''} : 'ignored';
 }
 
@@ -81,6 +81,7 @@ interface CommandContext {
   models:Pick<ModelExecutor,'ready'|'availableModels'>;
   onlineSince:number;
   toolStatus?:()=>string;
+  usage?:()=>Promise<Segment[]>;
   drawingConfigured:boolean;
   drawingHelp?:string;
   endpoints:string[];
@@ -108,6 +109,7 @@ export async function executeCommand(command:Command, message:Message, ctx:Comma
     return reply(name==='model'?'用 /model 查看当前模型。聊天指令不能切换模型。':'用法 /'+name);
   }
   switch(name) {
+    case 'usage': return ctx.usage?.() ?? reply('当前没有可查询的群用量记录。');
     case 'model': {
       const {current,names}=await ctx.models.availableModels(signal);
       return reply(['模型列表：',...names.map(id=>id===current?id+' √':id)].join('\n'));
@@ -120,7 +122,7 @@ export async function executeCommand(command:Command, message:Message, ctx:Comma
       return reply('在线时长 '+duration+'\n状态 '+(ctx.models.ready?'可用':'不可用'));
     }
     case 'help':
-      return reply('/model 查看模型列表\n/status 查看在线时长和可用状态\n/tool 查看当前会话的能力和状态\n/draw 提示词（引用一张图可改图）\n/draw #模型 宽x高 提示词（需注册）'+
+      return reply('/model 查看模型列表\n/status 查看在线时长和可用状态\n/tool 查看当前会话的能力和状态\n/usage 查看本群 Token 用量\n/draw 提示词（引用一张图可改图）\n/draw #模型 宽x高 提示词（需注册）'+
         (ctx.drawingHelp??'')+
         '\n/draw result 领取本会话未确认送达的成图（最多保留一小时）'+
         '\n/draw auth Token 注册绘图权限'+(ctx.endpoints.length?'\n指定模型 '+ctx.endpoints.join('、'):'')+(ctx.drawingConfigured?'':'\n绘图服务未配置')+

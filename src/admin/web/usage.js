@@ -1,4 +1,5 @@
 import { $, element, stamp, number } from './dom.js';
+import { usageRequests } from './usage-requests.js';
 
 export function usagePanel({ scopeTitle }) {
   let state;
@@ -21,7 +22,7 @@ export function usagePanel({ scopeTitle }) {
     rag: '检索',
     memory: '记忆',
   };
-  const failureKinds={network:'网络',overload:'过载',rate_limit:'限流',timeout:'超时',interrupted:'中断',
+  const failureKinds={network:'网络',overload:'过载',api_error:'API 临时错误',rate_limit:'限流',timeout:'超时',interrupted:'中断',
     account:'账号',rejected:'拒绝',unknown:'传输'};
   const failureCodes={AUTH_FAILED:'认证失败',INSUFFICIENT_BALANCE:'余额不足',NO_KEY:'凭据未配置',UNKNOWN_MODEL:'模型不可用',
     RATE_LIMITED:'限流',NETWORK_ERROR:'网络错误',TIMEOUT:'超时',
@@ -56,6 +57,7 @@ export function usagePanel({ scopeTitle }) {
   }
   const diagnosticTime=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit',
     hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});
+  const reports=usageRequests({scopeTitle,roles,failureText,diagnosticTime});
   function showDiagnostics(rows) {
     $('modelDiagnostics').hidden=!rows.length;
     $('diagnosticCount').textContent='最近 '+rows.length+' 条 · 北京时间';
@@ -322,6 +324,7 @@ export function usagePanel({ scopeTitle }) {
 
   return (data) => {
     state = data;
+    reports(data);
     showUsage();
   };
 }

@@ -307,6 +307,42 @@
         <h3>会话上下文 <small id="gateLimit"></small></h3>
         <div class="tableWrap" id="gateTable"></div>
       </div>
+      <details id="usageRequests" open>
+        <summary>请求统计与明细</summary>
+        <form id="usageFilters">
+          <label>起始日期<input id="usageFrom" type="date"></label>
+          <label>结束日期<input id="usageTo" type="date"></label>
+          <label>分组<select id="usageBy">
+            <option value="scope">会话窗口</option><option value="user">触发用户</option>
+            <option value="role">模型角色</option><option value="trigger">触发类型</option>
+            <option value="model">模型</option><option value="day">日期</option>
+          </select></label>
+          <label>结果<select id="usageResult">
+            <option value="all">全部</option><option value="success">成功</option><option value="failed">失败</option>
+            <option value="empty">空响应</option><option value="retry">重试</option>
+          </select></label>
+          <button class="primary" type="submit" id="usageApply">查询</button>
+        </form>
+        <p class="hint">按北京时间统计有用量的请求，日期留空时不限范围。选择分组可查看对应明细。</p>
+        <div class="usageHeader">
+          <span id="usageSummary" role="status"></span>
+          <button id="usageClearGroup" type="button" hidden>取消分组筛选</button>
+        </div>
+        <div class="tableWrap" id="usageGroups"></div>
+        <p class="hint" id="usageOverlap" hidden>多人参与的请求分别计入每位成员，总计只计算一次。</p>
+        <div class="actions">
+          <button type="button" id="usageExportAnonymous" class="outline" disabled>导出匿名 MD</button>
+          <button type="button" id="usageExportIdentified" class="outline" disabled>导出非匿名 MD</button>
+        </div>
+        <p class="hint">导出当前筛选范围内全部记录。非匿名文件包含可用的原始会话和用户 ID，旧记录沿用短 ID。</p>
+        <h3>逐次请求用量</h3>
+        <div class="tableWrap" id="usageRequestRows"></div>
+        <div class="actions">
+          <button type="button" id="usageRequestLatest">最新记录</button>
+          <button type="button" id="usageRequestPrevious" disabled>上一页</button>
+          <button type="button" id="usageRequestNext" disabled>下一页</button>
+        </div>
+      </details>
       <details id="modelDiagnostics" hidden>
         <summary>失败与用量缺失 <small id="diagnosticCount"></small></summary>
         <p class="hint">跨重启保留最近 7 天的 100 条异常记录。每行对应一次尝试，失败和未返回用量可能同时发生。记录随机轮次号、角色、时间、耗时和错误分类，不含消息正文。</p>

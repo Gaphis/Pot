@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto';
-import { execFile } from 'node:child_process';
+import { execFile,execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const controlFiles=['../server.js','../control-auth.js','../launch.js','../pi-session.js','../process-tree.js','../../plugin/bridge/pi/network.js',
   '../../plugin/bridge/pi/pi-session.js','../../plugin/bridge/pi/environment.js','../../shared/bridge-env.js',
-  './control-build.js','./supervisor.js','./ipc.js'];
+  './control-build.js','./check-modules.js','./supervisor.js','./ipc.js'];
 const replacementFiles=[...controlFiles,'./worker.js','./bot.js','./cleanup.js'];
 
 const run=promisify(execFile);
@@ -24,10 +24,10 @@ function controlVersion(files=controlFiles) {
 }
 
 const types=new Map([['html','text/html'],['css','text/css'],['svg','image/svg+xml'],['js','text/javascript']]);
-function readSite() {
+export function readSite(previous?:string) {
   const assets = new Map<string, { mime: string; content: Buffer }>();
   const files=JSON.parse(readFileSync(new URL('../web/manifest.json',import.meta.url),'utf8'));
-  if (!Array.isArray(files) || new Set(files).size!==files.length || (files.length && !files.includes('index.html')))
+  if (!Array.isArray(files) || new Set(files).size!==files.length || !files.includes('index.html'))
     throw Error('Invalid web manifest.');
   for (const filename of files) {
     if (typeof filename!=='string' || !/^[a-zA-Z0-9_-]+\.(html|css|js|svg)$/.test(filename))
@@ -39,7 +39,15 @@ function readSite() {
   }
   const hash=createHash('sha256');
   for (const [path,asset] of assets) hash.update(path).update(asset.content);
-  return {assets,version:hash.digest('hex')};
+  const version=hash.digest('hex');
+  if (version!==previous) {
+    const sources=Object.fromEntries([...assets].map(([path,asset])=>
+      [path,asset.mime==='image/svg+xml'?'':asset.content.toString('utf8')]));
+    execFileSync(process.execPath,[
+      '--experimental-vm-modules',fileURLToPath(new URL('./check-modules.js',import.meta.url)),'--site',
+    ],{input:JSON.stringify(sources),timeout:8000,windowsHide:true,env:controlEnvironment(),stdio:['pipe','ignore','pipe']});
+  }
+  return {assets,version};
 }
 
 // Load a complete web bundle or keep serving the previous one. Parent code
@@ -48,7 +56,11 @@ export class ControlBuild {
   private readonly version=controlVersion();
   site:ReturnType<typeof readSite>;
 
-  constructor() {
+  constructor(private readonly apiOnly=false) {
+    if (apiOnly) {
+      this.site={assets:new Map(),version:'api-only'};
+      return;
+    }
     try {
       this.site=readSite();
     } catch {
@@ -63,7 +75,7 @@ export class ControlBuild {
       if (this.version!==controlVersion()) return false;
     } catch { return false; }
     try {
-      this.site=readSite();
+      if (!this.apiOnly) this.site=readSite(this.site.version);
       return true;
     } catch {
       // An incomplete first deployment has no previous bundle to protect.
@@ -74,14 +86,14 @@ export class ControlBuild {
   async replacementReady() {
     try {
       const revision=controlVersion(replacementFiles);
-      const site=readSite().version;
+      const site=this.apiOnly ? this.site.version : readSite(this.site.version).version;
       const signal=AbortSignal.timeout(8000);
       const paths=replacementFiles.map(path=>fileURLToPath(new URL(path,import.meta.url)));
       await run(process.execPath,[
         '--experimental-vm-modules',fileURLToPath(new URL('./check-modules.js',import.meta.url)),...paths,
       ],{signal,windowsHide:true,env:controlEnvironment()});
       // A second build during validation invalidates this handover.
-      return revision===controlVersion(replacementFiles) && site===readSite().version;
+      return revision===controlVersion(replacementFiles) && (this.apiOnly || site===readSite(site).version);
     } catch { return false; }
   }
 }

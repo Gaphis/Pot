@@ -21,7 +21,7 @@ function run(argv, env, probe = false) {
 
 async function start() {
   if (command === '-h' || command === '--help') {
-    for (const example of ['[--port 8787]', 'restart [--port 8787]', 'auth login openai-codex',
+    for (const example of ['[--port 8787] [--api-only]', 'restart [--port 8787]', 'auth login openai-codex',
       'auth check --provider openai-codex', 'pi   # 在 Pi 中用 /model 选择模型'])
       console.log(launcher + ' ' + example);
     if (process.platform === 'win32') console.log('PowerShell 也可使用 .\\start.ps1，参数相同。');

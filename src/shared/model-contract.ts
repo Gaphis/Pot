@@ -12,6 +12,8 @@ export function modelKey(model:Pick<ModelTarget,'bridge'|'provider'|'model'>) {
   return (model.bridge ? model.bridge+'/' : '')+model.provider+'/'+model.model;
 }
 export const maxFrameBytes = 4 * 1024 * 1024;
+export const defaultConnectionTimeoutMs=60_000;
+export const connectionTimeout=z.int().min(1).max(300_000).default(defaultConnectionTimeoutMs);
 export const maxParallelRequests = 4;
 // Chat, delegated jobs, media preparation and both drawing captions
 // have independent schedulers. Each can have one Pi call per running job.

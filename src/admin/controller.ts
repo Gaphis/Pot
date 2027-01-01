@@ -154,6 +154,7 @@ export class Controller {
     this.research = new Research(events, models, webAgent, web);
     const taskTypes=configFile ? loadTaskTypes(join(dirname(configFile),'task-agents.local.json')) : [];
     this.chat = new ChatSession({
+      groupUsage:group=>this.meter.groupUsage(group),
       taskTypes,
       content:content?.registry,
       config,

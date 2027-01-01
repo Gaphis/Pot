@@ -12,7 +12,7 @@ export type TokenUsage = z.infer<typeof usageSchema>;
 // The bridge can carry status and a bounded retry hint, never a remote
 // response body, exception message, URL, headers or credentials.
 export const transportFailure = z.strictObject({
-  kind: z.enum(['network','overload','rate_limit','timeout','interrupted','account','rejected','unknown']),
+  kind: z.enum(['network','overload','api_error','rate_limit','timeout','interrupted','account','rejected','unknown']),
   status: z.int().min(100).max(599).optional(),
   retryAfterMs: z.int().min(0).max(86_400_000).optional(),
   retryable: z.boolean(),

@@ -1,4 +1,4 @@
-import { currentTurnId } from '../turn.js';
+import { currentOrigin,currentTurnId,type RequestOrigin } from '../turn.js';
 import { TruncatedCompletion, type BridgeRoutes, type BridgeRoute } from '../../shared/bridge-contract.js';
 import { IdleCache, hour } from '../../shared/idle-cache.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -12,6 +12,9 @@ import { ModelBindings, type AvailabilityChange, type Providers } from './bindin
 export type { Providers };
 export interface UsageEvent {
   turnId?: string;
+  origin?:RequestOrigin;
+  phase?:ModelRequest['phase'];
+  sessionTag?:string;
   role: ModelRequest['role'] | 'draw';
   task?: 'chat' | 'accepted' | 'finished' | 'full';
   routing?: 'first' | 'reused';
@@ -32,6 +35,7 @@ export interface UsageEvent {
 }
 
 interface RunOptions {
+  origin?:RequestOrigin;
   retryHint?:string;
   outputRetries?:number;
   task?: UsageEvent['task'];
@@ -217,7 +221,8 @@ export class ModelExecutor {
 
   publish(event: UsageEvent) {
     const turnId=currentTurnId();
-    if (turnId) event={...event,turnId};
+    const origin=event.origin??currentOrigin();
+    if (turnId || origin) event={...event,turnId,origin};
     for (const observer of this.observers) observer(event);
   }
 
@@ -238,6 +243,7 @@ export class ModelExecutor {
       throw new BridgeError('DISABLED','Bridge does not support tools.');
     if (original.cacheSessionId) original={...original,
       cacheSessionId:this.scopeSession(role,target,original.cacheSessionId)};
+    original={...original,connectionTimeoutMs:this.config.connectionTimeoutMs};
     let request = original;
     let outputRetries=0, connectionRetries=0;
     for (let attempt = 1; ; attempt++) {
@@ -291,6 +297,9 @@ export class ModelExecutor {
         options.record?.(usage);
         const event = {
           role,
+          origin:options.origin,
+          phase:request.phase,
+          sessionTag:request.cacheSessionId && createHash('sha256').update(request.cacheSessionId).digest('hex').slice(0,12),
           task: options.task,
           routing,
           target,

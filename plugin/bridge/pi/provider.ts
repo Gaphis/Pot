@@ -45,8 +45,8 @@ export class PiProvider extends JsonlBridge {
 
   // Derive capabilities here to keep the original v1 worker handshake
   // compatible with independent, older hosts and external Lite workers.
-  override async selection() {
-    const selection=await super.selection();
+  override async selection(timeoutMs?:number) {
+    const selection=await super.selection(timeoutMs);
     for (const target of [selection,...Object.values(selection.agents??{})]) {
       target.sessionCache??=target.provider==='openai-codex';
       target.tools??=true;
@@ -104,6 +104,7 @@ export class PiProvider extends JsonlBridge {
 
   private completeFrame(request: ModelRequest, target: ModelTarget, captionId?: string): Promise<ModelResult> {
     const { signal, content, timeoutMs } = request;
+    this.connectionTimeoutMs=request.connectionTimeoutMs??this.connectionTimeoutMs;
     const system=request.role==='interest' ? request.system+'\n'+gateRowHint : request.system;
     const jsonObject = !request.imageSha256 && !request.tools?.length && target.provider==='deepseek' && ['main','interest','personality','outbound'].includes(request.role) ? true : undefined;
     const parts = this.native && target.provider === 'openai-codex' ? codexHistory(request) : undefined;
@@ -117,7 +118,8 @@ export class PiProvider extends JsonlBridge {
       imagePlugin:request.imagePlugin,previewEdge:request.previewEdge,region:request.region,
       audioPlugin:request.audioPlugin,
       audioPcm:request.audioPcm?.toString('base64'),
-      imageSha256: request.imageSha256, captionId, messages: compactGate(request,parts ?? [{role:'user',content}]), timeoutMs };
+      imageSha256: request.imageSha256, captionId, messages: compactGate(request,parts ?? [{role:'user',content}]), timeoutMs,
+      ...(!this.environment?.POT_PI_BRIDGE && {connectionTimeoutMs:this.connectionTimeoutMs}) };
     return this.exchange('complete',params,signal,timeoutMs,(result,usage)=>{
       const compare = () => params.sessionId && !request.imageSha256 && !request.drawing &&
         (request.role==='main' || request.role==='interest')
@@ -136,10 +138,13 @@ export class PiProvider extends JsonlBridge {
           throw new BridgeError('INVALID_MAIN_SCHEMA','Unexpected tool frame.',usage);
         return {text:'',toolCall:call.data,...(request.role==='task' && typeof result.callId==='string' && {callId:result.callId}),...diagnostics()};
       }
-      if (result.toolCall !== undefined) throw new BridgeError('PROTOCOL_ERROR','Unexpected tool frame.');
-      if (result.stopReason !== 'stop')
+      if (result.toolCall !== undefined) throw new BridgeError('PROTOCOL_ERROR','Unexpected tool frame.',usage);
+      if (result.stopReason==='error' || result.stopReason==='aborted')
+        throw new BridgeError('PROVIDER_ERROR','Pi returned an error.',usage);
+      if (result.stopReason === 'length')
         throw new TruncatedCompletion(usage,typeof result.text==='string' && result.text.trim() ? compare() : undefined);
-      if (typeof result.text !== 'string') throw new BridgeError('PROTOCOL_ERROR','Missing text.');
+      if (result.stopReason!=='stop' || typeof result.text !== 'string')
+        throw new BridgeError('PROTOCOL_ERROR','Invalid completion.',usage);
       const sources = request.webSearch ? webLinks.safeParse(result.sources) : undefined;
       if (sources && !sources.success) throw new BridgeError('WEB_SEARCH_RESPONSE','Invalid search links.',usage);
       return {text:result.text,...diagnostics(),samples:typeof result.samples==='number'?result.samples:undefined,
@@ -165,8 +170,10 @@ export class PiProvider extends JsonlBridge {
       const timeoutMs=300000;
       const {digest,usage}=await worker.exchange('draw',{model,prompt,imageSha256,timeoutMs,sessionId},
         signal,timeoutMs,(result,usage)=>({digest:z.string().regex(/^[a-f0-9]{64}$/).parse(result.imageSha256),usage}));
-      signal.throwIfAborted();
-      const {bytes}=await readImage(dir,digest);
+      if (signal.aborted) throw new BridgeError('CANCELLED','Cancelled by host.',usage);
+      const {bytes}=await readImage(dir,digest).catch(()=>{
+        throw new BridgeError('IMAGE_UNAVAILABLE','Unable to read generated image.',usage);
+      });
       return {image:bytes,usage};
     } finally {
       await worker?.close();

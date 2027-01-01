@@ -55,6 +55,7 @@ function watchSocket(socket:WebSocket) {
 
 /** One WebSocket carries events and replies for multiple independent conversations. */
 export class OneBot implements OutputAdapter {
+  supports(_groupId:string,kind:'card'|'image') { return kind==='image'; }
   readonly groupActivities=true;
   private readonly config: Settings;
   private socket?: WebSocket;

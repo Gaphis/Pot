@@ -22,6 +22,7 @@ import type { Health, PollCursor, StateView } from './ipc.js';
 
 // This process alone owns the transport, SQLite handles and in-memory chat.
 interface RuntimeHooks {
+  connecting?(timeoutMs:number):void;
   canRestart(): boolean;
   restart(): void;
   health(data: Health): void;
@@ -46,11 +47,12 @@ async function assembleBot(hooks:RuntimeHooks,resources:CleanupStack) {
   const cacheFolder = resolve(root, '../tmp/qq-images');
   const imageRoot = values['qq-images'] ? cacheFolder : undefined;
   const bridges=values.bridges ? new BridgeRegistry(bridgePlugins,root+'bridges.local.json',
-    imageRoot,process.env,!!config.connectionRetries) : undefined;
+    imageRoot,process.env,!!config.connectionRetries,()=>config.connectionTimeoutMs) : undefined;
   const piNetwork=new PiNetwork(bridges);
   let pi:PiProvider|undefined;
   if (bridges) {
     resources.defer(()=>bridges.close());
+    hooks.connecting?.(config.connectionTimeoutMs);
     await bridges.start();
   } else {
     resources.defer(()=>pi?.close());

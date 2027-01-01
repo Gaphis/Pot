@@ -9,6 +9,8 @@ import { searchAdapter } from './search.js';
 import type { loadPiSettings } from './pi-settings.js';
 import { agentRole,toolCallSchema,BridgeError,piTargetFor,type Completion,type Provider,type TokenUsage } from '../../../../bridge/protocol.js';
 import { interruptedTransport, ProviderAttempt } from './provider-error.js';
+import { untilAborted } from '../../../../shared/abort.js';
+import { defaultConnectionTimeoutMs } from '../../../../shared/model-contract.js';
 
 // A Responses completion can include status messages and a final answer.
 // Only SDK metadata identifies phases. Never guess from the text or try to
@@ -170,8 +172,16 @@ export function createPi(enabled: { deepseek: boolean; openai: boolean }, imageC
     let declaredTools: string[] | undefined;
     let response;
     const attempt=new ProviderAttempt();
+    const connection=new AbortController();
+    const connectionTimer=setTimeout(()=>connection.abort(new BridgeError('TIMEOUT','Connection timed out.',undefined,
+      interruptedTransport('timeout'))),request.connectionTimeoutMs??defaultConnectionTimeoutMs);
+    const requestSignal=AbortSignal.any([signal,connection.signal]);
+    const received=()=>{
+      clearTimeout(connectionTimer);
+      progress?.();
+    };
     try {
-      response = await models.completeSimple(model, context, {
+      response = await untilAborted(connection.signal,()=>models.completeSimple(model, context, {
         // The host allocates a separate ID for each scope and role. Use SSE
         // for media and side tasks so they cannot displace a chat connection.
         sessionId:provider==='openai-codex'?request.sessionId:undefined,
@@ -182,30 +192,35 @@ export function createPi(enabled: { deepseek: boolean; openai: boolean }, imageC
           return payload;
         } : search ? payload=>search.payload(payload) : encoded ? encoded.payload : request.jsonObject ? payload =>
           Object.assign(payload as object,{response_format:{type:'json_object'}}) : undefined),
-        signal,
+        signal:requestSignal,
         maxTokens: request.maxTokens,
         maxRetries: 0,
         reasoning: level === 'off' ? undefined : level,
-        onResponse: res => { attempt.observeResponse(res);progress?.(); },
+        onResponse: res => { attempt.observeResponse(res);received(); },
         onProviderStreamEvent: event => {
           attempt.observeStream(event);
           cacheReported ||= reportsCache(event);
           reportedReasoningTokens=reportedReasoning(event) ?? reportedReasoningTokens;
           search?.capture(event);
-          progress?.();
+          received();
         },
-      });
+      }));
     } catch(error) {
-      if(signal.aborted){
-        const reason=signal.reason;
+      if(requestSignal.aborted){
+        const reason=requestSignal.reason;
         const code=reason instanceof BridgeError ? reason.code : 'CANCELLED';
         const kind=code==='TIMEOUT' ? 'timeout' : 'interrupted';
-        throw new BridgeError(code,reason instanceof BridgeError ? reason.message : 'Request aborted.',undefined,
+        throw new BridgeError(code,reason instanceof BridgeError ? reason.message : 'Request aborted.',attempt.reportedUsage,
           interruptedTransport(kind));
       }
-      if(error instanceof BridgeError)throw error;
+      if(error instanceof BridgeError) {
+        if (!error.usage && attempt.reportedUsage)
+          throw new BridgeError(error.code,error.message,attempt.reportedUsage,error.transport);
+        throw error;
+      }
       throw attempt.failure({provider,stopReason:'error',error});
     } finally {
+      clearTimeout(connectionTimer);
       if (request.imageSha256) {
         const turn = context.messages[0];
         if (turn?.role === 'user') turn.content = request.messages[0]!.content;
@@ -220,9 +235,9 @@ export function createPi(enabled: { deepseek: boolean; openai: boolean }, imageC
           reasoningTokens<=output && {reasoningTokens}),
         totalTokens: totalTokens || input + output + cacheRead + cacheWrite,
         cacheReported: cacheReported || cacheRead > 0 || cacheWrite > 0 }
-      : undefined;
-    if (signal.aborted) {
-      const reason = signal.reason;
+      : attempt.reportedUsage;
+    if (requestSignal.aborted) {
+      const reason = requestSignal.reason;
       const code=reason instanceof BridgeError ? reason.code : 'CANCELLED';
       throw new BridgeError(code,reason instanceof BridgeError ? reason.message : 'Request aborted.',usage,
         interruptedTransport(code==='TIMEOUT' ? 'timeout' : 'interrupted'));

@@ -1,7 +1,7 @@
 import { activityInstruction,activityContext } from './tools/activity.js';
 import { channelFor } from '../shared/channel.js';
 import type { ActivityAction } from './activities.js';
-import { currentTurnId } from './turn.js';
+import { currentTurnId,messageOrigin } from './turn.js';
 import { TaskAgents } from './tasks/agent.js';
 import { mainTools } from './main-tools.js';
 import { sourceKey } from '../shared/storage.js';
@@ -117,7 +117,7 @@ export class Harness {
     const task=queue.schedule('memory',message.groupId,[message.id],async signal=>{
       value=await review(signal);
       return value===undefined ? 'skipped' : 'observed';
-    },{turnId:currentTurnId()});
+    },{turnId:currentTurnId(),origin:messageOrigin([message],'memory')});
     return (await task.done).state==='completed' ? value : undefined;
   }
 

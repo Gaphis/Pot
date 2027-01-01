@@ -4,7 +4,7 @@ import { bridgeEnvironment } from '../shared/bridge-env.js';
 import { lstatSync, readFileSync } from 'node:fs';
 import { z } from 'zod';
 import type { BridgePlugin, BridgeRoute, BridgeRoutes, ModelBridge } from '../shared/bridge-contract.js';
-import { agentRole, bridgeSelection, inheritFrom, targetFor, type AgentRole } from '../shared/model-contract.js';
+import { agentRole, bridgeSelection,defaultConnectionTimeoutMs, inheritFrom, targetFor, type AgentRole } from '../shared/model-contract.js';
 import { BridgeError, InputError } from '../shared/errors.js';
 import { untilAborted } from '../shared/abort.js';
 import { atomicText } from '../shared/storage.js';
@@ -46,7 +46,8 @@ export class BridgeRegistry {
   onChange?:(routes:BridgeRoutes,id:string,ready:boolean)=>void;
 
   constructor(plugins:readonly BridgePlugin[],private readonly file:string,private readonly imageCache?:string,
-      env:NodeJS.ProcessEnv=process.env,private readonly retry=true) {
+      env:NodeJS.ProcessEnv=process.env,private readonly retry=true,
+      private readonly connectionTimeout=()=>defaultConnectionTimeoutMs) {
     for (const plugin of plugins) {
       const key=id.parse(plugin.id);
       if (this.plugins.has(key)) throw Error('Duplicate model bridge.');
@@ -59,18 +60,22 @@ export class BridgeRegistry {
     // A dormant plugin may have been removed since the last save. Do not
     // expose its options or accept new values for an uninstalled plugin.
     for (const [key,raw] of Object.entries(disk.options)) {
+      const plugin=this.plugins.get(key);
+      const known=new Set(plugin?.fields?.map(field=>field.key));
+      // A bad current field must not erase valid, retired fields on repair.
+      const fields=raw && typeof raw==='object' && !Array.isArray(raw) ? Object.entries(raw) : [];
+      const old=Object.fromEntries(fields.filter(([field,value])=>
+        !known.has(field) && typeof value==='string' && value.length<=512));
+      if (Object.keys(old).length) this.retained.set(key,old);
       const parsed=options.safeParse(raw);
       if (!parsed.success) {
         this.invalid.set(key,raw);
         continue;
       }
       const values=parsed.data;
-      const plugin=this.plugins.get(key);
       // Fields that disappeared in an upgrade are never passed to the new
       // plugin. Retain them separately from current settings until cleanup.
-      const known=new Set(plugin?.fields?.map(field=>field.key));
-      const old=Object.fromEntries(Object.entries(values).filter(([field])=>!known.has(field)));
-      if (!plugin || Object.keys(old).length) this.retained.set(key,old);
+      if (!plugin) this.retained.set(key,old);
       for (const field of Object.keys(old)) delete values[field];
       if (Object.keys(values).length) saved.options[key]=values;
     }
@@ -102,7 +107,7 @@ export class BridgeRegistry {
   private persist(settings:Settings,remove?:string) {
     const saved:Record<string,unknown>={...settings.options};
     for (const [key,values] of this.retained) if (key!==remove) saved[key]={...values,...settings.options[key]};
-    for (const [key,raw] of this.invalid) if (key!==remove && !Object.hasOwn(saved,key)) saved[key]=raw;
+    for (const [key,raw] of this.invalid) if (key!==remove && !Object.hasOwn(settings.options,key)) saved[key]=raw;
     const value=JSON.stringify({...settings,options:saved},null,2)+'\n';
     if (Buffer.byteLength(value)>65536) throw new InputError('模型桥设置过大。');
     if (this.readDisk()!==this.disk)
@@ -166,8 +171,9 @@ export class BridgeRegistry {
       });
       const candidate=this.watch(key,connection);
       const initial=candidate.entry;
-      const signal=AbortSignal.any([this.stop.signal,AbortSignal.timeout(13_000)]);
-      const selection=await untilAborted(signal,()=>connection!.selection());
+      const timeout=this.connectionTimeout();
+      const signal=AbortSignal.any([this.stop.signal,AbortSignal.timeout(timeout)]);
+      const selection=await untilAborted(signal,()=>connection!.selection(timeout));
       if (candidate.entry===initial) {
         initial.selection=bridgeSelection.parse(selection);
         candidate.valid=true;
@@ -246,7 +252,8 @@ export class BridgeRegistry {
         recovering:!!(entry?.recovering || offline?.route.recovering),
         ready:!!entry?.connection.ready && !!roles?.length};
     });
-    return {revision:this.revision,healthRevision:this.healthRevision,settings:structuredClone(this.settings),retainedOptions:[...this.retained.keys(),...this.invalid.keys()],
+    const retainedOptions=[...new Set([...this.retained.keys(),...this.invalid.keys()])];
+    return {revision:this.revision,healthRevision:this.healthRevision,settings:structuredClone(this.settings),retainedOptions,
       plugins,roles:agentRole.options,inheritFrom};
   }
 

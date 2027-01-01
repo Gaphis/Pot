@@ -24,7 +24,7 @@ export function connectionDelay(
   // BUSY is a local admission failure. A lost bridge or a caller timeout
   // cannot tell us whether the provider already accepted an inference.
   if (error.code!=='BUSY' && !(detail?.retryable &&
-      ['network','overload','rate_limit'].includes(detail.kind) &&
+      ['network','overload','api_error','rate_limit'].includes(detail.kind) &&
       ['NETWORK_ERROR','PROVIDER_ERROR','RATE_LIMITED'].includes(error.code))) return;
   const minimum=detail?.retryAfterMs ?? 0;
   if (minimum>5000) return;

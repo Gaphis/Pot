@@ -6,7 +6,7 @@ import type { Message } from '../contracts.js';
 import type { Conversations } from './conversations.js';
 import { isImage } from '../image-query.js';
 import { maxWaiting, type HarnessPorts, type Prepare } from '../ports.js';
-import { currentTurnId } from '../turn.js';
+import { currentOrigin,currentTurnId,messageOrigin,withOrigin } from '../turn.js';
 import { Scheduler, type Task } from '../scheduler.js';
 
 // One owner of pending image loaders and the shared in-flight operation.
@@ -123,7 +123,9 @@ export class ImagePreparation {
     if (!fn) return;
     signal.throwIfAborted();
     try {
-      await fn(message, signal);
+      const origin=currentOrigin();
+      await withOrigin(origin?.users.length ? origin : messageOrigin([message],origin?.trigger??'memory'),
+        ()=>fn(message,signal));
     } catch (error) {
       signal.throwIfAborted();
       // Only the foreground turn can continue with a missing caption.

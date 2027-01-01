@@ -27,7 +27,7 @@ export function traceExport(state,trace) {
     failed:!!r.failed,missingUsage:!!r.missing,durationMs:number(r.durationMs),
     error:from(failures,r.failureCode),retryCause:from(failures,r.retryCause),
     retryDelayMs:number(r.retryDelayMs),http:number(r.transport?.status),
-    transport:from(['network','overload','rate_limit','timeout','interrupted','account','rejected','unknown'],r.transport?.kind),
+    transport:from(['network','overload','api_error','rate_limit','timeout','interrupted','account','rejected','unknown'],r.transport?.kind),
     gateIssue:from(['json','schema','compact','extra','reply','focus','defer','needRag'],r.gateIssue),
     uncached:number(r.uncached),cacheRead:number(r.cacheRead),output:number(r.output),
     reasoning:number(r.reasoningTokens),

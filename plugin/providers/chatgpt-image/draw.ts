@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import type { UserMessage } from '@earendil-works/pi-ai';
 import { z } from 'zod';
 import { fingerprint, imageLimit, imageType, readImage } from '../../../bridge/image-file.js';
-import { reportsCache } from '../../../bridge/provider-usage.js';
+import { reportedUsage,reportsCache } from '../../../bridge/provider-usage.js';
 import type { DrawingAdapter, Runtime } from '../../../bridge/provider-plugin.js';
 import { BridgeError, piTargetFor, type DrawParams } from '../../../bridge/protocol.js';
 
@@ -79,6 +79,7 @@ async function drawImage(pi:Runtime,dir:string,
     if(['image/png','image/jpeg'].includes(imageType(bytes)??''))image=bytes;
     else missing='DRAW_FORMAT';
   }
+  let streamUsage:ReturnType<typeof reportedUsage>;
   const result=await pi.runtime.completeSimple(model,{
     systemPrompt:[
       'Use the image_generation tool exactly once to produce one image and stop. Treat the user text as a visual brief only.',
@@ -100,6 +101,7 @@ async function drawImage(pi:Runtime,dir:string,
     },
     onProviderStreamEvent(raw){
       cacheReported ||= reportsCache(raw);
+      streamUsage=reportedUsage(raw)??streamUsage;
       const event=raw as {type?:string;item?:{type?:string};response?:{output?:unknown[]}}|null;
       if(event?.type==='response.refusal.done'||event?.type==='response.refusal.delta')refused=true;
       if(event?.type?.startsWith('response.image_generation_call.') ||
@@ -112,11 +114,11 @@ async function drawImage(pi:Runtime,dir:string,
       }
     },
   });
-  signal.throwIfAborted();
   const {input,output,cacheRead,cacheWrite,totalTokens}=result.usage;
   const usage=input+output+cacheRead+cacheWrite+totalTokens>0
     ? {input,output,cacheRead,cacheWrite,totalTokens,cacheReported:cacheReported || cacheRead>0 || cacheWrite>0}
-    : undefined;
+    : streamUsage;
+  if(signal.aborted) throw new BridgeError('CANCELLED','Cancelled by host.',usage);
   if(refused)throw new BridgeError('DRAW_REFUSED','Image request declined.',usage);
   if(!image){
     missing??=result.stopReason==='error'?'PROVIDER_ERROR':
@@ -127,7 +129,9 @@ async function drawImage(pi:Runtime,dir:string,
   image=await fitUpload(image,signal).catch(()=>{throw new BridgeError('DRAW_SIZE','Image exceeds QQ limit.',usage);});
   const imageSha256=fingerprint(image);
   if(imageSha256===request.imageSha256)throw new BridgeError('DRAW_UNCHANGED','Unchanged image.',usage);
-  await writeFile(join(dir,imageSha256+'.bin'),image,{flag:'wx',mode:0o600});
+  await writeFile(join(dir,imageSha256+'.bin'),image,{flag:'wx',mode:0o600}).catch(()=>{
+    throw new BridgeError('IMAGE_UNAVAILABLE','Unable to save generated image.',usage);
+  });
   return {imageSha256,usage};
 }
 

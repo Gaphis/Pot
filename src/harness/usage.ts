@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { duration, traceId, UsageDiagnostics } from './usage-diagnostics.js';
 import { JsonWriter } from './json-writer.js';
+import { UsageRequests } from './usage-requests.js';
 import { mainTools } from './main-tools.js';
 import { z } from 'zod';
 import { agentRole, modelSchema } from '../shared/model-contract.js';
@@ -84,7 +85,7 @@ function measure(usage: TokenUsage | undefined, failed: boolean): Counts {
     result.splitOutput=output;
     result.splitCalls=1;
   }
-  result.totalTokens = usage.totalTokens || input + output + cacheRead + cacheWrite;
+  result.totalTokens = usage.totalTokens ?? input + output + cacheRead + cacheWrite;
   return result;
 }
 
@@ -113,17 +114,19 @@ function breakdown(rows:Row[]) {
     outbound:selected('outbound'),personality:selected('personality'),mention:selected('mention'),rag:selected('rag'),web:selected('web'),compact:selected('compact'),mainCompact:selected('mainCompact')};
 }
 
-/** Counts only provider-reported usage. The file contains aggregates, never past messages. */
+/** Aggregates and individual measured requests are stored separately. */
 export class UsageMeter {
   private revision = 0;
   get version() { this.diagnostics.prune(); return this.revision; }
   private readonly writer?: JsonWriter;
   private readonly diagnostics:UsageDiagnostics;
+  private readonly requests?:UsageRequests;
   private readonly session: Row[] = [];
   private readonly recent: Sample[] = [];
   private data: z.infer<typeof stored> = { version: 1, day: dayFormat.format(Date.now()), today: [], all: [] };
   private warning = '';
-  constructor(file?: string, changed=()=>{}) {
+  constructor(file?: string, changed=()=>{},requestFile=file?.replace(/(\.json)?$/i,'.requests.sqlite')) {
+    if (requestFile) this.requests=new UsageRequests(requestFile);
     this.diagnostics=new UsageDiagnostics(file && file.replace(/(\.json)?$/i,'.diagnostics.json'),()=>{
       this.revision++;
       changed();
@@ -143,8 +146,25 @@ export class UsageMeter {
     });
   }
 
-  async close() { this.diagnostics.stop(); await this.flush(); }
-  async flush() { await Promise.all([this.writer?.flush(),this.diagnostics.flush()]); }
+  async close() {
+    this.diagnostics.stop();
+    await this.flush();
+    this.requests?.close();
+  }
+  requestPage(before?:number) {
+    return this.requests?.page(before) ?? {items:[],next:undefined};
+  }
+  requestReport(body:unknown,exporting=false) {
+    if (!this.requests) throw Error('Request history unavailable.');
+    return this.requests.report(body,exporting);
+  }
+  groupUsage(groupId:string) {
+    return this.requests?.group(groupId);
+  }
+  async flush() {
+    this.requests?.flush();
+    await Promise.all([this.writer?.flush(),this.diagnostics.flush()]);
+  }
 
   rollDay() {
     const current = dayFormat.format(Date.now());
@@ -162,6 +182,8 @@ export class UsageMeter {
     this.revision++;
     const { role, task, gateGroup, target: { bridge,provider, model }, durationMs, usage, failed } = event;
     this.diagnostics.record(event);
+    const time=Date.now();
+    this.requests?.record(event,time);
     const delta = measure(usage, failed);
     const attempt=safeAttempt(event.attempt);
     const failureCode=safeFailureCode(event.failureCode);
@@ -206,7 +228,7 @@ export class UsageMeter {
     const retryCause=safeFailureCode(event.retryCause);
     const transport=safeTransport(event.transport);
     const retryDelayMs=safeRetryDelay(event.retryDelayMs);
-    this.recent.unshift({ turnId:traceId.parse(event.turnId), time: Date.now(), role, task, routing:event.routing, ...(bridge && {bridge}),provider, model, gateGroup, durationMs:duration(durationMs),
+    this.recent.unshift({ turnId:traceId.parse(event.turnId), time, role, task, routing:event.routing, ...(bridge && {bridge}),provider, model, gateGroup, durationMs:duration(durationMs),
       ...(failureCode && {failureCode}),...(gateIssue && {gateIssue}),
       ...(retryCause && {retryCause}),
       ...(transport && {transport}),...(retryDelayMs!==undefined && {retryDelayMs}),...(attempt && {attempt}),
@@ -220,7 +242,7 @@ export class UsageMeter {
     this.rollDay();
     return {
       day: this.data.day, today: breakdown(this.data.today), all: breakdown(this.data.all),
-      session: breakdown(this.session), warning: [this.warning,this.diagnostics.warning].filter(Boolean).join(' '),
+      session: breakdown(this.session), warning: [this.warning,this.diagnostics.warning,this.requests?.warning].filter(Boolean).join(' '),
       diagnostics:this.diagnostics.snapshot(),
       recent: this.recent.map(item => summary(item)),
     };

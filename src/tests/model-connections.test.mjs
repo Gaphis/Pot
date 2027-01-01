@@ -20,6 +20,23 @@ const disconnected=()=>new BridgeError('NETWORK_ERROR','private diagnostic',unde
 const overload=(ms=50)=>new BridgeError('PROVIDER_ERROR','private diagnostic',undefined,
   {kind:'overload',status:503,retryAfterMs:ms,retryable:true});
 
+test('new connections and model requests default to 60 seconds with independent limits',async()=>{
+  const cfg=config();
+  assert.equal(cfg.connectionTimeoutMs,60000);
+  assert.equal(cfg.timeoutMs,60000);
+  assert.throws(()=>config({connectionTimeoutMs:0}));
+  const seen=[];
+  const router=new ModelRouter(cfg,'deepseek',{deepseek:{async complete(req){
+    seen.push([req.connectionTimeoutMs,req.timeoutMs]);
+    return answer('ok');
+  }}});
+  await router.ask('main',turn,AbortSignal.timeout(2000));
+  cfg.connectionTimeoutMs=2000;
+  cfg.timeoutMs=7000;
+  await router.ask('main',turn,AbortSignal.timeout(2000));
+  assert.deepEqual(seen,[[60000,60000],[2000,7000]]);
+});
+
 test('explicit network rejection retries the same prompt and preserves the independent format correction budget',async()=>{
   const sent=[],events=[];
   const model=new ModelRouter(config({outputRetries:1,connectionRetries:2}),'deepseek',{deepseek:{
@@ -244,6 +261,27 @@ test('Pi JSONL carries an HTTP rejection to the host and only the failed stage i
   assert.equal(events[0].transport.status,503);
   assert.equal(events[0].retryCause,undefined);
   assert.equal(events[1].retryCause,'PROVIDER_ERROR');
+});
+
+test('Pi retries explicit transient API failures before output, preserving paid and partial failures',async t=>{
+  const {offlineCodex}=await import('./codex-fixture.mjs');
+  const {provider,selection,requests}=await offlineCodex(t);
+  const events=[];
+  const router=new ModelRouter(config(),'deepseek',{'openai-codex':provider},e=>events.push(e),selection);
+  const ask=kind=>router.ask('main',{...turn,triggers:[{...trigger,text:'pot-api-error-'+kind}]},AbortSignal.timeout(8000));
+  assert.equal((await ask('retry')).answer.text,'ok');
+  assert.equal(events[0].transport.kind,'api_error');
+  assert.equal(events[0].transport.retryable,true);
+  assert.equal(events[1].attempt,2);
+  assert.deepEqual(requests()[0],requests()[1]);
+  for (const kind of ['paid','partial','unknown']) {
+    await assert.rejects(ask(kind),{code:'PROVIDER_ERROR'});
+    assert.equal(events.at(-1).transport.retryable,false);
+    assert.equal(events.at(-1).retryDelayMs,undefined);
+  }
+  assert.equal(requests().length,5);
+  assert.deepEqual(events[2].usage,{input:8,cacheRead:4,cacheWrite:0,output:0,totalTokens:12,cacheReported:true});
+  assert.doesNotMatch(JSON.stringify(events),/private fixture error/);
 });
 
 test('the real Codex SSE client respects Retry-After and does not change the prompt or session',async t=>{

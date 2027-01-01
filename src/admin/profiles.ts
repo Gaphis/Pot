@@ -6,7 +6,8 @@ import type { ModelRouter } from '../harness/models.js';
 import { applyProfile } from '../harness/profile.js';
 import type { QQSender } from '../plugin/qq/gateway.js';
 import { BridgeError } from '../shared/errors.js';
-import { memberKey } from './members.js';
+import { idFor,memberKey } from './members.js';
+import { originFor,withOrigin } from '../harness/turn.js';
 import { sourceKey } from '../shared/storage.js';
 import { GroupProfiles,type Work } from './profile-store.js';
 
@@ -329,7 +330,8 @@ export class ProfileManager {
           // A local-only batch may have gained text while waiting, or
           // another role may have hit 429 after we selected this member.
           if (work.input && !modelReady()) return 'skipped';
-          const outcome=await this.refreshSlice(group,store,work,signal,valid,undefined,modelReady);
+          const origin=originFor(group,'memory',[idFor(work.actor??key)]);
+          const outcome=await withOrigin(origin,()=>this.refreshSlice(group,store,work!,signal,valid,undefined,modelReady));
           if(outcome==='stale')return 'skipped';
           more=true;
           return 'proposed';

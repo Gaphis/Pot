@@ -5,6 +5,10 @@ import { fileURLToPath } from 'node:url';
 import { UsageMeter } from '../../bin/harness/usage.js';
 import { JsonWriter } from '../../bin/harness/json-writer.js';
 import { AdminEvents } from '../../bin/admin/events.js';
+import { messageOrigin } from '../../bin/harness/turn.js';
+import { ModelRouter } from '../../bin/harness/models.js';
+import { loadConfig } from '../../bin/harness/config.js';
+import { BridgeError } from '../../bin/shared/errors.js';
 
 function storage(t) {
   const dir = mkdtempSync(fileURLToPath(new URL('../../tmp/usage-test-',import.meta.url)));
@@ -14,6 +18,93 @@ function storage(t) {
 function sample(usage, role = 'interest', failed = false) {
   return { role, target:{ provider:'deepseek',model:'deepseek-flash' }, failed, durationMs:12, usage };
 }
+
+test('measured attempts survive restart with scoped triggers and stable pagination',async t=>{
+  const file=storage(t),meter=new UsageMeter(file);
+  const origin=messageOrigin(['alice','bob','alice'].map(userId=>({groupId:'qq:1:group:room',userId})),'batch');
+  assert.equal(origin.users.length,2);
+  for(let i=1;i<=51;i++)meter.record({...sample({input:i,output:0}),origin,content:'private'});
+  meter.record({...sample(undefined,'main',true),origin,failureCode:'PROVIDER_ERROR'});
+  meter.record({...sample({input:0,output:0},'main',true),origin,failureCode:'EMPTY_RESPONSE'});
+  const first=meter.requestPage();
+  assert.equal(first.items.length,50);
+  assert.equal(first.items[0].failureCode,'EMPTY_RESPONSE');
+  assert.equal(first.items[0].usage.input,0);
+  assert.deepEqual(first.items[0].origin,origin);
+  assert.doesNotMatch(JSON.stringify(first),/private|alice|bob|group:room/);
+  await meter.close();
+  const restored=new UsageMeter(file);
+  t.after(()=>restored.close());
+  assert.deepEqual(restored.requestPage(),first);
+  restored.record(sample({input:2,output:1}));
+  assert.deepEqual(restored.requestPage(first.next).items.map(row=>row.usage.input),[2,1]);
+  assert.equal(restored.requestPage(first.next).next,undefined);
+  assert.equal(restored.snapshot().all.calls,54);
+  assert.equal(restored.snapshot().all.missing,1);
+});
+
+test('statistics, drill-down and Markdown exports use the same measured snapshot and Beijing dates',async t=>{
+  const file=storage(t),meter=new UsageMeter(file);
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2027-01-01T15:59:59Z')});
+  const group='qq:123:group:private-room';
+  const origin=messageOrigin(['alice','bob'].map(userId=>({groupId:group,userId})),'batch');
+  const turnId='fe49de73-7a21-4d06-97dc-36bf7b328acc';
+  const event={...sample({input:7,cacheRead:2,output:1},'interest'),origin,turnId,sessionTag:'123456abcdef'};
+  meter.record(event);
+  t.mock.timers.tick(1000);
+  meter.record({...event,failed:true,failureCode:'EMPTY_RESPONSE',attempt:2,usage:{input:13,output:0}});
+  meter.record({...event,usage:undefined});
+  await meter.close();
+  const restored=new UsageMeter(file);
+  t.after(()=>restored.close());
+  const report=restored.requestReport({by:'user'});
+  assert.equal(report.summary.totalTokens,23);
+  assert.equal(report.summary.calls,2);
+  assert.equal(report.summary.empty,1);
+  assert.equal(report.summary.retries,1);
+  assert.deepEqual(report.groups.map(g=>g.totalTokens),[23,23]);
+  assert.equal(restored.groupUsage(group).today.totalTokens,13);
+  assert.equal(restored.groupUsage('qq:123:group:second').all.calls,0);
+  assert.equal(restored.requestReport({to:'2027-01-01'}).summary.totalTokens,10);
+  assert.equal(restored.requestReport({from:'2027-01-02',result:'retry'}).summary.totalTokens,13);
+  const filter={by:'user',through:report.through,key:report.groups[0].key};
+  restored.record({...event,usage:{input:999,output:1}});
+  const anonymous=restored.requestReport({...filter,mode:'anonymous'},true);
+  const identified=restored.requestReport({...filter,mode:'identified'},true);
+  assert.match(anonymous,/^# Pot 请求用量 · 匿名/);
+  assert.match(anonymous,/窗口1.*用户1/);
+  assert.doesNotMatch(anonymous,/alice|bob|private-room|deepseek|fe49de73|123456abcdef|#[\w-]{12}|999/);
+  assert.match(identified,/private-room.*alice、bob/);
+  assert.match(identified,/fe49de73/);
+  assert.doesNotMatch(identified,/999/);
+  assert.doesNotMatch(JSON.stringify(report),/private-room|alice|bob/);
+});
+
+test('empty responses and failed attempts carry their actual usage without charging missing counters',async t=>{
+  const meter=new UsageMeter(storage(t));
+  t.after(()=>meter.close());
+  const config=loadConfig(new URL('../../config/harness.json',import.meta.url));
+  const attempts=[
+    {text:'',usage:{input:30,output:0}},
+    new BridgeError('PROVIDER_ERROR','secret',{input:7,output:2}),
+    new BridgeError('NETWORK_ERROR','secret'),
+  ];
+  const router=new ModelRouter({...config,outputRetries:1},'deepseek',{deepseek:{async complete(){
+    const attempt=attempts.shift();
+    if (attempt instanceof Error) throw attempt;
+    return attempt;
+  }}},event=>meter.record(event));
+  const input={kind:'direct',triggers:[{groupId:'ob11:1:private:2',userId:'2',id:'m',text:'question',attachments:[],timestamp:Date.now()}]};
+  const ask=()=>router.ask('main',input,AbortSignal.timeout(2000));
+  await assert.rejects(ask(),{code:'PROVIDER_ERROR'});
+  await assert.rejects(ask(),{code:'NETWORK_ERROR'});
+  const rows=meter.requestPage().items;
+  assert.deepEqual(rows.map(r=>[r.attempt,r.failureCode,r.usage.input]),[[2,'PROVIDER_ERROR',7],[1,'EMPTY_RESPONSE',30]]);
+  assert.equal(rows[0].origin.window,'private');
+  assert.deepEqual(rows[0].origin,messageOrigin(input.triggers,'direct'));
+  assert.equal(rows[0].sessionTag,rows[1].sessionTag);
+  assert.equal(meter.snapshot().all.totalTokens,39);
+});
 
 test('continuous updates coalesce on a fixed deadline, including updates during a write', async t=>{
   const file=storage(t);
@@ -48,6 +139,8 @@ test('failed persistence keeps counters in memory and retries without losing upd
   await meter.flush();
   assert.equal(meter.snapshot().warning,'');
   assert.equal(new UsageMeter(file).snapshot().all.totalTokens,18);
+  assert.deepEqual(meter.requestPage().items.map(row=>row.usage.input),[8,7]);
+  await meter.close();
 });
 
 test('cache rates weight reported input only and usage on failed requests counts once', () => {

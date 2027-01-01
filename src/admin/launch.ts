@@ -5,6 +5,7 @@ export const launcher = process.platform==='win32' ? '.\\start.cmd' : './start.s
 
 export const { values } = parseArgs({ options: {
   port: { type: 'string', default: '8787' },
+  'api-only': { type: 'boolean', default: false },
   profile: { type: 'string', default: 'deepseek' },
   'onebot-send': { type: 'boolean', default: false },
   'qq-images': { type: 'boolean', default: false },

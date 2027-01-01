@@ -45,6 +45,7 @@ export interface HarnessPorts {
   schedules?:SchedulePort;
   onlineSince?: () => number;
   output: OutputAdapter;
+  groupUsage?:(groupId:string)=>ReturnType<typeof import('./usage-report.js').groupUsage>|undefined;
   notifyModelUnavailable?:(message:Message,signal:AbortSignal,reason?:'gate-output')=>Promise<void>;
   canSendMedia?:(kind:keyof import('./content/plugin.js').Senders)=>boolean;
   voice?: VoiceProvider;

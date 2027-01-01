@@ -306,6 +306,18 @@ test('managed Pi completes out of order and cancellation targets just one active
   assert.equal(JSON.parse((await ask('next')).text).messages.at(-1).content,'next');
 });
 
+test('Pi bounds the initial connection separately from the full response timeout',async t=>{
+  const {requestSchema}=await import('../../bin/bridge/protocol.js');
+  const {call}=start(t,['--enable-deepseek'],true);
+  assert.equal(requestSchema.parse(complete('default','test')).params.timeoutMs,60000);
+  const frame=complete('connect','wait',{...ds,timeoutMs:5000,connectionTimeoutMs:40});
+  const result=await call(frame);
+  assert.equal(result.error.code,'TIMEOUT');
+  assert.equal(result.error.transport.kind,'timeout');
+  assert.equal(result.error.usage,undefined);
+  assert.equal(requestSchema.safeParse(complete('bad','test',{...ds,connectionTimeoutMs:0})).success,false);
+});
+
 test('busy, cancellation, timeout and EOF drain', async t => {
   const { send, read, call, end } = start(t, ['--enable-deepseek'], true);
   send(complete('1', 'wait', ds));

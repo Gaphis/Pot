@@ -1,4 +1,4 @@
-import { currentTurnId, inTurn, newTurnId } from './turn.js';
+import { currentOrigin,currentTurnId,inTurn,messageOrigin,newTurnId,type RequestOrigin } from './turn.js';
 import type { DrawingProvider, DrawingMemory, MemoryReport } from '../shared/drawing.js';
 import {Providers} from './providers.js';
 import {createHash} from 'node:crypto';
@@ -27,6 +27,7 @@ export interface DrawingProviders {
 }
 type LaneName='regular'|'named';
 type Job={
+  origin?:RequestOrigin;
   turnId:string;
   request:DrawingRequest;
   active:()=>boolean;
@@ -168,7 +169,8 @@ export class DrawingQueues {
       return {status:'full'};
     }
     lane.blocked.clear();
-    const job:Job={turnId:currentTurnId()??newTurnId(),request,provider,active,finish,loadReference,run,controller:new AbortController(),acknowledged:false};
+    const job:Job={turnId:currentTurnId()??newTurnId(),origin:currentOrigin()??messageOrigin([request],'command'),
+      request,provider,active,finish,loadReference,run,controller:new AbortController(),acknowledged:false};
     const waiting=lane.queue.length;
     lane.queue.push(job);
     this.changed();
@@ -201,7 +203,7 @@ export class DrawingQueues {
       } catch (error) {
         if (!job.controller.signal.aborted && job.active()) this.results.issue(job.request,'render',error);
       }
-    }).finally(()=>{
+    },job.origin).finally(()=>{
       lane.queue.shift();
       lane.worker=undefined;
       lane.blocked.clear();

@@ -2,7 +2,7 @@ import { fork, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import type { IncomingHttpHeaders } from 'node:http';
 import type { Socket } from 'node:net';
-import { mutationTimeoutMs, shutdownBudget, workerLimit, Unavailable, type ControlMessage, OneBotRecovery, type Health, type Query, type Result, type RuntimeMessage } from './ipc.js';
+import { bridgeMutationTimeoutMs,mutationTimeoutMs, shutdownBudget, workerLimit, Unavailable, type ControlMessage, OneBotRecovery, type Health, type Query, type Result, type RuntimeMessage } from './ipc.js';
 import { forceKill } from '../process-tree.js';
 
 type Phase='starting'|'ready'|'draining'|'saving'|'backoff'|'stopping';
@@ -112,6 +112,10 @@ export class BotSupervisor {
     child.on('message',(message:RuntimeMessage)=>{
       if (this.child!==child || this.phase==='stopping') return;
       switch(message.type) {
+        case 'connecting':
+          if (this.phase==='starting' && Number.isInteger(message.timeoutMs) && message.timeoutMs>0 && message.timeoutMs<=300000)
+            this.expire(child,message.timeoutMs+15000);
+          break;
         case 'boot': {
           if (this.phase!=='starting') return;
           const restore:ControlMessage={type:'restore',onebot:this.#onebot.session};
@@ -250,7 +254,8 @@ export class BotSupervisor {
         clearTimeout(call.timer);
         reject(new Unavailable());
       };
-      const timer=setTimeout(fail,query.kind==='post' ? mutationTimeoutMs : 9000);
+      const timeout=query.kind!=='post' ? 9000 : query.action==='bridge-settings' ? bridgeMutationTimeoutMs : mutationTimeoutMs;
+      const timer=setTimeout(fail,timeout);
       this.pending.set(id,{resolve,reject,timer});
       const message:ControlMessage={type:'request',id,query};
       try { child.send(message,err=>{ if (err) fail(); }); }

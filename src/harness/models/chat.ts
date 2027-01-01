@@ -9,6 +9,7 @@ import { readDecision, readMainAnswer, type MainAnswer } from './output.js';
 import { falseVoiceDependency } from '../voice-tool.js';
 import { considersReply, requiresAnswer } from '../topic-interest.js';
 import type { ModelExecutor } from './executor.js';
+import { currentOrigin,messageOrigin } from '../turn.js';
 
 export function createChatModel(
   engine: Pick<ModelExecutor, 'config' | 'routes' | 'run' | 'ready' | 'session' | 'assigned' | 'binding'>,
@@ -22,6 +23,8 @@ export function createChatModel(
     const target = engine.assigned(role,engine.routes[role]);
     const mainModel=()=>engine.assigned('main',engine.routes.main);
     const group=input.triggers[0]?.groupId ?? '';
+    const origin=input.scheduled ? currentOrigin() :
+      messageOrigin(input.triggers,input.kind==='memory'?'memory':input.kind==='batch'?'batch':'direct');
     const policy=engine.config.tools;
     const stamp=()=>JSON.stringify([mainModel(),policy.disabled,policy.byGroup[group],modelRules(policy,mainModel()),policy.providers]);
     const start=stamp();
@@ -96,7 +99,7 @@ export function createChatModel(
             content: compaction.source,
           },
           (r) => r,
-          { gateGroup },
+          { gateGroup,origin },
         );
         content = compaction.refine(result.text);
       } catch (err) {
@@ -159,7 +162,7 @@ export function createChatModel(
         }
         return { text, sourceIds, answer, decision, offeredTools };
       },
-      { gateGroup, record, outputRetries, beforeAttempt:check, task: role === 'main' ? 'chat' : undefined },
+      { gateGroup,origin, record, outputRetries, beforeAttempt:check, task: role === 'main' ? 'chat' : undefined },
     );
   };
 }

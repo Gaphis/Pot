@@ -33,9 +33,10 @@ async function review(ports:Ports, text:string, signal:AbortSignal, document:boo
 // repeat, timers and the transcript used by QQ's voice-to-text fallback.
 export function reviewedOutput(policy:ToolPolicy, ports:Ports):OutputAdapter {
   return {
+    supports:(group,kind)=>ports.output.supports?.(group,kind)??false,
     async send(reply,signal,beforeDelivery,commit) {
       signal.throwIfAborted();
-      const text=policy.outboundReview ? outgoingText(reply.segments) : '';
+      const text=policy.outboundReview && !reply.localReport ? outgoingText(reply.segments) : '';
       if (text.trim()) {
         const check=()=>{
           signal.throwIfAborted();

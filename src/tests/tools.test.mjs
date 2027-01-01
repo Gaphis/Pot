@@ -16,6 +16,7 @@ import { Harness } from '../../bin/harness/harness.js';
 import { SessionDocuments } from '../../bin/harness/documents/store.js';
 import { ModelRouter } from '../../bin/harness/models.js';
 import { fixture } from './voice-fixture.mjs';
+import { comfySettings } from './comfyui-fixture.mjs';
 import { tool } from './tool-fixtures.mjs';
 import { gate } from './role-fixtures.mjs';
 
@@ -178,19 +179,24 @@ test('failed optional services stay isolated and selected providers never fall b
   const cfg=config();
   const provider={generate:async()=>Buffer.alloc(0)};
   const router={drawingProvider:()=>provider,researchTools:()=>({search:async()=>[]})};
-  writeFileSync(join(root,'comfyui.json'),JSON.stringify({port:0,models:{}}));
+  writeFileSync(join(root,'comfyui.json'),JSON.stringify(comfySettings(0)));
   writeFileSync(join(root,'search.local.json'),JSON.stringify({searxng:{port:0}}));
   const {drawings,webAgent,failures,reload}=toolProviders(root,cfg,router,true);
   assert.deepEqual(failures().map(f=>f.id),['searxng','comfyui']);
   assert.equal(drawings.providers.resolve('pi'),provider);
   assert.ok(webAgent.providerIds().includes('pi'));
-  cfg.tools.providers={draw:'comfyui.test',web_research:'searxng'};
+  cfg.tools.providers={draw:'comfyui.demo',web_research:'searxng'};
   assert.equal(drawings.providers.resolve(drawings.defaultId),undefined);
   assert.equal(webAgent.bind(groupId,false).valid(),false);
   writeFileSync(join(root,'search.local.json'),JSON.stringify({searxng:{port:8080}}));
   reload('search');
   assert.equal(webAgent.bind(groupId,false).valid(),true);
   assert.deepEqual(failures().map(f=>f.id),['comfyui']);
+  writeFileSync(join(root,'comfyui.json'),JSON.stringify(comfySettings(8188)));
+  const repaired=toolProviders(root,cfg,router,true);
+  assert.deepEqual(repaired.failures(),[]);
+  assert.equal(repaired.drawings.named.get('demo'),cfg.tools.providers.draw);
+  assert.equal(typeof repaired.drawings.providers.resolve(cfg.tools.providers.draw).generate,'function');
 });
 
 test('drawing provider selection changes dynamically, keeps grants, dimensions and receipt order',async()=>{

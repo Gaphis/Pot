@@ -1,4 +1,5 @@
 import { bindTool } from './bindings.js';
+import { createHash } from 'node:crypto';
 import { legacyDrawingImages } from './legacy.js';
 import { z } from 'zod';
 import { BridgeError } from '../../shared/errors.js';
@@ -38,6 +39,7 @@ export function createDrawingModel(engine: DrawingExecutor) {
         const id = engine.scopeSession('draw',target,()=>session??engine.session('draw', groupId)),
           routing = engine.routing(target, id);
         let usage: UsageEvent['usage'],
+          failureTransport:UsageEvent['transport'],
           failed = true,
           drawError: string | undefined;
         try {
@@ -48,6 +50,7 @@ export function createDrawingModel(engine: DrawingExecutor) {
         } catch (error) {
           if (error instanceof BridgeError) {
             usage = error.usage;
+            failureTransport=error.transport;
             if (!signal.aborted) bindings.noteFailure(target.provider,error.code,error.transport,'draw',target.model);
           }
           const code = error instanceof BridgeError ? error.code : '';
@@ -79,7 +82,9 @@ export function createDrawingModel(engine: DrawingExecutor) {
           throw error;
         } finally {
           const durationMs = Math.round(performance.now() - started);
-          engine.publish({ role: 'draw', target, durationMs, usage, failed, routing, drawError });
+          engine.publish({ role: 'draw', target, durationMs, usage, failed, routing, drawError,
+            sessionTag:id && createHash('sha256').update(id).digest('hex').slice(0,12),
+            failureCode:drawError,transport:failureTransport });
         }
       },
     };

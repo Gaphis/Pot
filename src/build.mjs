@@ -93,6 +93,8 @@ if (!check) {
     .filter(file=>file.isFile() && /^[a-zA-Z0-9_-]+\.(html|css|js|svg)$/.test(file.name))
     .map(file=>file.name).sort();
   writeFileSync(web+'/manifest.json',JSON.stringify(assets)+'\n');
+  const {readSite}=await import('../'+compiled+'/admin/runtime/control-build.js');
+  readSite();
   await cp('src/bridge/web', compiled + '/bridge/web', { recursive: true });
   copyFileSync('src/bridge/check-deepseek.mjs', compiled + '/bridge/check-deepseek.mjs');
   prepare(output, false);

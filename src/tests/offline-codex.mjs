@@ -38,6 +38,18 @@ globalThis.fetch = async (url, init) => {
   appendFileSync(join(process.env.PI_CODING_AGENT_DIR,'requests.jsonl'),JSON.stringify({messages,voice,id,taskTrace,tools:names,system,declarations,speech,
     historyHead,toolAt,firstUser,lastUser,tailTools:lastHistory>=0 && toolAt>lastHistory && toolAt<lastUser && !tools?.length})+'\n');
   const last = messages.at(-1);
+  const apiFailure=last.match(/pot-api-error-(retry|paid|partial|unknown)/)?.[1];
+  if (apiFailure && !rejected.has(apiFailure)) {
+    rejected.add(apiFailure);
+    const events=[{type:'response.created',response:{id:'fixture',output:[]}}];
+    if (apiFailure==='partial') events.push({type:'response.output_text.delta',delta:'partial'});
+    events.push({type:'response.failed',response:{id:'fixture',status:'failed',
+      error:{code:apiFailure==='unknown'?'invalid_request_error':'api_error',message:'private fixture error'},
+      ...(apiFailure==='paid' && {usage:{input_tokens:12,output_tokens:0,total_tokens:12,
+        input_tokens_details:{cached_tokens:4}}})}});
+    return new Response(events.map(event=>'data: '+JSON.stringify(event)+'\n\n').join(''),
+      {headers:{'content-type':'text/event-stream'}});
+  }
   if (last.includes('pot-codex-first-429') && !rejected.has('429')) {
     rejected.add('429');
     return Response.json({error:{message:'do not expose fixture details'}},

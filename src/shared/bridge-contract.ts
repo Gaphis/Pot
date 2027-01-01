@@ -26,6 +26,7 @@ export interface ModelRequest {
   content: string;
   signal: AbortSignal;
   timeoutMs: number;
+  connectionTimeoutMs?:number;
 }
 export interface ModelResult {
   text: string;
@@ -57,7 +58,7 @@ export interface ModelProvider {
 // model operations and sanitized selection metadata are visible to Core.
 export interface ModelBridge extends ModelProvider {
   readonly ready:boolean;
-  selection():Promise<BridgeSelection>;
+  selection(timeoutMs?:number):Promise<BridgeSelection>;
   onHealth?: (ready:boolean,selection?:BridgeSelection)=>void;
   close():Promise<void>;
 }

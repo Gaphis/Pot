@@ -6,10 +6,12 @@ import type { Delegations } from '../delegations.js';
 import type { HarnessPorts } from '../ports.js';
 import type { Scheduler, Outcome } from '../scheduler.js';
 import { validPersonality } from '../personality.js';
+import { messageOrigin } from '../turn.js';
+import { usageSegments } from './usage-card.js';
 
 type CommandPorts = Pick<
   HarnessPorts,
-  'models' | 'schedules' | 'gateOnly' | 'canReply' | 'onlineSince' | 'personality' | 'output'
+  'models' | 'schedules' | 'gateOnly' | 'canReply' | 'onlineSince' | 'personality' | 'output' | 'groupUsage'
 >;
 const drawAdmission = Symbol('draw-admission');
 export class CommandHandler {
@@ -48,6 +50,7 @@ export class CommandHandler {
           {
             models: this.ports.models,
             toolStatus:()=>this.status(message,drawAccess),
+            usage:()=>usageSegments(groupId,this.ports,signal),
             schedules: this.ports.schedules,
             onlineSince: this.ports.onlineSince?.() ?? this.startedAt,
             drawingConfigured: this.drawing.queues.configured,drawingHelp:this.drawing.queues.help,
@@ -67,10 +70,11 @@ export class CommandHandler {
         }
         if (this.ports.gateOnly?.(groupId) !== undefined) return 'observed';
         if (this.ports.canReply?.(groupId)===false) return 'skipped';
-        await this.ports.output.send({ groupId, replyToId: id, sourceIds: [id], segments }, signal);
+        await this.ports.output.send({ groupId, replyToId: id, sourceIds: [id], segments,
+          ...(command.name==='usage' && {localReport:true as const}) }, signal);
         return 'replied';
       },
-      { resource: command.name === 'draw' && !/^result$/i.test(command.argument) &&
+      { origin:messageOrigin([message],'command'),resource: command.name === 'draw' && !/^result$/i.test(command.argument) &&
         this.drawing.queues.configured ? drawAdmission : undefined },
     ).id;
   }

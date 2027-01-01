@@ -1,4 +1,5 @@
 import { BridgeError, type TokenUsage, type TransportFailure } from '../../../../shared/errors.js';
+import { reportedUsage } from './provider-usage.js';
 
 type ProviderResponse = {status:number;headers:Record<string,string>};
 type Failure = {
@@ -65,17 +66,16 @@ function inspectFailure(error:unknown,errorMessage?:string) {
   return {status,retryAfterMs,details,preconnect};
 }
 
-function hasUsage(usage?:TokenUsage) {
-  return !!usage && [usage.input,usage.output,usage.cacheRead,usage.cacheWrite,usage.totalTokens]
-    .some(value=>(value??0)>0);
-}
+const temporaryErrors=new Set(['api_error','server_error','overloaded_error']);
 
 export class ProviderAttempt {
   private status?:number;
   private retryAfterMs?:number;
   private responded=false;
   private streamed=false;
-  private streamUsage=false;
+  private outputStarted=false;
+  private apiError=false;
+  reportedUsage?:TokenUsage;
 
   observeResponse(response:ProviderResponse) {
     this.responded=true;
@@ -85,11 +85,16 @@ export class ProviderAttempt {
 
   observeStream(event:unknown) {
     this.streamed=true;
-    if(event && typeof event==='object'){
-      const holder='response' in event && event.response && typeof event.response==='object' ? event.response : event;
-      const usage='usage' in holder && holder.usage && typeof holder.usage==='object' ? holder.usage : undefined;
-      if(usage && Object.values(usage).some(value=>typeof value==='number' && value>0))this.streamUsage=true;
-    }
+    this.reportedUsage=reportedUsage(event)??this.reportedUsage;
+    const frame=event as {type?:string;code?:string;error?:{type?:string;code?:string};
+      response?:{error?:{code?:string;type?:string};output?:unknown[]}}|null;
+    const error=frame?.response?.error??frame?.error;
+    const code=error?.code??error?.type??frame?.code;
+    if (typeof code==='string' && temporaryErrors.has(code.toLowerCase())) this.apiError=true;
+    // An error envelope and response lifecycle metadata do not establish
+    // that a text block or a tool invocation has already been produced.
+    if (frame?.response?.output?.length || !['response.created','response.in_progress','response.failed','error'].includes(frame?.type??''))
+      this.outputStarted=true;
   }
 
   failure({provider,stopReason,errorMessage,error,usage,output}:Failure) {
@@ -97,6 +102,9 @@ export class ProviderAttempt {
     this.status ??= failure.status;
     this.retryAfterMs ??= failure.retryAfterMs;
     const {details,preconnect}=failure;
+    usage??=this.reportedUsage;
+    const explicitApiError=this.apiError || /\b(?:api_error|server_error|overloaded_error)\b/iu.test(details) ||
+      /^api error[.!]?$/iu.test(errorMessage?.trim()??'');
     let kind:TransportFailure['kind'];
     if(this.status===401 || this.status===402)kind='account';
     else if(this.status===429)kind='rate_limit';
@@ -106,12 +114,14 @@ export class ProviderAttempt {
     else if(stopReason==='aborted' || interrupted.test(details))kind='interrupted';
     else if(network.test(details) || preconnect)kind=this.responded || this.streamed ? 'interrupted' : 'network';
     else if(rate.test(details))kind='rate_limit';
+    else if(explicitApiError)kind='api_error';
     else if(overload.test(details))kind='overload';
     else kind=this.responded || this.streamed ? 'interrupted' : 'unknown';
-    const clean=!this.streamed && !this.streamUsage && !output && !hasUsage(usage);
+    const clean=!this.outputStarted && !output && !usage && stopReason!=='aborted';
     const temporaryStatus=this.status!==undefined && temporaryStatuses.has(this.status);
     const retryable=kind==='network' ? clean && !this.responded && preconnect :
-      clean && temporaryStatus && (kind==='overload' || kind==='rate_limit');
+      clean && (temporaryStatus || (this.status===undefined && explicitApiError)) &&
+        (kind==='overload' || kind==='api_error' || kind==='rate_limit');
     const transport:TransportFailure={kind,retryable,
       ...(this.status!==undefined && {status:this.status}),
       ...(this.retryAfterMs!==undefined && {retryAfterMs:this.retryAfterMs})};

@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
+import { setImmediate as tick } from 'node:timers/promises';
+import { InputError } from '../../bin/shared/errors.js';
 import { ImageCache } from '../../bin/admin/images.js';
 import { ContentSettings } from '../../bin/admin/content-settings.js';
 import { ContentRegistry } from '../../bin/harness/content/registry.js';
@@ -210,8 +212,9 @@ test('cold start isolates retired and malformed content services without changin
   assert.equal(settings.registry.get('image'),undefined);
   assert.ok(settings.registry.get('document'));
   assert.ok(settings.registry.sender('image'));
-  assert.throws(()=>settings.save(view));
-  assert.deepEqual(JSON.parse(readFileSync(file)),raw);
+  const {version,resolvers,cacheHours}=view;
+  assert.throws(()=>settings.save({version,resolvers,cacheHours}),{constructor:InputError,message:view.warning});
+  assert.equal(readFileSync(file,'utf8'),JSON.stringify(raw));
   writeFileSync(file,JSON.stringify(defaults));
   settings.reload();
   assert.equal(settings.snapshot().warning,'');
@@ -235,6 +238,34 @@ test('content services release replaced and discarded instances once, including 
   await Promise.all([registry.close(),registry.close()]);
   assert.throws(pending);
   assert.deepEqual(closed,[2,3,5,1,6,4]);
+});
+
+test('shared content candidates survive either discard order and close once after the last owner',async()=>{
+  for (const first of [0,1]) {
+    const gate=Promise.withResolvers();
+    let calls=0,completed=0;
+    const shared={
+      async card(){assert.equal(calls,0);},
+      async close(){calls++;await gate.promise;completed++;},
+    };
+    const plugin={id:'fixture',create:({value})=>value ? shared : {card:async()=>undefined}};
+    const config=value=>({providers:{a:{plugin:'fixture',options:{value}}},
+      resolvers:{image:null,detail:null,document:null,card:'a'}});
+    const registry=new ContentRegistry(vision,config(0),[plugin]);
+    const candidates=[registry.prepare(config(1)),registry.prepare(config(2))];
+    candidates[first].discard();
+    await tick();
+    candidates[1-first]();
+    await registry.get('card')('https://example.invalid/',()=>assert.fail(),signal());
+    const done=[];
+    const closing=[registry.close(),registry.close()].map(work=>work.then(()=>done.push(completed)));
+    await tick();
+    assert.equal(calls,1);
+    assert.deepEqual(done,[]);
+    gate.resolve();
+    await Promise.all(closing);
+    assert.deepEqual(done,[1,1]);
+  }
 });
 
 test('invalid providers cannot silently switch tasks or endpoints, and recovery publishes one validated config',t=>{

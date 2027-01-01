@@ -14,10 +14,11 @@ export class JsonlBridge extends BridgeSupervisor<BridgeSelection> implements Mo
 
   protected handshake():Promise<BridgeSelection|undefined> { return this.selection(); }
 
-  async selection() {
+  async selection(timeoutMs=this.connectionTimeoutMs) {
+    this.connectionTimeoutMs=timeoutMs;
     const worker = this.worker;
-    const timeout=AbortSignal.timeout(12000);
-    const result=await this.exchange('selection',undefined,timeout,12000,
+    const timeout=AbortSignal.timeout(timeoutMs);
+    const result=await this.exchange('selection',undefined,timeout,timeoutMs,
       data=>bridgeSelection.parse(data)).catch(error => {
         // An invalid startup handshake can leave a live but unusable process.
         if (!worker.pending.size && !(error instanceof BridgeError && error.code === 'BUSY')) worker.child.kill('SIGKILL');

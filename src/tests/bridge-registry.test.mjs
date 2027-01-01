@@ -364,6 +364,22 @@ test('Pi user-declared key names enable custom offline selection only for Pi',as
   assert.doesNotMatch(JSON.stringify(registry.snapshot()),/POT_DEMO_LOCAL_KEY|test-only-value/);
 });
 
+test('bridge handshakes use the configured timeout for each new connection',async t=>{
+  const {file,base,apply}=temporaryRegistry(t);
+  const times=[];
+  const plugin={...base,create:()=>({...base.create(),async selection(timeout){
+    times.push(timeout);
+    return demoTarget('base');
+  }})};
+  let timeout=60000;
+  const registry=new BridgeRegistry([plugin],file,undefined,{},false,()=>timeout);
+  t.after(()=>registry.close());
+  await registry.start();
+  timeout=3500;
+  await apply(registry,{restart:'pi'});
+  assert.deepEqual(times,[60000,3500]);
+});
+
 test('initial timeout recovers automatically without retrying malformed selections or reviving a disabled bridge',async t=>{
   const {file,base,apply}=temporaryRegistry(t);
   writeFileSync(file,JSON.stringify({enabled:['pi','broken','removed']}));
@@ -396,6 +412,37 @@ test('initial timeout recovers automatically without retrying malformed selectio
   assert.equal(registry.routes().main.selection.ready,true);
   assert.equal(registry.snapshot().revision,revision);
   assert.equal(registry.snapshot().plugins[0].failure,undefined);
+});
+
+test('repairing a current field preserves retired values on the same bridge until explicit removal',async t=>{
+  const {file,make,apply}=temporaryRegistry(t);
+  const plugin={id:'fixture',label:'Fixture',fields:[{key:'mode',label:'Mode'}],create({options}){
+    assert.deepEqual(options,{mode:options.mode});
+    return {ready:true,selection:async()=>demoTarget('fixture'),async close(){}};
+  }};
+  for (const mode of ['ok',3]) {
+    const settings={enabled:['fixture'],options:{fixture:{mode,legacy:'preserve'}}};
+    writeFileSync(file,JSON.stringify(settings));
+    const reg=make([plugin]);
+    t.after(()=>reg.close());
+    await reg.start();
+    assert.equal(reg.routes().main.selection.ready,mode==='ok');
+    assert.deepEqual(reg.snapshot().retainedOptions,['fixture']);
+    assert.doesNotMatch(JSON.stringify(reg.snapshot()),/preserve/);
+    await apply(reg,{settings:{enabled:['fixture'],options:{fixture:{mode:'fixed'}}}});
+    assert.equal(reg.routes().main.selection.ready,true);
+    assert.deepEqual(JSON.parse(readFileSync(file)).options.fixture,{mode:'fixed',legacy:'preserve'});
+    await reg.close();
+    const reopened=make([plugin]);
+    t.after(()=>reopened.close());
+    await reopened.start();
+    assert.equal(reopened.routes().main.selection.ready,true);
+    assert.deepEqual(reopened.snapshot().retainedOptions,['fixture']);
+    assert.deepEqual(reopened.snapshot().settings.options.fixture,{mode:'fixed'});
+    await apply(reopened,{removeOptions:'fixture'});
+    assert.deepEqual(JSON.parse(readFileSync(file)).options.fixture,{mode:'fixed'});
+    await reopened.close();
+  }
 });
 
 test('corrupt bridge options stay local and only disable the affected bridge until repaired',async t=>{
