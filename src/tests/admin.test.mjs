@@ -129,6 +129,25 @@ async function newInstance(api,previous) {
   assert.fail('No replacement worker became ready on the original control port');
 }
 
+test('a broken optional drawing service and missing panel leave the authenticated API usable',async t=>{
+  const {cwd,url,api,raw}=await instance(t,['--pi'],'supervisor',false,{prepare(dir){
+    writeFileSync(dir+'/config/comfyui.json',JSON.stringify({port:0,models:{}}));
+    rmSync(dir+'/bin/admin/web/pi-login.js');
+  }});
+  const state=await api();
+  assert.equal(state.runtime.phase,'ready');
+  assert.equal(state.modelReady,true);
+  assert.deepEqual(state.serviceFailures,[{id:'comfyui',stage:'draw',reason:'INITIALIZATION_FAILED'}]);
+  assert.equal((await fetch(new URL('/',url))).status,503);
+  assert.equal((await raw('health',undefined,{Authorization:''})).status,401);
+  cpSync(root+'bin/admin/web/pi-login.js',cwd+'/bin/admin/web/pi-login.js');
+  rmSync(cwd+'/config/comfyui.json');
+  assert.equal((await raw('restart',{})).status,202);
+  await newInstance(api,state.instanceId);
+  assert.deepEqual((await api()).serviceFailures,[]);
+  assert.equal((await fetch(new URL('/',url))).status,200);
+});
+
 test('runtime cleanup is shared by concurrent callers and releases earlier resources after a failure',async()=>{
   const {CleanupStack}=await import('../../bin/admin/runtime/cleanup.js');
   const stack=new CleanupStack(),released=[];

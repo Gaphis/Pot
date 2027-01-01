@@ -85,7 +85,14 @@ const compiled=stage+'/compiled';
 if (!check) await rm(compiled,{recursive:true,force:true});
 run(process.execPath, [stage + '/node_modules/typescript/bin/tsc', '-p', stage, ...(check ? ['--noEmit'] : ['--outDir',compiled])]);
 if (!check) {
+  // Validate service IDs, settings ownership and defaults before publishing the build.
+  await import('../'+compiled+'/harness/service-catalog.js');
   await cp('src/admin/web', compiled + '/admin/web', { recursive: true });
+  const web=compiled+'/admin/web';
+  const assets=readdirSync(web,{withFileTypes:true})
+    .filter(file=>file.isFile() && /^[a-zA-Z0-9_-]+\.(html|css|js|svg)$/.test(file.name))
+    .map(file=>file.name).sort();
+  writeFileSync(web+'/manifest.json',JSON.stringify(assets)+'\n');
   await cp('src/bridge/web', compiled + '/bridge/web', { recursive: true });
   copyFileSync('src/bridge/check-deepseek.mjs', compiled + '/bridge/check-deepseek.mjs');
   prepare(output, false);

@@ -195,6 +195,48 @@ test('detail expiry is driven by hits, group and query, and a shorter live cache
   assert.equal((await inspect(cache,m)).basis,'3');
 });
 
+test('cold start isolates retired and malformed content services without changing saved routes',t=>{
+  const file=join(temp(t),'content.local.json');
+  const raw=structuredClone(defaults);
+  raw.providers.retired={plugin:'removed',options:{value:'private-value'}};
+  raw.providers.bad={plugin:'http-vision',options:{endpoint:'file:///private-value'}};
+  raw.providers.broken={plugin:42};
+  raw.resolvers.image='bad';
+  writeFileSync(file,JSON.stringify(raw));
+  const settings=new ContentSettings(file,vision);
+  const view=settings.snapshot();
+  assert.match(view.warning,/retired/);
+  assert.doesNotMatch(JSON.stringify(view),/private-value/);
+  assert.equal(settings.registry.get('image'),undefined);
+  assert.ok(settings.registry.get('document'));
+  assert.ok(settings.registry.sender('image'));
+  assert.throws(()=>settings.save(view));
+  assert.deepEqual(JSON.parse(readFileSync(file)),raw);
+  writeFileSync(file,JSON.stringify(defaults));
+  settings.reload();
+  assert.equal(settings.snapshot().warning,'');
+});
+
+test('content services release replaced and discarded instances once, including failed preparation',async()=>{
+  const closed=[];
+  const plugin={id:'fixture',create:({value})=>({card:async()=>undefined,close:async()=>closed.push(value)})};
+  const config=value=>({providers:{a:{plugin:'fixture',options:{value}}},
+    resolvers:{image:null,detail:null,document:null,card:'a'}});
+  const registry=new ContentRegistry(vision,config(1),[plugin]);
+  registry.prepare(config(1))();
+  const invalid=config(2);
+  invalid.resolvers.image='a';
+  assert.throws(()=>registry.prepare(invalid));
+  registry.prepare(config(3)).discard();
+  const stale=registry.prepare(config(5));
+  registry.prepare(config(4))();
+  assert.throws(stale);
+  const pending=registry.prepare(config(6));
+  await Promise.all([registry.close(),registry.close()]);
+  assert.throws(pending);
+  assert.deepEqual(closed,[2,3,5,1,6,4]);
+});
+
 test('invalid providers cannot silently switch tasks or endpoints, and recovery publishes one validated config',t=>{
   const path=join(temp(t),'content.local.json');
   writeFileSync(path,'{}');

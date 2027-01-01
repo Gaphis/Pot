@@ -1,4 +1,5 @@
 import { activityInstruction,activityContext } from './tools/activity.js';
+import { channelFor } from '../shared/channel.js';
 import type { ActivityAction } from './activities.js';
 import { currentTurnId } from './turn.js';
 import { TaskAgents } from './tasks/agent.js';
@@ -157,7 +158,7 @@ export class Harness {
     // Only a verified self message in this room can accelerate a quote.
     // Do not count it as a real @ or give it an unconditional reply.
     delete message.repliesToBot;
-    if (groupId.startsWith('ob11:') && !message.isSelf && message.replyToId && !message.mentionTarget) {
+    if (channelFor(groupId).resolveQuotes && !message.isSelf && message.replyToId && !message.mentionTarget) {
       const parent=this.messages.get(groupId,message.replyToId);
       if (parent?.isSelf || (!parent && this.ports.archive?.quote(message)?.self)) message.repliesToBot=true;
     }

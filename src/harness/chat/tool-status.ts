@@ -60,7 +60,7 @@ export function toolStatus(message:Message,config:Config,ports:HarnessPorts,
       case 'reply_voice':
         if (!channel.voice) continue;
         ok=media('audio') && !!ports.voice && ports.voice.available?.()!==false;break;
-      case 'reply_mention': if (!group || !/^(?:qq|ob11):/.test(groupId)) continue;ok=true;break;
+      case 'reply_mention': if (!group || !channel.mentions) continue;ok=true;break;
       case 'draw':
         if (!media('image') || !caps.drawEnabled) ok=false;
         else if (drawings.defaultModel && !access?.registered()) { add('需授权',title);continue; }
@@ -85,7 +85,7 @@ export function toolStatus(message:Message,config:Config,ports:HarnessPorts,
       case 'verify_public': if (!caps.researchEnabled && !ports.taskTypes?.some(t=>t.publicLookup)) continue;
         add('需明确外查请求',title);continue;
       case 'group_activity': if (!group || !ports.activities) continue;add('需管理台创建',title);continue;
-      case 'forward_read': if (!groupId.startsWith('ob11:'))continue;add('需转发记录',title);continue;
+      case 'forward_read': if (!channel.forwards)continue;add('需转发记录',title);continue;
       case 'topic_summary': if (!group) continue;ok=!!caps.topicEnabled;break;
       case 'history_exact':case 'history_fuzzy':
         if (!group) continue;

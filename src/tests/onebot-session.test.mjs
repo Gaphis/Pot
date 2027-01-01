@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
-import {mkdtempSync,rmSync,writeFileSync,mkdirSync} from 'node:fs';
+import {copyFileSync,mkdtempSync,rmSync,writeFileSync,mkdirSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createRequire} from 'node:module';
@@ -28,7 +28,8 @@ async function until(check) {
 
 test('OneBot routes granted group tools, reads a safe image, sends voice, honors quoted bot turns and repeats',async t=>{
   const root=mkdtempSync(join(tmpdir(),'pot-ob-session-'));
-  const config={...loadConfig(new URL('../../config/harness.json',import.meta.url)),directWindowMs:0};
+  copyFileSync(new URL('../../config/harness.defaults.json',import.meta.url),join(root,'harness.defaults.json'));
+  const config={...loadConfig(join(root,'harness.json')),directWindowMs:0};
   const calls=[],sent=[],downloads=[];
   const models=new ModelRouter(config,'deepseek',{deepseek:{async complete(req){
     const data=req.role==='vision'?{}:JSON.parse(req.content);

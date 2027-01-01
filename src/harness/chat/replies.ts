@@ -29,9 +29,9 @@ function quoteFor(turn:SelectedTurn, selectedId?:string, sequence?:1|2) {
   const {last, context:{triggers,kind}, decision, access}=turn;
   const target=selectedId ? triggers.find(m=>m.id===selectedId) : last;
   if (!target || target.isSelf || target.groupId!==last.groupId) return;
-  const scope=channelFor(target.groupId).scopeKind;
-  if (scope==='private' && !target.groupId.startsWith('qq:')) return;
-  if (scope==='unknown') return sequence===1 ? access.get(target)?.reference : undefined;
+  const channel=channelFor(target.groupId);
+  if (channel.scopeKind==='private' && !channel.privateQuotes) return;
+  if (channel.scopeKind==='unknown') return sequence===1 ? access.get(target)?.reference : undefined;
   const directed=selectedId || target.mentionedBot || target.explicit || target.replyToId || target.unresolvedQuote ||
     decision.focus?.length || decision.continueFrom || ['直接请求','被点名','延续对话','群聊问句'].includes(decision.reason ?? '');
   if (!directed && kind!=='direct' && !sequence) return;

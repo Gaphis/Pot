@@ -2,7 +2,8 @@ import { z } from 'zod';
 import { actionSource,userText } from '../../shared/content.js';
 import { isGroup } from '../../shared/channel.js';
 import { InputError } from '../../shared/errors.js';
-import type { ActivityAction,Activities } from '../activities.js';
+import type { ActivityAction } from '../activities.js';
+import type { ActivityPort } from '../ports.js';
 import type { Message } from '../contracts.js';
 import { chat,type MainToolRegistry } from './host.js';
 import { serviceTool } from './services.js';
@@ -25,7 +26,7 @@ export function activityInstruction(message:Message):ActivityAction|undefined {
   return {id:match[2]!,action:match[1]==='退出'?'leave':'join',...(match[3] && {choice:Number(match[3])})};
 }
 
-export function activityContext(activities:Activities,message:Message) {
+export function activityContext(activities:ActivityPort,message:Message) {
   const id=/#([a-f0-9]{8})(?![a-f0-9])/i.exec(message.text)?.[1];
   if (id) {
     try {

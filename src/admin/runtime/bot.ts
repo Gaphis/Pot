@@ -5,6 +5,7 @@ import { basename, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadConfig } from '../../harness/config.js';
 import { ModelRouter } from '../../harness/models.js';
+import { legacyProblem } from '../../harness/models/legacy.js';
 import { PiNetwork } from '../pi-network.js';
 import { PiProvider } from '../../harness/pi-provider.js';
 import { toolProviders } from '../tool-providers.js';
@@ -54,9 +55,7 @@ async function assembleBot(hooks:RuntimeHooks,resources:CleanupStack) {
   } else {
     resources.defer(()=>pi?.close());
     // Compatibility for hosts explicitly launched with the old provider flags.
-    const configured=Object.values(limits).every(({provider:p})=>(p==='deepseek'||p==='openai') && enabled[p] &&
-      (p==='deepseek'?process.env.DEEPSEEK_API_KEY:process.env.OPENAI_API_KEY)?.trim());
-    if(configured && piNetwork.active)pi=new PiProvider(enabled,imageRoot,false,piNetwork.active);
+    if(!legacyProblem(limits,enabled) && piNetwork.active)pi=new PiProvider(enabled,imageRoot,false,piNetwork.active);
   }
   const profile=bridges ? bridges.routes().main.id : values.profile;
   const legacyDeepseek = !values.bridges && enabled.deepseek && !!process.env.DEEPSEEK_API_KEY?.trim();
@@ -74,7 +73,8 @@ async function assembleBot(hooks:RuntimeHooks,resources:CleanupStack) {
   const router = new ModelRouter(config,values.profile,providers,undefined,undefined,key=>contexts.session(key));
   if (bridges) router.bindBridges(bridges.routes());
   const content=new ContentSettings(root+'content.local.json',router);
-  const {voice,webAgent,drawings,reload} = toolProviders(root,config,router,!!(values['qq-search'] && (bridges || pi)),content.registry);
+  resources.defer(()=>content.registry.close());
+  const {voice,webAgent,drawings,reload,failures} = toolProviders(root,config,router,!!(values['qq-search'] && (bridges || pi)),content.registry);
   // Static repeats compare originals even when the selected Pi models are text-only.
   // Previously downloaded originals still expire while vision or Pi is offline.
   const managedCache = imageRoot || existsSync(cacheFolder)
@@ -127,6 +127,7 @@ async function assembleBot(hooks:RuntimeHooks,resources:CleanupStack) {
     health,
     snapshot: (view:StateView,cursor?:PollCursor) => ({
       ...manager.snapshot(view==='full',cursor,view==='plugins'||view==='full'),
+      serviceFailures:view==='plugins'||view==='full' ? failures() : undefined,
       ...(view==='interest' && {gateSamples:manager.gateSamples(),shortPreview:manager.shortPreview()}), ...health(), agentModels:router.agentModels,bridges:bridges?.snapshot(),
     }),
     close: () => resources.close(),

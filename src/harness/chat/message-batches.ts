@@ -1,6 +1,6 @@
 import { hasUserText, unsupportedMediaOnly, mediaType } from '../../shared/content.js';
 import { BridgeError } from '../../shared/errors.js';
-import { isGroup } from '../../shared/channel.js';
+import { channelFor, isGroup } from '../../shared/channel.js';
 import { Supplements } from './supplements.js';
 import { toolModel, permitted } from '../tools.js';
 import type { Config, Message } from '../contracts.js';
@@ -303,7 +303,7 @@ export class MessageBatches {
     // Only a cancelled, read-only inference may be reconsidered. Never
     // replay a lookup, tool, outbound review, acknowledgement or delivery.
     let reading=false;
-    if (!recovered && groupId.startsWith('ob11:')) this.reconsider.set(groupId,(ids,mayContain)=>{
+    if (!recovered && channelFor(groupId).resolveQuotes) this.reconsider.set(groupId,(ids,mayContain)=>{
       if (!reading || !signal.aborted || !triggers.some(m=>mayContain(m.id)) ||
           triggers.some(m=>ids.has(m.id) || (m.replyToId && ids.has(m.replyToId)) ||
             (m.quoteSourceId && ids.has(m.quoteSourceId)) ||

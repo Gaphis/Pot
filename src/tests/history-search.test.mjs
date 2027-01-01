@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {loadConfig} from '../../bin/harness/config.js';
 import {GroupArchive} from '../../bin/harness/group-archive.js';
+import {searchHistory} from '../../bin/harness/history-search.js';
 import {Harness} from '../../bin/harness/harness.js';
 import {ModelRouter} from '../../bin/harness/models.js';
 import {mainTools} from '../../bin/harness/main-tools.js';
@@ -16,6 +17,23 @@ const alice='synthetic-member-001', bob='synthetic-member-002';
 const at=Date.parse('2026-12-01T12:00:00+08:00');
 const msg=(id,text,extra={})=>({groupId:group,userId:alice,id:String(id),text,timestamp:at,attachments:[],...extra});
 const exact={sender:'me',from:'2026-12-01 12:00',to:'2026-12-01 12:05'};
+test('a room-scoped reader can rank memory records and enforce the current visibility boundary',async()=>{
+  const anchor=msg('ask','search');
+  const rows=[{seq:2,id:'recent',at,sender:null,body:'hello',clipped:0},
+    {seq:1,id:'old',at:at-1000,sender:null,body:'hello',clipped:0}];
+  let cutoff=0,hidden=false;
+  const open=()=>({
+    cutoff,anchor:()=>({seq:3,hidden}),recent:before=>rows.filter(row=>row.seq<before && row.at>=cutoff),
+    media:()=>[],
+  });
+  const query=()=>searchHistory(open,anchor,anchor.id,{name:'history_fuzzy',args:{query:'hello'}},AbortSignal.timeout(1000));
+  assert.equal((await query()).items.length,2);
+  cutoff=at;
+  assert.equal((await query()).items.length,1);
+  hidden=true;
+  await assert.rejects(query(),{code:'HISTORY_UNAVAILABLE'});
+});
+
 function setup(t,{choice,rank,days,overrides,needRag=false,answer}={}) {
   const config=loadConfig(new URL('../../config/harness.json',import.meta.url));
   config.tools={byModel:{},byGroup:{},providers:{},disabled:['recall_memory']};

@@ -12,7 +12,11 @@ export type ContentModels=VisionModels & SpeechModels & Pick<ModelRouter,'ready'
 export type ImageSource = {digest:string; read:()=>Promise<Buffer>};
 export type PublicCard={site:string;url:string;title?:string;author?:string;description?:string;durationSeconds?:number};
 export type Senders=Record<'image'|'audio'|'document',(data:Buffer,signal:AbortSignal)=>Promise<Buffer>>;
-export type Capabilities=Partial<Resolvers> & {send?:Partial<Senders>;retryImage?:import('../../shared/channel.js').PreparedMedia['retryImage']};
+export type Capabilities=Partial<Resolvers> & {
+  send?:Partial<Senders>;
+  retryImage?:import('../../shared/channel.js').PreparedMedia['retryImage'];
+  close?():void|Promise<void>;
+};
 export interface Resolvers {
   image:{
     ready():boolean;

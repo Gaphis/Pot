@@ -172,6 +172,27 @@ test('hot-swapping loopback speech and search preserves tool inputs without fall
   assert.equal(calls.length,3);
 });
 
+test('failed optional services stay isolated and selected providers never fall back',t=>{
+  const root=mkdtempSync(join(tmpdir(),'pot-failed-services-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const cfg=config();
+  const provider={generate:async()=>Buffer.alloc(0)};
+  const router={drawingProvider:()=>provider,researchTools:()=>({search:async()=>[]})};
+  writeFileSync(join(root,'comfyui.json'),JSON.stringify({port:0,models:{}}));
+  writeFileSync(join(root,'search.local.json'),JSON.stringify({searxng:{port:0}}));
+  const {drawings,webAgent,failures,reload}=toolProviders(root,cfg,router,true);
+  assert.deepEqual(failures().map(f=>f.id),['searxng','comfyui']);
+  assert.equal(drawings.providers.resolve('pi'),provider);
+  assert.ok(webAgent.providerIds().includes('pi'));
+  cfg.tools.providers={draw:'comfyui.test',web_research:'searxng'};
+  assert.equal(drawings.providers.resolve(drawings.defaultId),undefined);
+  assert.equal(webAgent.bind(groupId,false).valid(),false);
+  writeFileSync(join(root,'search.local.json'),JSON.stringify({searxng:{port:8080}}));
+  reload('search');
+  assert.equal(webAgent.bind(groupId,false).valid(),true);
+  assert.deepEqual(failures().map(f=>f.id),['comfyui']);
+});
+
 test('drawing provider selection changes dynamically, keeps grants, dimensions and receipt order',async()=>{
   const cfg=config(),jobs=[],sent=[],declarations=[];
   const model='local';

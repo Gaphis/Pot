@@ -1,4 +1,5 @@
 import type { GateHistory } from '../gate-history.js';
+import type { ActivityPort,DocumentPort } from '../ports.js';
 import type { Message, Segment, VoiceProvider, StickerProvider } from '../contracts.js';
 import type { DrawAccess, DrawingRequest } from '../commands.js';
 import type { GroupArchive } from '../group-archive.js';
@@ -53,9 +54,9 @@ export type ChatHost = LookupHost & {
   lookup:(request:LookupRequest)=>Promise<Outcome>;
   voice?:VoiceProvider;
   stickers?:StickerProvider;
-  activities?:import('../activities.js').Activities;
+  activities?:ActivityPort;
   forward?:import('../../shared/tool-services.js').ForwardSource;
-  documents?:import('../documents/store.js').SessionDocuments;
+  documents?:DocumentPort;
   canSendDocument?:()=>boolean;
   onVoiceFallback?:(group:string,reason:string)=>void;
   submitDrawing:(request:DrawingRequest,access:DrawAccess|undefined,signal:AbortSignal,timestamp:number,
@@ -68,7 +69,7 @@ export type ChatHost = LookupHost & {
 // A timed invocation has no access to current chat history.
 type Research = {research:(task:ResearchTask)=>Promise<Outcome>};
 export type ToolHost = ChatHost
-  | {phase:'activity';activities:import('../activities.js').Activities}
+  | {phase:'activity';activities:ActivityPort}
   | {phase:'watch';fetch:import('../../shared/web-contract.js').PageFetch}
   | {phase:'verification';turn:ToolTurn;verify:(query:string,task:string|undefined,signal:AbortSignal)=>Promise<unknown>}
   | (LookupHost & Research & {

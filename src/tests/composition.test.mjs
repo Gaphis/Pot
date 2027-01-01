@@ -14,6 +14,9 @@ import { messageSchema } from '../../bin/harness/contracts.js';
 import { ModelExecutor } from '../../bin/harness/models/executor.js';
 import { ModelRouter } from '../../bin/harness/models.js';
 import { loadConfig } from '../../bin/harness/config.js';
+import { registerChannel } from '../../bin/shared/channel.js';
+import { Harness } from '../../bin/harness/harness.js';
+import { directRouter } from './role-fixtures.mjs';
 
 const cfg = loadConfig(new URL('../../config/harness.json', import.meta.url));
 const room = 'qq:123:group:G';
@@ -25,6 +28,38 @@ function workspace(t) {
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   return folder;
 }
+
+test('a registered channel can continue a quoted conversation after reconnect and withdraw its descendants',async t=>{
+  const common={voice:false,maskSender:true,resolveQuotes:true};
+  registerChannel('fixture',{
+    room:{...common,scopeKind:'group',repeat:false},
+    peer:{...common,scopeKind:'private',repeat:false},
+  });
+  const config={...cfg,directWindowMs:0,tools:{disabled:[],byGroup:{},byModel:{},providers:{}}};
+  const groupId='fixture:bot:room:1',direct='fixture:bot:peer:1';
+  const sent=[];
+  const ports={models:directRouter(config),output:{async send(reply){
+    sent.push(reply);
+    return {id:'bot-'+sent.length};
+  }}};
+  const first=new Harness(config,ports);
+  first.receive(msg('one',{groupId,scopeKind:'group',mentionedBot:true}));
+  first.receive(msg('one',{groupId:direct,scopeKind:'private',explicit:true}));
+  await first.flush();
+  assert.deepEqual(new Set(sent.map(r=>r.groupId)),new Set([groupId,direct]));
+  const parent=first.messages.recent(groupId,'bot-'+(sent.findIndex(r=>r.groupId===groupId)+1),1)[0];
+  assert.ok(parent.isSelf);
+  await first.stop(true);
+  const second=new Harness(config,{...ports,messages:first.messages});
+  t.after(()=>second.stop());
+  second.receive(msg('two',{groupId,scopeKind:'group',replyToId:parent.id}));
+  assert.equal(second.messages.get(groupId,'two').repliesToBot,true);
+  await second.flush();
+  assert.equal(sent.length,3);
+  second.withdraw(groupId,parent.id);
+  assert.equal(second.messages.get(groupId,'two'),undefined);
+  assert.ok(second.messages.get(direct,'one'));
+});
 
 test('a managed QQ departure revokes only that room on disk until explicitly reauthorized',t=>{
   const file=join(workspace(t),'qq-bot.local.json');

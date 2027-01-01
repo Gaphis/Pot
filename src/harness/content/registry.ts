@@ -7,39 +7,94 @@ const kinds=['image','detail','document','card','audio'] as const;
 type Kind=typeof kinds[number];
 
 function resolve(raw:unknown,models:ContentModels|undefined,plugins:readonly ContentPlugin[],
-    current?:{config:ReturnType<typeof contentConfig.parse>;providers:Map<string,Capabilities>}) {
+    current?:{config:ReturnType<typeof contentConfig.parse>;providers:Map<string,Capabilities>},
+    invalid?:Set<string>,created:Capabilities[]=[]) {
   const config=contentConfig.parse(raw);
   const types=new Map(plugins.map(plugin=>[plugin.id,plugin]));
   if (types.size!==plugins.length) throw Error('Duplicate content plugin.');
   const providers=new Map<string,Capabilities>();
   for (const [id,{plugin,options}] of Object.entries(config.providers)) {
     const factory=types.get(plugin);
-    if (!factory) throw Error('Unknown content plugin.');
     const prior=current?.providers.get(id);
-    providers.set(id,prior && isDeepStrictEqual(current?.config.providers[id],config.providers[id]) ?
-      prior : factory.create(options,{models}));
+    if (prior && isDeepStrictEqual(current?.config.providers[id],config.providers[id])) {
+      providers.set(id,prior);
+      continue;
+    }
+    try {
+      if (!factory) throw Error('Unknown content plugin.');
+      const provider=factory.create(options,{models});
+      providers.set(id,provider);
+      created.push(provider);
+    } catch (error) {
+      if (!invalid) throw error;
+      invalid.add(id);
+      delete config.providers[id];
+    }
   }
   const choices={} as Record<Kind,string[]>;
   for (const kind of kinds) {
     choices[kind]=[...providers.keys()].filter(id=>!!providers.get(id)?.[kind]);
     const selected=config.resolvers[kind];
-    if (selected!==null && !choices[kind].includes(selected)) throw Error('Unsupported content operation.');
+    if (selected!==null && !choices[kind].includes(selected)) {
+      if (!invalid) throw Error('Unsupported content operation.');
+      invalid.add(selected);
+      config.resolvers[kind]=null;
+    }
   }
   const senderChoices={} as Record<keyof Senders,string[]>;
   for (const kind of ['image','audio','document'] as const) {
     senderChoices[kind]=[...providers.keys()].filter(id=>!!providers.get(id)?.send?.[kind]);
     const id=config.senders?.[kind];
-    if (id && !senderChoices[kind].includes(id)) throw Error('Unsupported outgoing operation.');
+    if (id && !senderChoices[kind].includes(id)) {
+      if (!invalid) throw Error('Unsupported outgoing operation.');
+      invalid.add(id);
+      config.senders![kind]=null;
+    }
   }
   return {config,providers,choices,senderChoices};
 }
 
 export class ContentRegistry {
   private readonly listeners=new Set<()=>void>();
+  private readonly closing=new Set<Promise<void>>();
+  private readonly staged=new Set<()=>void>();
+  private closed=false;
   private active:ReturnType<typeof resolve>;
   constructor(private readonly models?:ContentModels,raw:unknown=defaults,
-      private readonly plugins:readonly ContentPlugin[]=catalog) {
-    this.active=resolve(raw,models,plugins);
+      private readonly plugins:readonly ContentPlugin[]=catalog,invalid?:Set<string>) {
+    this.active=this.build(raw,undefined,invalid);
+  }
+
+  private release(providers:Iterable<Capabilities>,keep:Iterable<Capabilities>=[]) {
+    const retained=new Set(keep);
+    for (const provider of new Set(providers)) {
+      if (retained.has(provider) || !provider.close) continue;
+      const work=Promise.resolve().then(()=>provider.close!()).catch(()=>{
+        console.warn('内容插件资源释放失败。');
+      }).finally(()=>this.closing.delete(work));
+      this.closing.add(work);
+    }
+  }
+
+  private build(raw:unknown,current?:ReturnType<typeof resolve>,invalid?:Set<string>) {
+    const created:Capabilities[]=[];
+    try {
+      return resolve(raw,this.models,this.plugins,current,invalid,created);
+    } catch (error) {
+      this.release(created,current?.providers.values());
+      throw error;
+    }
+  }
+
+  async close() {
+    if (!this.closed) {
+      this.closed=true;
+      this.listeners.clear();
+      for (const discard of this.staged) discard();
+      this.release(this.active.providers.values());
+      this.active.providers.clear();
+    }
+    await Promise.all(this.closing);
   }
 
   get config() { return this.active.config; }
@@ -67,18 +122,40 @@ export class ContentRegistry {
 
   // Validate and construct all providers before writing or publishing a change.
   prepare(raw:unknown) {
-    const next=resolve(raw,this.models,this.plugins,this.active);
-    return ()=>{
+    if (this.closed) throw Error('Content registry closed.');
+    const previous=this.active;
+    const next=this.build(raw,previous);
+    const reused=new Set(previous.providers.values());
+    const acquired=[...next.providers.values()].filter(provider=>!reused.has(provider));
+    const discard=()=>{
+      if (!this.staged.delete(discard)) return;
+      this.release(acquired,this.active.providers.values());
+    };
+    this.staged.add(discard);
+    const apply=()=>{
+      if (this.active!==previous || !this.staged.has(discard)) {
+        discard();
+        throw Error('Stale content configuration.');
+      }
+      this.staged.delete(discard);
       this.active=next;
+      for (const stale of this.staged) stale();
+      this.release(previous.providers.values(),next.providers.values());
       for (const listener of this.listeners) listener();
     };
+    return Object.assign(apply,{discard});
   }
 }
 
-export function openContentRegistry(models:ContentModels,file:string,warn:()=>void) {
-  try {return new ContentRegistry(models,readContentConfig(file));}
+export function openContentRegistry(models:ContentModels,file:string,warn:(ids:string[])=>void) {
+  try {
+    const invalid=new Set<string>();
+    const registry=new ContentRegistry(models,readContentConfig(file,invalid),catalog,invalid);
+    if (invalid.size) warn([...invalid]);
+    return registry;
+  }
   catch {
-    warn();
+    warn([]);
     return new ContentRegistry(models,{...defaults,providers:{},senders:{audio:null,image:null,document:null},
       resolvers:{image:null,detail:null,document:null,card:null}});
   }

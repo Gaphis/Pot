@@ -1,7 +1,6 @@
 import { locations } from './topic-sources.js';
 import { redactCredentials } from '../shared/sensitive-text.js';
 import { createHash } from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
 import { setImmediate as yieldTurn } from 'node:timers/promises';
 import { z } from 'zod';
 import { BridgeError } from '../shared/errors.js';
@@ -43,7 +42,7 @@ export type HistoryRequest =
   | {name:'history_exact'; args:z.infer<typeof exactArgs>}
   | {name:'history_fuzzy'; args:z.infer<typeof fuzzyArgs>};
 export type HistoryHit = {time:string; sender:string; text:string; clipped?:boolean; media?:string[]};
-type Row = {seq:number; at:number; sender:string|null; body:string; clipped:number; id:string};
+export type HistoryRow = {seq:number; at:number; sender:string|null; body:string; clipped:number; id:string};
 const scoped = (group:string,id:string) => createHash('sha256').update(JSON.stringify([group,id])).digest('hex');
 const normalize = (text:string) => text.normalize('NFKC').toLowerCase().replace(/\s+/g,' ').trim();
 
@@ -71,47 +70,48 @@ function ranker(input:z.infer<typeof fuzzyArgs>) {
   };
 }
 
-function actor(db:DatabaseSync, requester:Message, sender:string, until:number, cutoff:number) {
+export interface HistoryReader {
+  readonly cutoff:number;
+  anchor(id:string):{seq:number;hidden:boolean}|undefined;
+  quotedSender(id:string,sender:string,until:number):string|null|undefined;
+  senderByPrefix(prefix:string):string|undefined;
+  media(id:string):string[];
+  exact(sender:string|null,start:number,end:number,until:number,limit:number):HistoryRow[];
+  recap(start:number,end:number,until:number):HistoryRow[];
+  recent(before:number):HistoryRow[];
+}
+
+function actor(room:HistoryReader, requester:Message, sender:string, until:number) {
   if (sender==='bot') return null;
   if (sender==='me') return scoped(requester.groupId,requester.userId);
   if (sender==='quoted') {
-    // Resolve the actual reply edge of the focused message inside this room.
-    // Never trust a quoted name, forwarded text or an ID from the model.
-    const row=db.prepare('SELECT p.sender FROM model_messages c JOIN model_messages p ON c.reply=p.id '+
-      'WHERE c.id=? AND c.sender=? AND c.seq>=? AND p.seq<? AND c.at>=? AND p.at>=?')
-      .get(scoped(requester.groupId,requester.id),scoped(requester.groupId,requester.userId),
-        until,until,cutoff,cutoff);
-    return row?.sender as string|null|undefined;
+    // Resolve the actual reply edge, never a name or an ID supplied by the model.
+    return room.quotedSender(scoped(requester.groupId,requester.id),scoped(requester.groupId,requester.userId),until);
   }
   if (/^#[\w-]{12}$/.test(sender)) {
-    // GateHistory exposes a 9-byte prefix of the scoped sender digest.
-    const prefix=Buffer.from(sender.slice(1),'base64url').toString('hex');
-    const rows=db.prepare('SELECT DISTINCT sender FROM model_messages WHERE sender>=? AND sender<? LIMIT 2')
-      .all(prefix,prefix+'g');
-    return rows.length===1 ? String(rows[0]!.sender) : undefined;
+    return room.senderByPrefix(Buffer.from(sender.slice(1),'base64url').toString('hex'));
   }
   return scoped(requester.groupId,sender);
 }
 
 // Query the database again between chunks. The room may have been evicted,
 // permission revoked or retention changed while the event loop was yielding.
-export async function searchHistory(open:()=>{db:DatabaseSync; cutoff:number}, requester:Message,
+export async function searchHistory(open:()=>HistoryReader, requester:Message,
     firstId:string, request:HistoryRequest, signal:AbortSignal) {
   signal.throwIfAborted();
-  const {db,cutoff}=open();
-  const anchor=db.prepare('SELECT seq,model_hidden FROM messages WHERE id=? AND at>=?')
-    .get(scoped(requester.groupId,firstId),cutoff);
-  if (anchor?.model_hidden && request.name==='history_exact' && request.args.sender==='quoted')
+  const room=open();
+  const {cutoff}=room;
+  const anchor=room.anchor(scoped(requester.groupId,firstId));
+  if (anchor?.hidden && request.name==='history_exact' && request.args.sender==='quoted')
     return {items:[],status:'unknown_sender'};
-  if (!anchor || anchor.model_hidden) throw new BridgeError('HISTORY_UNAVAILABLE','Missing archive boundary.');
-  const until=Number(anchor.seq);
+  if (!anchor || anchor.hidden) throw new BridgeError('HISTORY_UNAVAILABLE','Missing archive boundary.');
+  const until=anchor.seq;
   const count=request.name==='group_recap' ? 500 : request.args.limit ?? 6;
   const self=scoped(requester.groupId,requester.userId);
-  const project=(row:Row,offset=0):HistoryHit=>{
+  const project=(row:HistoryRow,offset=0):HistoryHit=>{
     const sender=row.sender===null ? 'bot' : row.sender===self ? 'me' :
       '#'+Buffer.from(row.sender,'hex').toString('base64url').slice(0,12);
-    const media=open().db.prepare('SELECT kind FROM media WHERE message=? AND quoted=0 ORDER BY position LIMIT 8')
-      .all(row.id).map(f=>String(f.kind));
+    const media=open().media(row.id);
     // Redact the complete stored value before slicing. A snippet may begin
     // halfway through a credential written by an older version.
     const body=redactCredentials(row.body);
@@ -126,18 +126,14 @@ export async function searchHistory(open:()=>{db:DatabaseSync; cutoff:number}, r
   if (request.name==='history_exact') {
     const {sender,from,to}=request.args;
     const [start,end]=bounds(from,to,requester.timestamp);
-    const key=actor(db,requester,sender ?? 'me',until,cutoff);
+    const key=actor(room,requester,sender ?? 'me',until);
     if (key===undefined) return {items:[],status:'unknown_sender'};
-    const rows=db.prepare('SELECT seq,id,at,sender,body,clipped FROM model_messages m WHERE sender IS ? '+
-      'AND at>=? AND at<? AND seq<? ORDER BY at DESC,seq DESC LIMIT ?')
-      .all(key,Math.max(cutoff,start),end,until,count+1) as unknown as Row[];
+    const rows=room.exact(key,start,end,until,count+1);
     return {items:rows.slice(0,count).reverse().map(row=>project(row)),status:rows.length>count?'partial':'complete'};
   }
   if (request.name==='group_recap') {
     const [start,end]=bounds(request.args.from,request.args.to,requester.timestamp);
-    const rows=db.prepare("SELECT seq,id,at,sender,body,clipped FROM model_messages WHERE sender IS NOT NULL "+
-      "AND at>=? AND at<? AND seq<? AND body<>'' ORDER BY at DESC,seq DESC LIMIT 501")
-      .all(Math.max(cutoff,start),end,until) as unknown as Row[];
+    const rows=room.recap(start,end,until);
     const items=rows.slice(0,500).reverse().map(row=>({
       time:beijing(row.at),sender:'member',text:boundedText(redactCredentials(row.body),360),
       clipped:!!row.clipped || Buffer.byteLength(row.body)>360,
@@ -145,14 +141,12 @@ export async function searchHistory(open:()=>{db:DatabaseSync; cutoff:number}, r
     return {items,status:rows.length>500 || cutoff>start || items.some(row=>row.clipped)?'partial':'complete'};
   }
   const score=ranker(request.args);
-  const best:{row:Row; score:number; offset:number}[]=[];
+  const best:{row:HistoryRow; score:number; offset:number}[]=[];
   const deadline=performance.now()+2500;
   let before=until, partial=false;
   for (;;) {
     signal.throwIfAborted();
-    const room=open();
-    const rows=room.db.prepare('SELECT seq,id,at,sender,body,clipped FROM model_messages m WHERE seq<? AND at>=? '+
-      'AND body<>\'\' ORDER BY seq DESC LIMIT 128').all(before,room.cutoff) as unknown as Row[];
+    const rows=open().recent(before);
     for (const row of rows) {
       const value=score(row.body);
       if (value.score>0) best.push({row,...value});

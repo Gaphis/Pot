@@ -27,11 +27,16 @@ export function taskCatalog(raw:unknown,plugins:readonly ServicePlugin[]=service
       const {enabled,options,...item}=type.parse(input);
       if (!enabled) continue;
       const factory=plugins.find(p=>p.id===item.provider)?.tasks;
-      if (!factory) throw Error('Unknown task provider.');
+      if (!factory) {
+        invalid++;
+        console.warn('后台任务 '+id.parse(key)+' 的服务 '+item.provider+' 未安装，已跳过。');
+        continue;
+      }
       accepted.push({id:id.parse(key),...item,source:factory(options)});
     } catch {
       invalid++;
-      console.warn('后台任务类型配置无效，已跳过第 '+(index+1)+' 项。');
+      const name=id.safeParse(key).success ? key : '第 '+(index+1)+' 项';
+      console.warn('后台任务 '+name+' 配置无效，已跳过。');
     }
   }
   if (invalid && !accepted.length) throw Error('No valid task providers.');

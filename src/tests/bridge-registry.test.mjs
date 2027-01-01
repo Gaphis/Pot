@@ -398,6 +398,34 @@ test('initial timeout recovers automatically without retrying malformed selectio
   assert.equal(registry.snapshot().plugins[0].failure,undefined);
 });
 
+test('corrupt bridge options stay local and only disable the affected bridge until repaired',async t=>{
+  const {file,make,apply}=temporaryRegistry(t);
+  const options={retired:{model:3,secret:'private-value'},second:{mode:42}};
+  writeFileSync(file,JSON.stringify({...roleMap,options}));
+  const starts=[];
+  const second={id:'second',label:'Second',fields:[{key:'mode',label:'Mode'}],create(ctx){
+    starts.push(ctx.options.mode);
+    return {ready:true,selection:async()=>demoTarget('second'),async close(){}};
+  }};
+  const registry=make([second]);
+  t.after(()=>registry.close());
+  await registry.start();
+  assert.equal(registry.routes().main.selection.ready,true);
+  assert.equal(registry.routes().interest.selection.ready,false);
+  assert.deepEqual(starts,[]);
+  const view=registry.snapshot();
+  assert.doesNotMatch(JSON.stringify(view),/private-value/);
+  assert.deepEqual(view.plugins.filter(p=>p.failure==='INVALID_OPTIONS').map(p=>p.id),['second','retired']);
+  await assert.rejects(apply(registry,{restart:'second'}));
+  await assert.rejects(apply(registry,{settings:{...roleMap,options:{second:{mode:42}}}}));
+  await apply(registry,{settings:{...roleMap,options:{second:{mode:'fixed'}}}});
+  assert.deepEqual(starts,['fixed']);
+  assert.equal(registry.routes().interest.selection.ready,true);
+  assert.deepEqual(JSON.parse(readFileSync(file)).options,{retired:options.retired,second:{mode:'fixed'}});
+  await apply(registry,{removeOptions:'retired'});
+  assert.deepEqual(registry.snapshot().retainedOptions,[]);
+});
+
 test('a missing enabled plugin isolates its assigned roles and remains removable in the console',async t=>{
   const {file,make,apply}=temporaryRegistry(t);
   writeFileSync(file,JSON.stringify({...roleMap,options:{second:{model:'old-private-value'}}}));

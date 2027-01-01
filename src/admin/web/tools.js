@@ -17,7 +17,7 @@ function option(value,title) {
 export function toolPanel({act},{scopeTitle}) {
   const form=$('toolForm'),scope=$('toolScope'),save=$('toolSave');
   let latest,version,signature,dirty=false,saving=false;
-  const keyFor=data=>JSON.stringify([data.toolSettings.version,data.toolSettings.choices,data.toolSettings.reuse,data.toolSettings.taskTypes,data.toolSettings.models,data.dialogues.map(d=>[d.key,d.name])]);
+  const keyFor=data=>JSON.stringify([data.serviceFailures,data.toolSettings.version,data.toolSettings.choices,data.toolSettings.reuse,data.toolSettings.taskTypes,data.toolSettings.models,data.dialogues.map(d=>[d.key,d.name])]);
   let switches=[],providers=[],reuse=[],taskOptions=[],visible,chat=true;
   const hints={
     group_activity:'OneBot 群内查询和参与管理台创建的投票、接龙',
@@ -128,7 +128,10 @@ export function toolPanel({act},{scopeTitle}) {
     $('outboundSettings').hidden=!!rule;
     $('outboundReview').checked=!!s.outboundReview;
     $('toolProviders').replaceChildren(...providers.map(c=>c.label));
-    $('toolNote').textContent=rule ? '灰色项由全局或白名单限制。' : '仅在已授权的会话提供工具。';
+    const failures=(latest.serviceFailures??[]).map(({id,stage,reason})=>
+      id+' · '+(stage==='draw'?'绘图':'搜索')+(reason==='CONFLICT'?'服务配置冲突':'初始化失败'));
+    $('toolNote').textContent=failures.length ? failures.join('；') :
+      rule ? '灰色项由全局或白名单限制。' : '仅在已授权的会话提供工具。';
     filter();
   }
   let lastScope='';

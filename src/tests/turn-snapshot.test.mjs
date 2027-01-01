@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { channelFor, messageSchema } from '../../bin/shared/channel.js';
+import { channelFor, messageSchema,registerChannel } from '../../bin/shared/channel.js';
 import { snapshotTurn } from '../../bin/harness/chat/turn-snapshot.js';
 
 test('routed channel metadata never grants a private chat group permissions',()=>{
@@ -16,6 +16,25 @@ test('routed channel metadata never grants a private chat group permissions',()=
   assert.equal(channelFor('qq:123:group:x').passiveWindowMs,300000);
   assert.equal(channelFor('anything').passiveWindowMs,undefined);
   assert.equal(channelFor('qq:malformed').maskSender,true);
+});
+
+test('trusted channel routes grant only declared capabilities and retain scope checks on restored messages',()=>{
+  const input={groupId:'third:a:room:b',id:'m',userId:'u',text:'hello',scopeKind:'group'};
+  assert.equal(messageSchema.safeParse(input).success,false);
+  const routes={
+    room:{scopeKind:'group',repeat:true,voice:false,maskSender:true,resolveQuotes:true},
+    direct:{scopeKind:'private',repeat:false,voice:true,maskSender:true},
+  };
+  registerChannel('third',routes);
+  routes.room.voice=true;
+  assert.throws(()=>registerChannel('third',routes));
+  assert.equal(messageSchema.parse(input).scopeKind,'group');
+  assert.equal(channelFor(input.groupId).voice,false);
+  assert.equal(channelFor(input.groupId).resolveQuotes,true);
+  assert.equal(channelFor('third:a:direct:b').repeat,false);
+  assert.equal(messageSchema.safeParse({...input,groupId:'third:a:direct:b'}).success,false);
+  assert.equal(messageSchema.safeParse({...input,groupId:'third:a:room:b:extra'}).success,false);
+  assert.equal(channelFor('third:a:room:b').scopeKind,'group');
 });
 
 test('selected membership stays fixed while original messages can receive a cached caption',()=>{

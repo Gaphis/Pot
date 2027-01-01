@@ -19,6 +19,7 @@ import type { DocumentSource } from '../shared/documents.js';
 import { ScheduledTasks } from './scheduled-tasks.js';
 import {resolve,dirname,basename} from 'node:path';
 import { ModelRouter } from './models.js';
+import { legacyProblem } from './models/legacy.js';
 import { PiProvider } from './pi-provider.js';
 import { BridgeRegistry } from '../bridge/registry.js';
 import { bridgePlugins } from '../plugin/bridge/catalog.js';
@@ -52,12 +53,9 @@ async function run() {
   if (values.bridges && (enabled.deepseek || enabled.openai))
     throw new BridgeError('INVALID_REQUEST','Choose a bridge configuration or legacy provider flags.');
   if (!receiveOnly && !values.bridges) {
-    for (const { provider } of Object.values(targets)) {
-      if ((provider!=='deepseek' && provider!=='openai') || !enabled[provider])
-        throw new BridgeError('DISABLED', 'Live provider requires explicit opt-in.');
-      const key = provider === 'deepseek' ? 'DEEPSEEK_API_KEY' : 'OPENAI_API_KEY';
-      if (!process.env[key]?.trim()) throw new BridgeError('NO_KEY', 'Missing provider key.');
-    }
+    const problem=legacyProblem(targets,enabled);
+    if (problem==='DISABLED') throw new BridgeError('DISABLED', 'Live provider requires explicit opt-in.');
+    if (problem==='NO_KEY') throw new BridgeError('NO_KEY', 'Missing provider key.');
   }
   const onebot = values.onebot
     ? await (await import('../plugin/onebot11/index.js')).OneBot.load(values.onebot)
@@ -78,6 +76,7 @@ async function run() {
     new ScheduledTasks(resolve(dirname(values.onebot),'scheduled-tasks.local.sqlite')) : undefined;
   schedules?.configure(config.background.parallel);
   let host:Harness|undefined;
+  let content:ContentRegistry|undefined;
   archive?.maintain();
   try {
     const models = new ModelRouter(config, profile, {
@@ -91,7 +90,7 @@ async function run() {
     models.onUsage(event => meter.record(event));
     const knowledge = new InMemoryKnowledge();
     const path=resolve(dirname(file),'content.local.json');
-    const content=onebot && !receiveOnly ? existsSync(path)
+    content=onebot && !receiveOnly ? existsSync(path)
       ? openContentRegistry(models,path,()=>emit({type:'error',code:'CONTENT_SETTINGS'}))
       : new ContentRegistry(models) : undefined;
     const documents=content && new SessionDocuments(downloadDocument,Date.now,content);
@@ -195,6 +194,7 @@ async function run() {
     await bot.flush();
   } finally {
     await host?.stop();
+    await content?.close();
     const { session } = meter.snapshot();
     emit({ type: 'usage', session });
     archive?.stopMaintenance();

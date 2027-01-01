@@ -24,8 +24,9 @@ export class ContentSettings {
   readonly registry:ContentRegistry;
   private warning='';
   constructor(private readonly file:string,models:ContentModels) {
-    this.registry=openContentRegistry(models,file,()=>{
-      this.warning='内容解析配置无效，请检查 content.local.json 后重新载入。';
+    this.registry=openContentRegistry(models,file,ids=>{
+      this.warning=(ids.length?'内容服务 '+ids.join('、')+' 配置无效，已停用相关操作。':'内容解析配置无效。')+
+        '请检查 content.local.json 后重新载入。';
     });
   }
   snapshot() {
@@ -50,12 +51,16 @@ export class ContentSettings {
   }
   private commit(previous:string,next:z.infer<typeof contentConfig>) {
     if (this.warning) throw new InputError(this.warning);
-    let apply:()=>void;
+    if (Buffer.byteLength(JSON.stringify(next,null,2))>=262144) throw new InputError('解析配置文件过大。');
+    let apply:ReturnType<ContentRegistry['prepare']>;
     try { apply=this.registry.prepare(next); }
     catch { throw new InputError('请检查服务地址及解析能力。仅支持 HTTPS 或本机回环 HTTP。'); }
-    if (Buffer.byteLength(JSON.stringify(next,null,2))>=262144) throw new InputError('解析配置文件过大。');
-    updateConfig(this.file,{previous,current:version(this.registry.config),read:version,
-      patch:disk=>Object.assign(disk,next),apply,conflict:'解析设置已变化，请重新载入。'});
+    try {
+      updateConfig(this.file,{previous,current:version(this.registry.config),read:version,
+        patch:disk=>Object.assign(disk,next),apply,conflict:'解析设置已变化，请重新载入。'});
+    } finally {
+      apply.discard();
+    }
   }
   save(raw:unknown) {
     const {version:previous,resolvers,cacheHours}=change.parse(raw);

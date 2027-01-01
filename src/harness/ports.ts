@@ -27,6 +27,11 @@ export interface GateSample {
   kind: ContextInput['kind'];
 }
 
+export type ActivityPort=Pick<import('./activities.js').Activities,'get'|'list'|'act'>;
+export type SchedulePort=Pick<ScheduledTasks,'execute'|'invoke'|'withdraw'|'withdrawLinked'>;
+export type DocumentPort=Pick<import('./documents/store.js').SessionDocuments,
+  'accepts'|'canRead'|'options'|'observe'|'withdraw'|'clear'|'confirm'|'check'|'generated'|'create'|'discard'|'read'>;
+
 // Integrations supplied at the composition boundary. Each handler depends
 // on a projection of this interface, never on the Harness itself.
 export interface HarnessPorts {
@@ -35,16 +40,16 @@ export interface HarnessPorts {
   taskTypes?:readonly import('./tasks/api.js').TaskType[];
   models: Partial<Pick<ModelRouter,'memoryRetryAt'|'mainTarget'|'taskTarget'|'mainToolsSupported'>> & Pick<ModelRouter, 'taskStep'|'taskModelKey'|'mainModelKey' | 'ready' | 'availableModels' | 'roleReady' | 'ask' | 'drawingText' | 'refreshGroup' | 'rankHistory' | 'reviseSearch' | 'checkOutbound'>;
   onReview?: (code:Exclude<import('./models/outbound.js').ReviewVerdict,'allow'>|'unavailable') => void;
-  activities?:import('./activities.js').Activities;
+  activities?:ActivityPort;
   forwardFor?:(message:Message)=>import('../shared/tool-services.js').ForwardSource|undefined;
-  schedules?: ScheduledTasks;
+  schedules?:SchedulePort;
   onlineSince?: () => number;
   output: OutputAdapter;
   notifyModelUnavailable?:(message:Message,signal:AbortSignal,reason?:'gate-output')=>Promise<void>;
   canSendMedia?:(kind:keyof import('./content/plugin.js').Senders)=>boolean;
   voice?: VoiceProvider;
   stickers?: StickerProvider;
-  documents?:import('./documents/store.js').SessionDocuments;
+  documents?:DocumentPort;
   onVoiceFallback?: (group: string, reason: string) => void;
   repeatImage?: Original;
   cachedEcho?: CachedEcho;

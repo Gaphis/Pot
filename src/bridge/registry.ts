@@ -10,11 +10,13 @@ import { untilAborted } from '../shared/abort.js';
 import { atomicText } from '../shared/storage.js';
 
 const id=z.string().regex(/^[a-z][a-z0-9-]{0,47}$/).refine(k=>!Object.hasOwn(Object.prototype,k));
+const options=z.record(z.string(),z.string().max(512));
 const config=z.strictObject({
   enabled:z.array(id).min(1).max(16).refine(ids=>new Set(ids).size===ids.length),
   roles:z.partialRecord(agentRole,id).default({}),
-  options:z.record(id,z.record(z.string(),z.string().max(512))).default({}),
+  options:z.record(id,options).default({}),
 });
+const diskConfig=config.extend({options:z.record(id,z.unknown()).default({})});
 type Settings=z.infer<typeof config>;
 type Entry=BridgeRoute & {connection:ModelBridge};
 // A handshake can be superseded while other candidates are still starting.
@@ -30,6 +32,7 @@ export class BridgeRegistry {
   private readonly entries=new Map<string,Entry>();
   private readonly offline=new Map<string,Offline>();
   private readonly retained=new Map<string,Record<string,string>>();
+  private readonly invalid=new Map<string,unknown>();
   private readonly pending=new Set<Promise<void>>();
   private readonly closing=new Set<Promise<void>>();
   private settings:Settings;
@@ -51,10 +54,17 @@ export class BridgeRegistry {
       this.environments.set(key,bridgeEnvironment(env,plugin.environment));
     }
     this.disk=this.readDisk();
-    const saved=config.parse(this.disk===undefined ? {enabled:['pi']} : JSON.parse(this.disk));
+    const disk=diskConfig.parse(this.disk===undefined ? {enabled:['pi']} : JSON.parse(this.disk));
+    const saved:Settings={...disk,options:{}};
     // A dormant plugin may have been removed since the last save. Do not
     // expose its options or accept new values for an uninstalled plugin.
-    for (const [key,values] of Object.entries(saved.options)) {
+    for (const [key,raw] of Object.entries(disk.options)) {
+      const parsed=options.safeParse(raw);
+      if (!parsed.success) {
+        this.invalid.set(key,raw);
+        continue;
+      }
+      const values=parsed.data;
       const plugin=this.plugins.get(key);
       // Fields that disappeared in an upgrade are never passed to the new
       // plugin. Retain them separately from current settings until cleanup.
@@ -62,7 +72,7 @@ export class BridgeRegistry {
       const old=Object.fromEntries(Object.entries(values).filter(([field])=>!known.has(field)));
       if (!plugin || Object.keys(old).length) this.retained.set(key,old);
       for (const field of Object.keys(old)) delete values[field];
-      if (!Object.keys(values).length) delete saved.options[key];
+      if (Object.keys(values).length) saved.options[key]=values;
     }
     this.settings=this.validate(saved,true);
   }
@@ -90,15 +100,17 @@ export class BridgeRegistry {
   }
 
   private persist(settings:Settings,remove?:string) {
-    const options={...settings.options};
-    for (const [key,values] of this.retained) if (key!==remove) options[key]={...values,...options[key]};
-    const value=JSON.stringify({...settings,options},null,2)+'\n';
+    const saved:Record<string,unknown>={...settings.options};
+    for (const [key,values] of this.retained) if (key!==remove) saved[key]={...values,...settings.options[key]};
+    for (const [key,raw] of this.invalid) if (key!==remove && !Object.hasOwn(saved,key)) saved[key]=raw;
+    const value=JSON.stringify({...settings,options:saved},null,2)+'\n';
     if (Buffer.byteLength(value)>65536) throw new InputError('模型桥设置过大。');
     if (this.readDisk()!==this.disk)
       throw new InputError('磁盘上的模型桥设置已变化，请重启机器人重新载入后再修改。');
     atomicText(this.file,value);
     this.disk=value;
     if (remove) this.retained.delete(remove);
+    for (const key of this.invalid.keys()) if (key===remove || Object.hasOwn(settings.options,key)) this.invalid.delete(key);
   }
 
   connection(key:string) { return this.entries.get(key)?.connection; }
@@ -192,6 +204,7 @@ export class BridgeRegistry {
       this.settings.enabled.includes(key) && this.offline.get(key)===previous;
     if (!current()) return;
     try {
+      if (this.invalid.has(key)) throw new BridgeError('INVALID_OPTIONS','Invalid bridge options.');
       if (!this.plugins.has(key)) throw new BridgeError('MISSING_PLUGIN','Bridge not installed.');
       const started=Date.now();
       const candidate=await this.open(key,this.settings).catch(async error=>{
@@ -211,7 +224,7 @@ export class BridgeRegistry {
       if (!current()) return;
       const code=error instanceof BridgeError ? error.code :
         error instanceof DOMException && error.name==='TimeoutError' ? 'TIMEOUT' : 'INVALID_SELECTION';
-      const failure=['TIMEOUT','BRIDGE_EXIT','MISSING_PLUGIN'].includes(code)?code:'INVALID_SELECTION';
+      const failure=['TIMEOUT','BRIDGE_EXIT','MISSING_PLUGIN','INVALID_OPTIONS'].includes(code)?code:'INVALID_SELECTION';
       const recovering=this.retry && (failure==='BRIDGE_EXIT' || failure==='TIMEOUT');
       const item:Offline={route:{...unavailable(key),recovering},failure};
       this.offline.set(key,item);
@@ -223,17 +236,17 @@ export class BridgeRegistry {
   }
 
   snapshot() {
-    const ids=new Set([...this.plugins.keys(),...this.settings.enabled]);
+    const ids=new Set([...this.plugins.keys(),...this.settings.enabled,...this.invalid.keys()]);
     const plugins=[...ids].map(id=>{
       const plugin=this.plugins.get(id);
       const offline=this.offline.get(id);
       const entry=this.entries.get(id);
       const roles=entry && agentRole.options.filter(role=>targetFor(entry.selection,role).ready);
-      return {id,label:plugin?.label??id,fields:plugin?.fields,roles,failure:offline?.failure,
+      return {id,label:plugin?.label??id,installed:!!plugin,fields:plugin?.fields,roles,failure:this.invalid.has(id)?'INVALID_OPTIONS':offline?.failure,
         recovering:!!(entry?.recovering || offline?.route.recovering),
         ready:!!entry?.connection.ready && !!roles?.length};
     });
-    return {revision:this.revision,healthRevision:this.healthRevision,settings:structuredClone(this.settings),retainedOptions:[...this.retained.keys()],
+    return {revision:this.revision,healthRevision:this.healthRevision,settings:structuredClone(this.settings),retainedOptions:[...this.retained.keys(),...this.invalid.keys()],
       plugins,roles:agentRole.options,inheritFrom};
   }
 
@@ -259,13 +272,16 @@ export class BridgeRegistry {
     if (this.changing || this.stopped || request.revision!==this.revision || (deadline && Date.now()>=deadline))
       throw new InputError('模型桥状态已变化，请刷新后重试。');
     if ('removeOptions' in request) {
-      if (!this.retained.has(request.removeOptions)) throw new InputError('未找到该桥的遗留设置。');
+      if (!this.retained.has(request.removeOptions) && !this.invalid.has(request.removeOptions)) throw new InputError('未找到该桥的遗留设置。');
       this.persist(this.settings,request.removeOptions);
       this.notify('routes',true);
       return;
     }
     const next='settings' in request ? this.validate(request.settings) : this.settings;
     const restart='restart' in request ? request.restart : undefined;
+    if (next.enabled.some(key=>this.invalid.has(key) && !Object.hasOwn(next.options,key) &&
+        (key===restart || !this.settings.enabled.includes(key))))
+      throw new InputError('请先修复或清除该模型桥的无效设置。');
     if (restart && (!next.enabled.includes(restart) || !this.plugins.has(restart))) throw new InputError('此模型桥未启用。');
     this.changing=true;
     const replacements=new Map<string,Candidate>();

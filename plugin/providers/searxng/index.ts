@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync,readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { BridgeError } from '../../../shared/errors.js';
@@ -9,11 +9,10 @@ const response = z.object({results:z.array(z.unknown())});
 const searchHit = z.object({title:z.string().trim().min(1),url:z.string()});
 
 function searxng(file:string,local:LocalRequest):Search | undefined {
-  let port:number;
-  try {
-    const config=JSON.parse(readFileSync(file,'utf8'));
-    port=z.int().min(1).max(65535).parse(config.searxng.port);
-  } catch { return; }
+  if (!existsSync(file)) return;
+  const config=JSON.parse(readFileSync(file,'utf8'));
+  if (config.searxng===null || config.searxng===undefined) return;
+  const port=z.int().min(1).max(65535).parse(config.searxng.port);
   return async (query,signal)=>{
     const prompt=webQuery.safeParse(query);
     if (!prompt.success) throw new BridgeError('WEBFETCH_BLOCKED','Rejected search query.');

@@ -18,26 +18,36 @@ export const selection=z.strictObject({
 });
 export const senderSelection=z.strictObject({image:id.nullable(),audio:id.nullable(),document:id.nullable()});
 export const cacheHours=z.strictObject({image:hours.default(168),detail:hours.default(168),audio:hours.default(24)});
+const instance=z.strictObject({plugin:pluginId,options:z.record(z.string(),z.unknown()).default({})});
 export const contentConfig=z.strictObject({
-  providers:z.record(id,z.strictObject({plugin:pluginId,options:z.record(z.string(),z.unknown()).default({})})),
+  providers:z.record(id,instance),
   resolvers:selection,
   senders:senderSelection.optional(),
   cacheHours:cacheHours.prefault({}),
 });
-export function readContentConfig(file:string) {
+const diskConfig=contentConfig.extend({providers:z.record(id,z.unknown())});
+export function readContentConfig(file:string,invalid?:Set<string>) {
   const info=lstatSync(file);
   if (!info.isFile() || info.size>262144) throw Error('Invalid content settings file.');
-  return upgradeContent(JSON.parse(readFileSync(file,'utf8')));
+  const raw=JSON.parse(readFileSync(file,'utf8'));
+  if (!invalid) return upgradeContent(raw);
+  const disk=diskConfig.parse(raw);
+  for (const [key,value] of Object.entries(disk.providers)) {
+    if (instance.safeParse(value).success) continue;
+    invalid.add(key);
+    delete disk.providers[key];
+  }
+  return upgradeContent(disk,invalid);
 }
 // Old installations used the platform's standard media output. Install
 // explicit outbound references once, without borrowing any inbound choice.
-export function upgradeContent(raw:unknown) {
+export function upgradeContent(raw:unknown,invalid?:Set<string>) {
   const config=contentConfig.parse(raw);
   function ensure(id:string,plugin:string) {
     const configured=Object.entries(config.providers).find(([,v])=>v.plugin===plugin);
     if (configured) return configured[0];
     let key=id;
-    for (let n=2;Object.hasOwn(config.providers,key);n++) key=id+n;
+    for (let n=2;Object.hasOwn(config.providers,key) || invalid?.has(key);n++) key=id+n;
     config.providers[key]={plugin,options:{}};
     return key;
   }

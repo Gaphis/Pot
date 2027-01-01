@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { BridgeError } from '../../shared/errors.js';
-import { isGroup } from '../../shared/channel.js';
+import { channelFor } from '../../shared/channel.js';
 import { actionSource } from '../../shared/content.js';
 import { chat, type MainToolRegistry } from './host.js';
 
@@ -21,8 +21,9 @@ export function registerMention(tools:MainToolRegistry) {
       if (!m) throw new BridgeError('QQ_DENIED','Missing current group message.');
       const check=()=>{
         ctx.signal.throwIfAborted();
+        const channel=channelFor(m.groupId);
         if (!host.active() || !actionSource(m) || m.groupId!==ctx.groupId || m.id!==host.sourceIds[source] ||
-            !/^(?:qq|ob11):/.test(m.groupId) || !isGroup(m.groupId) || (target==='mentioned' && !m.mentionTarget))
+            channel.scopeKind!=='group' || !channel.mentions || (target==='mentioned' && !m.mentionTarget))
           throw new BridgeError('QQ_DENIED','Missing current group mention target.');
       };
       check();

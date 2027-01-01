@@ -5,7 +5,7 @@ import { maxEmbeddedText } from '../shared/channel.js';
 import type { DrawingRequest } from '../shared/drawing.js';
 import type { Message, Segment } from './contracts.js';
 import type { ModelExecutor } from './models/executor.js';
-import type {ScheduledTasks} from './scheduled-tasks.js';
+import type {SchedulePort} from './ports.js';
 
 export type CommandName = 'model' | 'status' | 'help' | 'draw' | 'update' | 'tasks' | 'tool';
 export interface Command { name:CommandName; argument:string }
@@ -85,7 +85,7 @@ interface CommandContext {
   drawingHelp?:string;
   endpoints:string[];
   drawAccess?:DrawAccess;
-  schedules?:ScheduledTasks;
+  schedules?:SchedulePort;
 }
 
 const reply=(text:string):Segment[]=>[{type:'text',text}];

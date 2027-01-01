@@ -15,11 +15,26 @@ import { localVoice } from './local-voice.js';
 export function toolProviders(root:string, config:Config, router:ModelRouter, enableSearch:boolean,
     content?:import('../harness/content/registry.js').ContentRegistry) {
   const loadVoice=()=>localVoice(join(root,'voice.local.json'),()=>config.tools.providers.reply_voice);
+  const searchFailures=new Set<string>();
   const loadSearch=()=>{
+    searchFailures.clear();
     const factories=new Map<string,SearchSource>();
     for (const {id,search} of services) if (search) {
-      if (factories.has(id)) throw Error('Duplicate search provider.');
-      factories.set(id,search(root,local,router));
+      try {
+        const resolve=search(root,local,router);
+        factories.set(id,tools=>{
+          try {
+            const result=resolve(tools);
+            searchFailures.delete(id);
+            return result;
+          } catch {
+            searchFailures.add(id);
+            return undefined;
+          }
+        });
+      } catch {
+        searchFailures.add(id);
+      }
     }
     return factories;
   };
@@ -58,20 +73,60 @@ export function toolProviders(root:string, config:Config, router:ModelRouter, en
   const named=new Map<string,string>();
   const help:string[]=[];
   let memory:DrawingProviders['memory'];
+  const drawFailures=new Map<string,string>();
+  const bundles=new Map<string,import('../harness/service-plugin.js').DrawBundle>();
+  const owners=new Map<string,string>();
+  const memoryOwners:string[]=[];
   for (const {id,draw} of services) {
     if (!draw) continue;
-    const bundle=draw(root,router);
-    if (bundle.create) providers.register(id,bundle.create);
-    if (bundle.memory && memory) throw Error('Ambiguous drawing memory manager.');
+    try {
+      bundles.set(id,draw(root,router));
+    } catch {
+      drawFailures.set(id,'INITIALIZATION_FAILED');
+    }
+  }
+  // Reject both claimants. Discovery order must never redirect a named request.
+  for (const [id,bundle] of bundles) {
+    if (bundle.memory) memoryOwners.push(id);
+    for (const model of bundle.endpoints?.keys()??[]) {
+      const owner=owners.get(model);
+      if (owner) {
+        drawFailures.set(owner,'CONFLICT');
+        drawFailures.set(id,'CONFLICT');
+      }
+      owners.set(model,id);
+    }
+  }
+  if (memoryOwners.length>1) for (const id of memoryOwners) drawFailures.set(id,'CONFLICT');
+  for (const [id,bundle] of bundles) {
+    if (drawFailures.has(id)) continue;
+    try {
+      if (bundle.help) help.push(bundle.help([...(bundle.endpoints?.keys()??[])]));
+    } catch {
+      drawFailures.set(id,'INITIALIZATION_FAILED');
+      continue;
+    }
+    if (bundle.create) providers.register(id,()=>{
+      try {
+        const result=bundle.create!();
+        drawFailures.delete(id);
+        return result;
+      } catch {
+        drawFailures.set(id,'INITIALIZATION_FAILED');
+        return undefined;
+      }
+    });
     if (bundle.memory) memory=bundle.memory;
-    if (bundle.help) help.push(bundle.help([...(bundle.endpoints?.keys()??[])]));
     for (const [model,provider] of bundle.endpoints??[]) {
       const key=id+'.'+model;
-      if (named.has(model)) throw Error('Duplicate named drawing endpoint.');
       providers.register(key,()=>provider);
       named.set(model,key);
     }
   }
   const drawings:DrawingProviders={providers,named,memory,help:help.join(''),get defaultId(){return config.tools.providers.draw??defaultDraw;}};
-  return {voice,webAgent,drawings,reload};
+  const failures=()=>[
+    ...[...searchFailures].map(id=>({id,stage:'search',reason:'INITIALIZATION_FAILED'})),
+    ...[...drawFailures].map(([id,reason])=>({id,stage:'draw',reason})),
+  ];
+  return {voice,webAgent,drawings,reload,failures};
 }

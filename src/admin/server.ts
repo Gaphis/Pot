@@ -41,6 +41,8 @@ const server = createServer({ requestTimeout: importTransferMs, headersTimeout: 
   if (host !== authority && host !== authority.replace('127.0.0.1', 'localhost')) return json(403, {});
   if (req.headers.origin && req.headers.origin !== 'http://' + host) return json(403, {});
   const path = req.url ?? '';
+  if (path==='/' && req.method==='GET' && build.site.version==='unavailable')
+    return json(503,{error:'管理台页面资源不完整，请检查构建产物。'});
   const asset = build.site.assets.get(path);
   if (asset && req.method === 'GET') {
     res.writeHead(200, { 'Content-Type': asset.mime + '; charset=utf-8' });

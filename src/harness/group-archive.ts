@@ -7,6 +7,7 @@ import { cleanShareLinks } from '../shared/urls.js';
 import { inlineText } from '../shared/reply-content.js';
 import { displayText } from '../shared/content.js';
 import { isGroup, maxQuoteDepth } from '../shared/channel.js';
+import { sqliteHistory } from './sqlite-history.js';
 import { searchHistory, type HistoryRequest } from './history-search.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync } from 'node:fs';
@@ -402,7 +403,7 @@ export class GroupArchive {
       const room=this.room(group);
       const cutoff=room.cutoff();
       signal.throwIfAborted();
-      return {db:room.db,cutoff};
+      return sqliteHistory(room.db,cutoff);
     };
     current(); // Verify read permission before registering the search.
     const jobs=this.searches.get(group) ?? new Set<AbortController>();

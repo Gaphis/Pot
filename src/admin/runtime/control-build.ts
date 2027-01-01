@@ -23,15 +23,16 @@ function controlVersion(files=controlFiles) {
   return hash.digest('hex');
 }
 
+const types=new Map([['html','text/html'],['css','text/css'],['svg','image/svg+xml'],['js','text/javascript']]);
 function readSite() {
   const assets = new Map<string, { mime: string; content: Buffer }>();
-  for (const [filename, mime] of [
-    ['index.html', 'text/html'], ['pot.svg', 'image/svg+xml'], ['landscape.svg','image/svg+xml'],
-    ...['app','workspace','components'].map(name => [name + '.css', 'text/css'] as const),
-    ...['app', 'dom', 'access', 'client', 'connection', 'drawings', 'members', 'messages', 'trace-export', 'panels', 'pi-login', 'bridges', 'schedules', 'usage',
-      'stickers', 'navigation', 'dashboard', 'interest', 'reboot', 'archive', 'tools', 'content', 'features']
-      .map(name => [name + '.js', 'text/javascript'] as const),
-  ] as const) {
+  const files=JSON.parse(readFileSync(new URL('../web/manifest.json',import.meta.url),'utf8'));
+  if (!Array.isArray(files) || new Set(files).size!==files.length || (files.length && !files.includes('index.html')))
+    throw Error('Invalid web manifest.');
+  for (const filename of files) {
+    if (typeof filename!=='string' || !/^[a-zA-Z0-9_-]+\.(html|css|js|svg)$/.test(filename))
+      throw Error('Invalid web asset.');
+    const mime=types.get(filename.split('.')[1]!)!;
     assets.set(filename === 'index.html' ? '/' : '/' + filename, {
       mime, content: readFileSync(new URL('../web/' + filename, import.meta.url)),
     });
@@ -45,14 +46,29 @@ function readSite() {
 // and the IPC contract cannot be reloaded by forking a new child.
 export class ControlBuild {
   private readonly version=controlVersion();
-  site=readSite();
+  site:ReturnType<typeof readSite>;
+
+  constructor() {
+    try {
+      this.site=readSite();
+    } catch {
+      // Keep authenticated API and Worker supervision available during a partial deployment.
+      console.warn('管理台页面资源不完整，管理 API 仍可使用。');
+      this.site={assets:new Map(),version:'unavailable'};
+    }
+  }
 
   refresh() {
     try {
       if (this.version!==controlVersion()) return false;
+    } catch { return false; }
+    try {
       this.site=readSite();
       return true;
-    } catch { return false; }
+    } catch {
+      // An incomplete first deployment has no previous bundle to protect.
+      return this.site.version==='unavailable';
+    }
   }
 
   async replacementReady() {

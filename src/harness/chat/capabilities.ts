@@ -50,14 +50,15 @@ export function prepareReply(
   const { context, last } = turn;
   const { userId } = last;
   context.tools = ports.tools;
-  if (/^(?:qq|ob11):/.test(last.groupId) && isGroup(last.groupId)) {
+  const channel=channelFor(last.groupId);
+  if (channel.scopeKind==='group' && channel.mentions) {
     context.mentionOptions=context.triggers.flatMap((message,source)=>
       message.groupId===last.groupId && message.scopeKind==='group' &&
-        (message.groupId.startsWith('ob11:') || message.segments) && actionSource(message)
+        (channel.mentions==='sender' || message.segments) && actionSource(message)
         ? [{source,...(message.mentionTarget && {mentioned:true as const})}] : []);
   }
   context.shareEnabled = !!ports.readCard && ports.cardAvailable?.()!==false && ports.researchAvailable?.(true)!==false;
-  context.voiceEnabled = ports.canSendMedia?.('audio')!==false && !!ports.voice && ports.voice.available?.() !== false && channelFor(last.groupId).voice;
+  context.voiceEnabled = ports.canSendMedia?.('audio')!==false && !!ports.voice && ports.voice.available?.() !== false && channel.voice;
   context.scheduleEnabled =
     context.scheduleEnabled &&
     context.triggers.every(m => m.userId===userId && actionSource(m));

@@ -8,26 +8,47 @@ export interface ChannelCapabilities {
   readonly repeat: boolean;
   readonly maskSender: boolean;
   readonly passiveWindowMs?: number;
+  readonly mentions?: 'segments'|'sender';
+  readonly multipleStickers?: boolean;
+  readonly resolveQuotes?: boolean;
+  readonly privateQuotes?: boolean;
+  readonly forwards?: boolean;
 }
 
-function scope(scopeKind:ChannelCapabilities['scopeKind'], official=false):ChannelCapabilities {
-  return Object.freeze({
-    scopeKind,voice:scopeKind!=='unknown',repeat:scopeKind==='group',maskSender:official,
-    passiveWindowMs:official ? (scopeKind==='group' ? 300_000 : 3_600_000) : undefined,
-  });
+type Route=ChannelCapabilities & {scopeKind:'group'|'private'};
+const unknown:ChannelCapabilities=Object.freeze({scopeKind:'unknown',voice:false,repeat:false,maskSender:false});
+const channels=new Map<string,{routes:Map<string,Route>;fallback:ChannelCapabilities}>();
+
+// Only trusted adapters register routes. Message metadata cannot grant a capability.
+export function registerChannel(platform:string,routes:Record<string,Route>,maskUnknown=false) {
+  if (!/^[a-z][a-z0-9_-]*$/.test(platform) || channels.has(platform))
+    throw Error('Invalid or duplicate channel.');
+  const kinds=new Map<string,Route>();
+  for (const [kind,route] of Object.entries(routes)) {
+    if (!kind || kind.includes(':') || !['group','private'].includes(route.scopeKind))
+      throw Error('Invalid channel route.');
+    kinds.set(kind,Object.freeze({...route}));
+  }
+  channels.set(platform,{routes:kinds,fallback:maskUnknown ? Object.freeze({...unknown,maskSender:true}) : unknown});
 }
 
-const qqGroup=scope('group',true), qqPrivate=scope('private',true);
-const group=scope('group'), direct=scope('private'), unknown=scope('unknown');
-const unidentifiedQQ=Object.freeze({...unknown,maskSender:true});
+const common={voice:true,multipleStickers:true};
+registerChannel('qq',{
+  group:{...common,scopeKind:'group',repeat:true,maskSender:true,passiveWindowMs:300_000,mentions:'segments'},
+  friend:{...common,scopeKind:'private',repeat:false,maskSender:true,passiveWindowMs:3_600_000,privateQuotes:true},
+},true);
+registerChannel('ob11',{
+  group:{...common,scopeKind:'group',repeat:true,maskSender:false,mentions:'sender',resolveQuotes:true,forwards:true},
+  private:{...common,scopeKind:'private',repeat:false,maskSender:false,resolveQuotes:true,forwards:true},
+});
 
 // The host's routed ID is authoritative, even for older records without metadata.
 export function channelFor(id:string):ChannelCapabilities {
   const [platform,account,kind,peer,extra]=id.split(':',5);
-  if (!account || !peer || extra!==undefined) return platform==='qq' ? unidentifiedQQ : unknown;
-  if (platform==='qq') return kind==='group' ? qqGroup : kind==='friend' ? qqPrivate : unidentifiedQQ;
-  if (platform==='ob11') return kind==='group' ? group : kind==='private' ? direct : unknown;
-  return unknown;
+  const channel=channels.get(platform!);
+  if (!channel) return unknown;
+  if (!account || !peer || extra!==undefined) return channel.fallback;
+  return channel.routes.get(kind!) ?? channel.fallback;
 }
 
 export const isGroup=(id:string)=>channelFor(id).scopeKind==='group';
